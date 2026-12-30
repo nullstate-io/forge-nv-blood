@@ -46,3 +46,7 @@ Verified directly on `ian@forge` before any config or driver change.
 - **Kernel build config:** `gcc-13.3.0`, `CONFIG_RETPOLINE=y`, `CONFIG_MITIGATION_RETHUNK=y`, `CONFIG_MITIGATION_CALL_DEPTH_TRACKING=y`, `CONFIG_MITIGATION_SLS=y`, `CONFIG_OBJTOOL=y`, `CONFIG_MODVERSIONS=y`, `CONFIG_STACKPROTECTOR_STRONG=y`, `CONFIG_FUNCTION_TRACER=y`, `CONFIG_HARDLOCKUP_DETECTOR=y`, `CONFIG_PSTORE=y`, `CONFIG_EFI_VARS_PSTORE=m`, `CONFIG_PSTORE_RAM=m`, `CONFIG_RUST=y`, `CONFIG_KEXEC=y`, `CONFIG_CRASH_DUMP=y`. No KASAN or lockdep (non-debug distro kernel). `scripts/target.json` exists in kernel headers.
 - **Missing tools:** `gh` (on Forge), `moonlight` (on Helios initially), `xprintidle`, `gamescope`, `llc` on PATH (check `llc-18`).
 - **Present tools:** `perf`, `bpftrace`, `trace-cmd`, `bpftool`, `nsys`, `vkcube`, `vulkaninfo`, `mangohud`, `xdotool`, `nvidia-settings`, `ffmpeg`, `clang 18.1.3`, `ld.lld`.
+
+## Display Fix Update (2026-12-31)
+- **Live mode:** `HDMI-0` `3840x2160` @ **`240.004 Hz`**, `CurrentColorSpace=1` (`YCbCr422`), `CurrentColorRange=1` (`Limited`), `AllowGSYNC=Off`, `MaxOneHardwareHead`.
+- **Persisted via:** `/home/ian/.config/forge/display-mode.sh` (invoked by `/usr/local/bin/forge-x11-init`) + `/etc/X11/xorg.conf.d/10-forge-nvidia.conf` (backup at `10-forge-nvidia.conf.stock`).

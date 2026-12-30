@@ -66,3 +66,23 @@ Source ref: `NVIDIA/open-gpu-kernel-modules` tag **`620.70.10`** + `/usr/share/d
 4. **(C) Custom CVT-RB2 4K240 ModeLine (`candidates/c-cvt-rb2-240.conf`)** — Low/medium risk, needs Xorg restart (revert: delete file, restart X). Cuts pixel clock from `2462.46` to `2285.20 MHz` (`-177.26 MHz`), reducing FRL/DSC pressure. Some monitors reject non-EDID timings.
 5. **(D2) Force YCbCr 4:2:0 without DSC via CustomEDID** — **Not directly viable from `edid-pa32ucdm.bin`** because 4K240 is a DisplayID DTD (`Block 2`), not in Block 1's `YCbCr 4:2:0 Capability Map` (`VIC 118/117/97/96` only), and stock NVKMS has no `YUV420 + HDR` (`nvkms-hdmi.c:149`). Would also soften colored text on a ProArt panel.
 6. **(E) Blood-native NVKMS DSC/FRL policy (Stage 2B)** — Long-term; gives explicit DSC bpp/slice/FRL rate control and YUV420+HDR policy. Out of scope until Stage 2.
+
+## 7. Live Tests (2026-12-31, Ian watching screen)
+- **Cable / FW verified by Ian:** 1 m certified Ultra High Speed HDMI 2.1 cable, clean at 4K240 on Windows with same cable; monitor firmware `MCM109`. Glitch: half-screen white/colored lines.
+- **Repro (`3840x2160_240`, RGB, `nvidia_modeset.debug=1`):** `half-screen lines`. `dmesg` logged only two `HdmiPacketLibrary: MoreInfoframe` lines (`head=3 subdev=0`).
+- **NVKMS upstream diff (`620.70.10` vs `620.73.04` / `620.85.02`):** `nvkms-hdmi.c` and `nvkms-modeset.c` are **unchanged** across all three releases.
+- **`ModeDebug` + `MaxOneHardwareHead`:** EDID `3840x2160_240` (`2462.46 MHz`) validated with `DSCPassThrough: No` and **`DualHead Mode: No`** — ruling out 2Heads1Or. Live 60 s test at `240.004 Hz` (`CurrentColorSpace=0` RGB) still showed **`half-screen lines`**. (Note: custom modelines were rejected only because `NoHorizSyncCheck` wasn't set against the EDID's `15-250 kHz` range.)
+- **T1a (`ColorSpace=2` / YCbCr444 @ `240.004 Hz`):** `half-screen lines at 240`.
+- **T1b (`ColorSpace=1` / YCbCr422 @ `240.004 Hz`, `CurrentColorRange=1` Limited):**
+  - Run 1: **`clean at 240`**
+  - Run 2: **`clean at 240`**
+  - Run 3 + 60 s motion/window-drag check: **`clean at 240 — motion and cursor look solid`**
+
+## 8. Final Persisted Fix (2026-12-31)
+- Root cause: single-head `RGB` / `YCbCr444` at `3840x2160 @ 240.004 Hz` over HDMI 2.1 FRL + DSC on `PA32UCDM` (`620.70.10`) produces half-screen line corruption; switching to **`YCbCr422` (`NV_CTRL_COLOR_SPACE_YCbCr422 = 1`)** eliminates it completely.
+- Note: Xorg `Option "ColorSpace"` accepts only `"RGB"` and `"YCbCr444"` (`README.txt.gz:13054-13075`), logging `Unrecognized ColorSpace token "YCbCr422"` if placed in `xorg.conf`.
+- **Persisted via Forge's existing hook:**
+  - `/etc/X11/xorg.conf.d/10-forge-nvidia.conf` (saved as `display/final-10-forge-nvidia.conf`): `MaxOneHardwareHead`, `120 Hz` first (safe boot), `240 Hz` and `60 Hz` available, `ModeDebug` removed. Backup at `10-forge-nvidia.conf.stock` and `display/backup/10-forge-nvidia.conf.orig`.
+  - `/home/ian/.config/forge/display-mode.sh` (saved as `display/final-display-mode.sh`, called by `/usr/local/bin/forge-x11-init`): sets `nvidia-settings -a "[dpy:HDMI-0]/ColorSpace=1"` **before** `CurrentMetaMode="HDMI-0: 3840x2160_240 +0+0 {AllowGSYNC=Off}"`.
+- **Post-restart verification (`sudo systemctl restart greetd`):** `Xorg :0 ready after 18s`, `RefreshRate3=240.004 Hz`, `CurrentColorSpace=1`, `CurrentColorRange=1`, `nvidia_modeset.debug=0`, zero ColorSpace warnings in `/var/log/Xorg.0.log`.
+- **Trade-off:** YCbCr 4:2:2 limited range (slight chroma subsampling on fine colored text vs RGB). T2 (custom lower-clock modelines) and T3 (8 bpc RGB via `max_output_color_depth=8`) remain untested alternatives if full RGB 4:4:4 at 240 Hz is ever wanted.
