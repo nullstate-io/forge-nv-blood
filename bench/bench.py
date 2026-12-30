@@ -431,7 +431,21 @@ def kill_game_and_steam(appid: int | None) -> None:
             except OSError:
                 pass
     subprocess.run(["steam", "-shutdown"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    for _ in range(30):
+        if not default_steam_running():
+            break
+        time.sleep(0.5)
+    for name in ("steam", "steamwebhelper"):
+        if default_steam_running():
+            subprocess.run(["pkill", "-TERM", "-x", name], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     time.sleep(1.0)
+    for name in ("steam", "steamwebhelper"):
+        if default_steam_running():
+            subprocess.run(["pkill", "-KILL", "-x", name], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    for _ in range(10):
+        if not default_steam_running():
+            break
+        time.sleep(0.5)
 
 
 def start_gpu_logger(out_csv: Path, sample_ms: int = 100) -> subprocess.Popen[str]:
@@ -669,14 +683,31 @@ def execute_suite(args: argparse.Namespace) -> int:
                         gpu_proc = start_gpu_logger(gpu_csv, sample_ms=sample_ms)
                         cmd = ["steam", "-applaunch", str(appid), *prof_spec.get("launch_args", [])]
                         subprocess.Popen(cmd, env=env)
-                        total_wait = delay_s + dur + int(defaults.get("exit_grace_s", 30))
-                        if args.kernel_profile and is_measured and idx == warmup:
-                            time.sleep(max(1, delay_s))
+                        total_wait = delay_s + dur + int(prof_spec.get("exit_grace_s", defaults.get("exit_grace_s", 30)))
+                        t_start = time.monotonic()
+                        # Wait until the game exe actually spawns (up to 60s)
+                        exe_pid = None
+                        for _ in range(120):
+                            exe_pid = find_exe_pid(appid, prof_spec.get("exe_match"))
+                            if exe_pid is not None:
+                                break
+                            time.sleep(0.5)
+                        if args.kernel_profile and is_measured and idx == warmup and exe_pid is not None:
+                            time.sleep(max(5, delay_s))
                             run_kernel_profile(rdir, appid, prof_spec.get("exe_match"), duration_s=min(30, dur))
-                            rem = max(0, total_wait - max(1, delay_s) - min(30, dur))
-                            time.sleep(rem)
-                        else:
-                            time.sleep(total_wait)
+                        # Wait for game to finish (or total_wait) so summary.json + MangoHud CSV flush cleanly
+                        seen_game = exe_pid is not None
+                        miss = 0
+                        while (time.monotonic() - t_start) < total_wait:
+                            alive = find_game_pids(appid)
+                            if alive:
+                                seen_game = True
+                                miss = 0
+                            elif seen_game:
+                                miss += 1
+                                if miss >= 4:
+                                    break
+                            time.sleep(1.0)
                         kill_game_and_steam(appid)
                         active_appid = None
                 finally:
@@ -716,6 +747,14 @@ def execute_suite(args: argparse.Namespace) -> int:
     out_dir = RUNS_DIR / args.label
     out_dir.mkdir(parents=True, exist_ok=True)
     agg_path = out_dir / "aggregate.json"
+    if agg_path.exists():
+        try:
+            prev = json.loads(agg_path.read_text())
+            merged_profs = dict(prev.get("profiles", {}))
+            merged_profs.update(agg_out["profiles"])
+            agg_out["profiles"] = merged_profs
+        except (OSError, json.JSONDecodeError):
+            pass
     agg_path.write_text(json.dumps(agg_out, indent=2) + "\n")
     print(f"Wrote {agg_path}")
     return 0

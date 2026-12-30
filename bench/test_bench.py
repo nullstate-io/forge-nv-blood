@@ -65,7 +65,7 @@ class TestBenchHarness(unittest.TestCase):
             cp_env = by_id["cp2077_1080p_low"]["runs"][0]["env"]
             self.assertIn("fps_limit=0", cp_env["MANGOHUD_CONFIG"])
             self.assertTrue(cp_env["MANGOHUD_CONFIGFILE"].endswith("mangohud-bench.conf"))
-            self.assertIn("autostart_log=25", cp_env["MANGOHUD_CONFIG"])
+            self.assertIn("autostart_log=12", cp_env["MANGOHUD_CONFIG"])
             e33_env = by_id["e33_traversal"]["runs"][0]["env"]
             self.assertIn("autostart_log=0", e33_env["MANGOHUD_CONFIG"])
             self.assertIn("toggle_logging=Shift_L+F2", e33_env["MANGOHUD_CONFIG"])

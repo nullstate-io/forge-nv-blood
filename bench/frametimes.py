@@ -62,7 +62,7 @@ def parse_mangohud_csv(path):
     for row in reader:
         try:
             v = float(row[col])
-            if v > 0:
+            if 0 < v <= 10000.0:
                 fts.append(v)
         except (TypeError, ValueError):
             continue

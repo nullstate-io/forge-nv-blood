@@ -14,9 +14,13 @@
       "id": "cp2077_ian",
       "kind": "steam",
       "appid": 1091500,
-      "launch_args": ["--launcher-skip", "-skipStartScreen", "-benchmark"],
-      "mangohud_autostart_delay_s": 25,
-      "duration_s": 60,
+      "launch_args": [
+        "--launcher-skip",
+        "-skipStartScreen",
+        "-benchmark"
+      ],
+      "mangohud_autostart_delay_s": 12,
+      "duration_s": 50,
       "warmup_runs": 1,
       "measured_runs": 3,
       "preset_file": "presets/cp2077-ian.json",
@@ -27,15 +31,20 @@
       "enabled": true,
       "requires": [],
       "assertions": {},
-      "notes": "Ian's live settings: 3840x2160 BorderlessWindowed, QuickPresets=Custom, DLSS=Auto (Transformer2), FG=Off, RT=Off, PT=Off, VSync=Off, Reflex=Enabled, no custom launch options."
+      "notes": "Ian's live settings: 3840x2160 BorderlessWindowed, QuickPresets=Custom, DLSS=Auto (Transformer2), FG=Off, RT=Off, PT=Off, VSync=Off, Reflex=Enabled, no custom launch options.",
+      "exit_grace_s": 90
     },
     {
       "id": "cp2077_1080p_low",
       "kind": "steam",
       "appid": 1091500,
-      "launch_args": ["--launcher-skip", "-skipStartScreen", "-benchmark"],
-      "mangohud_autostart_delay_s": 25,
-      "duration_s": 60,
+      "launch_args": [
+        "--launcher-skip",
+        "-skipStartScreen",
+        "-benchmark"
+      ],
+      "mangohud_autostart_delay_s": 12,
+      "duration_s": 50,
       "warmup_runs": 1,
       "measured_runs": 3,
       "preset_file": "presets/cp2077-1080p-low.json",
@@ -48,7 +57,8 @@
       "assertions": {
         "max_fps_gt": 125.0
       },
-      "notes": "Derived from Ian's file: 1920x1080, QuickPresets=Low, ResolutionScaling=Off, RT=Off, FG=Off, VSync=Off. Asserts max_fps > 125."
+      "notes": "Derived from Ian's file: 1920x1080, QuickPresets=Low, ResolutionScaling=Off, RT=Off, FG=Off, VSync=Off. Asserts max_fps > 125.",
+      "exit_grace_s": 90
     },
     {
       "id": "e33_traversal",
@@ -73,9 +83,13 @@
       "kind": "stream",
       "base_profile": "cp2077_ian",
       "appid": 1091500,
-      "launch_args": ["--launcher-skip", "-skipStartScreen", "-benchmark"],
-      "mangohud_autostart_delay_s": 25,
-      "duration_s": 60,
+      "launch_args": [
+        "--launcher-skip",
+        "-skipStartScreen",
+        "-benchmark"
+      ],
+      "mangohud_autostart_delay_s": 12,
+      "duration_s": 50,
       "warmup_runs": 1,
       "measured_runs": 3,
       "preset_file": "presets/cp2077-ian.json",
@@ -85,15 +99,24 @@
       "comm_filter": "Cyberpunk2077",
       "exe_match": "Cyberpunk2077.exe",
       "enabled": true,
-      "requires": ["moonlight_paired"],
+      "requires": [
+        "moonlight_paired"
+      ],
       "assertions": {},
-      "notes": "Concurrent cp2077_ian + Moonlight 4K120 AV1 stream contention check."
+      "notes": "Concurrent cp2077_ian + Moonlight 4K120 AV1 stream contention check.",
+      "exit_grace_s": 90
     },
     {
       "id": "vkcube_present_immediate",
       "kind": "vulkan_synthetic",
       "appid": null,
-      "command": ["timeout", "20", "vkcube", "--present_mode", "0"],
+      "command": [
+        "timeout",
+        "20",
+        "vkcube",
+        "--present_mode",
+        "0"
+      ],
       "mangohud_autostart_delay_s": 2,
       "duration_s": 15,
       "warmup_runs": 1,
@@ -108,7 +131,13 @@
       "id": "vkcube_present_mailbox",
       "kind": "vulkan_synthetic",
       "appid": null,
-      "command": ["timeout", "20", "vkcube", "--present_mode", "1"],
+      "command": [
+        "timeout",
+        "20",
+        "vkcube",
+        "--present_mode",
+        "1"
+      ],
       "mangohud_autostart_delay_s": 2,
       "duration_s": 15,
       "warmup_runs": 1,
@@ -123,7 +152,13 @@
       "id": "vkcube_present_fifo",
       "kind": "vulkan_synthetic",
       "appid": null,
-      "command": ["timeout", "20", "vkcube", "--present_mode", "2"],
+      "command": [
+        "timeout",
+        "20",
+        "vkcube",
+        "--present_mode",
+        "2"
+      ],
       "mangohud_autostart_delay_s": 2,
       "duration_s": 15,
       "warmup_runs": 1,
@@ -132,7 +167,10 @@
       "enabled": true,
       "requires": [],
       "assertions": {
-        "median_frametime_ms_range": [3.87, 4.47]
+        "median_frametime_ms_range": [
+          3.87,
+          4.47
+        ]
       },
       "notes": "Synthetic FIFO/vblank pacing check. At 240 Hz, expected median frametime is ~4.17 ms (4.17 +/- 0.3 ms)."
     },
@@ -140,7 +178,12 @@
       "id": "cs2_benchmark",
       "kind": "steam",
       "appid": 730,
-      "launch_args": ["-vulkan", "+map_workshop", "3240880604", "de_dust2"],
+      "launch_args": [
+        "-vulkan",
+        "+map_workshop",
+        "3240880604",
+        "de_dust2"
+      ],
       "mangohud_autostart_delay_s": 30,
       "duration_s": 90,
       "warmup_runs": 1,
@@ -149,7 +192,9 @@
       "comm_filter": "cs2",
       "exe_match": "cs2",
       "enabled": false,
-      "requires": ["cs2_installed"],
+      "requires": [
+        "cs2_installed"
+      ],
       "assertions": {},
       "notes": "Approved for download; enable after CS2 + workshop map 3240880604 are installed and calibrated."
     }
