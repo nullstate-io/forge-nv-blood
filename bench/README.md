@@ -5,7 +5,10 @@ GPU-free orchestration harness (`stdlib` Python 3) for measuring Stock `620.70.1
 ## Suggestions, not Ian's words
 - Python-stdlib harness reusing `bench/frametimes.py` and the `run-game.sh` environment contract (test tooling, not driver code).
 - The profile set in `suite.json` (Cyberpunk 4K RT Ultra + 1080p Low, Expedition 33 assisted traversal, concurrent 4K120 AV1 stream, `vkcube` present modes 0/1/2, CS2 disabled).
-- The preflight refusal rules (10 s `nvidia-smi` util < 5% and VRAM < 2048 MiB, no running Steam client, X `:0` socket, inactive `forge-sunshine` unless streaming, `bench/.approved` marker).
+- The preflight refusal rules (10 s `nvidia-smi` util < 5% and VRAM < 2048 MiB, no running Steam client, X `:0` socket, inactive `forge-sunshine` unless streaming, `bench/.approved` marker, display >= 239 Hz).
+
+## Display Prerequisite
+`bench.py run` **never** changes the display mode. Forge must already be running at 4K240 (`HDMI-0`, `YCbCr422`, `MaxOneHardwareHead`, persisted via `/home/ian/.config/forge/display-mode.sh`). Preflight fails below `239 Hz` with the hint to run `~/.config/forge/display-mode.sh`. Every run records `RefreshRate3`, `CurrentColorSpace`, and `CurrentColorRange` in `run-meta.json` and `aggregate.json`.
 
 ## Profiles & What Each Tests
 | Profile | Duration (1+3 runs) | Tests | Status |
@@ -14,7 +17,7 @@ GPU-free orchestration harness (`stdlib` Python 3) for measuring Stock `620.70.1
 | `cp2077_1080p_low` | ~12 min | CPU-bound submit/present/IRQ latency; asserts `max_fps > 125` | Ready (needs template preset) |
 | `e33_traversal` | ~8 min | UE5 streaming & shader stutter (0.1% lows); waits for `bench/.ready` | Assisted |
 | `cp2077_4k_rt_stream` | ~12 min | Game + 4K120 AV1 encode/capture contention | Blocked: `moonlight_paired` |
-| `vkcube_present_{immediate,mailbox,fifo}` | ~15 min | Isolated flip / mailbox / vblank pacing | Ready |
+| `vkcube_present_{immediate,mailbox,fifo}` | ~15 min | Isolated flip / mailbox / vblank pacing (FIFO asserts `4.17 ± 0.3 ms`) | Ready |
 | `cs2_benchmark` | ~12 min | Native Vulkan 400+ FPS present/IRQ sensitivity | Disabled (needs Ian's OK for 35 GB download) |
 
 Expected total runtime for enabled, unblocked profiles (with `--kernel-profile` + `--nsys` overhead): **~90 minutes** of exclusive GPU time.
@@ -31,8 +34,5 @@ Expected total runtime for enabled, unblocked profiles (with `--kernel-profile` 
 7. Report: `python3 bench/report.py` -> writes `baseline/BENCH-TABLE.md`.
 8. Clean up approval marker: `rm -f bench/.approved`
 
-## Note on Launch Flags
-`--launcher-skip -skipStartScreen -benchmark` passed via `steam -applaunch 1091500` should be verified in the first GPU window. `steam` must not already be running before `bench.py run`, or IPC swallows `MANGOHUD_CONFIG`.
-
 ## Status (2026-12-31)
-Paused for the 4K240/DSC display diagnosis. `bench.py`, `report.py`, and `test_bench.py` are still pending.
+Harness complete (`bench.py`, `report.py`, `test_bench.py`, `suite.json`, `frametimes.py`, `run-game.sh`), not yet run against the GPU. Waiting for Ian's GPU window and CS2 download decision. `steam -applaunch` flags (`--launcher-skip -skipStartScreen -benchmark`) should be verified in the first GPU window.

@@ -13,7 +13,11 @@
       "id": "cp2077_4k_rt",
       "kind": "steam",
       "appid": 1091500,
-      "launch_args": ["--launcher-skip", "-skipStartScreen", "-benchmark"],
+      "launch_args": [
+        "--launcher-skip",
+        "-skipStartScreen",
+        "-benchmark"
+      ],
       "duration_s": 120,
       "warmup_runs": 1,
       "measured_runs": 3,
@@ -30,7 +34,11 @@
       "id": "cp2077_1080p_low",
       "kind": "steam",
       "appid": 1091500,
-      "launch_args": ["--launcher-skip", "-skipStartScreen", "-benchmark"],
+      "launch_args": [
+        "--launcher-skip",
+        "-skipStartScreen",
+        "-benchmark"
+      ],
       "duration_s": 120,
       "warmup_runs": 1,
       "measured_runs": 3,
@@ -66,7 +74,11 @@
       "kind": "stream",
       "base_profile": "cp2077_4k_rt",
       "appid": 1091500,
-      "launch_args": ["--launcher-skip", "-skipStartScreen", "-benchmark"],
+      "launch_args": [
+        "--launcher-skip",
+        "-skipStartScreen",
+        "-benchmark"
+      ],
       "duration_s": 120,
       "warmup_runs": 1,
       "measured_runs": 3,
@@ -74,7 +86,9 @@
       "stream_mode": "4K120_AV1",
       "comm_filter": "Cyberpunk2077",
       "enabled": true,
-      "requires": ["moonlight_paired"],
+      "requires": [
+        "moonlight_paired"
+      ],
       "assertions": {},
       "notes": "Concurrent game + 4K120 AV1 Sunshine/Moonlight encode contention check. Gated until Moonlight is paired."
     },
@@ -82,7 +96,13 @@
       "id": "vkcube_present_immediate",
       "kind": "vulkan_synthetic",
       "appid": null,
-      "command": ["vkcube", "--present_mode", "0", "--c", "3000"],
+      "command": [
+        "vkcube",
+        "--present_mode",
+        "0",
+        "--c",
+        "3000"
+      ],
       "duration_s": 60,
       "warmup_runs": 1,
       "measured_runs": 3,
@@ -96,7 +116,13 @@
       "id": "vkcube_present_mailbox",
       "kind": "vulkan_synthetic",
       "appid": null,
-      "command": ["vkcube", "--present_mode", "1", "--c", "3000"],
+      "command": [
+        "vkcube",
+        "--present_mode",
+        "1",
+        "--c",
+        "3000"
+      ],
       "duration_s": 60,
       "warmup_runs": 1,
       "measured_runs": 3,
@@ -110,28 +136,45 @@
       "id": "vkcube_present_fifo",
       "kind": "vulkan_synthetic",
       "appid": null,
-      "command": ["vkcube", "--present_mode", "2", "--c", "3000"],
+      "command": [
+        "vkcube",
+        "--present_mode",
+        "2",
+        "--c",
+        "3000"
+      ],
       "duration_s": 60,
       "warmup_runs": 1,
       "measured_runs": 3,
       "preset_file": null,
       "enabled": true,
       "requires": [],
-      "assertions": {},
-      "notes": "Synthetic FIFO/vblank pacing check."
+      "assertions": {
+        "median_frametime_ms_range": [
+          3.87,
+          4.47
+        ]
+      },
+      "notes": "Synthetic FIFO/vblank pacing check. At 240 Hz, expected median frametime is ~4.17 ms (4.17 +/- 0.3 ms)."
     },
     {
       "id": "cs2_benchmark",
       "kind": "steam",
       "appid": 730,
-      "launch_args": ["-vulkan", "+map", "de_dust2"],
+      "launch_args": [
+        "-vulkan",
+        "+map",
+        "de_dust2"
+      ],
       "duration_s": 120,
       "warmup_runs": 1,
       "measured_runs": 3,
       "preset_file": null,
       "comm_filter": "cs2",
       "enabled": false,
-      "requires": ["cs2_installed"],
+      "requires": [
+        "cs2_installed"
+      ],
       "assertions": {},
       "notes": "needs Ian's OK for a 35 GB download"
     }
