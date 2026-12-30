@@ -1,0 +1,134 @@
+{
+  "ok": false,
+  "timestamp": "2026-12-30T18:35:11.454813+00:00",
+  "host": "127.0.0.1",
+  "failed": [
+    "comfyui",
+    "media-api",
+    "llama-server",
+    "aquinas",
+    "kino-upscaler"
+  ],
+  "checks": [
+    {
+      "name": "forged",
+      "url": "http://127.0.0.1:7090/api/health",
+      "status": "pass",
+      "httpStatus": 200,
+      "latencyMs": 1.28,
+      "details": {
+        "service": "forged",
+        "version": "1.1.0",
+        "shellBuildHash": "84b9f18ae8da",
+        "mockMode": false
+      },
+      "error": null
+    },
+    {
+      "name": "forged-state",
+      "url": "http://127.0.0.1:7090/api/state",
+      "status": "pass",
+      "httpStatus": 200,
+      "latencyMs": 4.35,
+      "details": {
+        "keys": [
+          "bloodServe",
+          "direct10gIp",
+          "displayRoute",
+          "games",
+          "gpu",
+          "host",
+          "hostname",
+          "lanIp",
+          "logs",
+          "mediaQueue",
+          "mockMode",
+          "mode"
+        ],
+        "serviceCount": 3
+      },
+      "error": null
+    },
+    {
+      "name": "comfyui",
+      "url": "http://127.0.0.1:8188/system_stats",
+      "status": "fail",
+      "httpStatus": null,
+      "latencyMs": null,
+      "details": {},
+      "error": "URLError: <urlopen error [Errno 111] Connection refused>"
+    },
+    {
+      "name": "media-api",
+      "url": "http://127.0.0.1:8189/health",
+      "status": "fail",
+      "httpStatus": 200,
+      "latencyMs": 6.87,
+      "details": {
+        "comfyuiReachable": false,
+        "pipelineCount": 15,
+        "missingPipelines": [],
+        "extraPipelines": [
+          "nullphase1_i2v_720p",
+          "nullphase1_svi_long",
+          "nullphase1_t2v_720p",
+          "nullphase1_vace_edit",
+          "nullphase2_i2v_720p",
+          "nullphase2_svi_long",
+          "nullphase2_t2v_720p"
+        ]
+      },
+      "error": "media-api reports comfyuiReachable=false"
+    },
+    {
+      "name": "llama-server",
+      "url": "http://127.0.0.1:11435/v1/models",
+      "status": "fail",
+      "httpStatus": null,
+      "latencyMs": null,
+      "details": {},
+      "error": "URLError: <urlopen error [Errno 111] Connection refused>"
+    },
+    {
+      "name": "aquinas",
+      "url": "http://127.0.0.1:8947/",
+      "status": "fail",
+      "httpStatus": null,
+      "latencyMs": null,
+      "details": {},
+      "error": "URLError: <urlopen error [Errno 111] Connection refused>"
+    },
+    {
+      "name": "kino-upscaler",
+      "url": "http://127.0.0.1:8790/health",
+      "status": "fail",
+      "httpStatus": null,
+      "latencyMs": null,
+      "details": {},
+      "error": "URLError: <urlopen error [Errno 111] Connection refused>"
+    }
+  ],
+  "vram": {
+    "name": "gpu-vram",
+    "status": "pass",
+    "gpus": [
+      {
+        "name": "NVIDIA GeForce RTX 5090",
+        "usedMb": 22504.0,
+        "totalMb": 32607.0,
+        "freeMb": 9634.0,
+        "utilPct": 100.0,
+        "tempC": 62.62,
+        "powerW": 499.88
+      }
+    ],
+    "computeApps": [
+      {
+        "pid": 3406943,
+        "process": "/home/ian/work/blood/blood-compute/bin/blood-serve",
+        "usedMb": 22032.0
+      }
+    ],
+    "error": null
+  }
+}

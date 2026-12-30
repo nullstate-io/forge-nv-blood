@@ -1,0 +1,40 @@
+{
+  "workload": "blood-serve (CUDA 13.5, RTX 5090 @ 100% util, 499.78 W, 23208 MiB VRAM)",
+  "capture_window_s": 60,
+  "uptr_sample_window_s": 20,
+  "ioctl_counts": {
+    "0x2a_NV_ESC_RM_CONTROL": {
+      "count_60s": 22,
+      "total_us_60s": 12428,
+      "latency_hist_us": {
+        "256-511": 14,
+        "512-1023": 7,
+        "1024-2047": 1
+      }
+    }
+  },
+  "rm_control_cmds": {
+    "0x20801702_NV2080_CTRL_CMD_MC_SERVICE_INTERRUPTS": {
+      "count_20s": 7
+    }
+  },
+  "rm_alloc_classes": {},
+  "perf_30s": {
+    "samples": 69617,
+    "lost_samples": 0,
+    "event": "cpu/cycles/P",
+    "dso_top": {
+      "[kernel.kallsyms]": 33.06,
+      "libcuda.so.620.70.10": 27.84,
+      "blood": 19.82,
+      "[vdso]": 7.73,
+      "libc.so.6": 5.04,
+      "libLLVM.so.20.1": 3.82,
+      "libLLVM.so.1": 1.02,
+      "nvidia*.ko_total": 0.0
+    },
+    "note": "5.01% of total CPU was do_sched_yield in kernel.kallsyms; 0.0000% in nvidia*.ko"
+  },
+  "addressable_kernel_budget_compute_pct": 0.0207,
+  "addressable_kernel_budget_note": "12.428 ms / 60000 ms = 0.0207% ioctl wall-time share; 0.0000% perf CPU sample share"
+}

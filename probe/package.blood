@@ -1,0 +1,9 @@
+Package {
+    name: "forge_nv_probe"
+    version: "0.1.0"
+    src: "."
+    entry: "forge_nv_probe.main"
+    caps: []
+    test_caps: []
+    ffi: Ffi { symbols: ["forge_probe_next_state", "forge_probe_reg_ctl", "forge_probe_add"] }
+}

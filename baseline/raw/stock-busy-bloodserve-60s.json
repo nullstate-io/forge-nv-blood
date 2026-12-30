@@ -1,0 +1,49 @@
+{
+  "samples": 120,
+  "memory_used_mib": {
+    "min": 491.0,
+    "median": 22496.0,
+    "max": 22549.0,
+    "n": 120
+  },
+  "power_draw_w": {
+    "min": 82.09,
+    "median": 499.925,
+    "max": 506.26,
+    "n": 120
+  },
+  "temp_c": {
+    "min": 50.95,
+    "median": 65.36500000000001,
+    "max": 67.17,
+    "n": 120
+  },
+  "clock_gr_mhz": {
+    "min": 1920.0,
+    "median": 2670.0,
+    "max": 2962.0,
+    "n": 120
+  },
+  "clock_mem_mhz": {
+    "min": 7001.0,
+    "median": 13801.0,
+    "max": 14001.0,
+    "n": 120
+  },
+  "pcie_gen": {
+    "min": 5.0,
+    "median": 5.0,
+    "max": 5.0,
+    "n": 120
+  },
+  "pcie_width": {
+    "min": 16.0,
+    "median": 16.0,
+    "max": 16.0,
+    "n": 120
+  },
+  "pstate_counts": {
+    "P1": 116,
+    "P0": 4
+  }
+}

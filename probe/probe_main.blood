@@ -1,0 +1,64 @@
+namespace forge_nv_probe
+
+@repr(C)
+pub struct ProbeReg {
+    pub ctl: u32,
+    pub status: u32,
+    pub addr_lo: u32,
+    pub addr_hi: u32,
+}
+
+pub enum GpuState {
+    Init,
+    GspBoot,
+    Idle,
+    Gaming,
+    Fault(u32),
+}
+
+pub fn next_state(state: GpuState, event: u32) -> GpuState {
+    match state {
+        .Init => if event == 1 { .GspBoot } else { .Fault(event) },
+        .GspBoot => if event == 2 { .Idle } else { .Fault(event) },
+        .Idle => if event == 3 { .Gaming } else { .Idle },
+        .Gaming => if event == 4 { .Idle } else { .Gaming },
+        .Fault(code) => .Fault(code),
+    }
+}
+
+@export("forge_probe_next_state")
+pub fn next_state_u32(state_tag: u32, event: u32) -> u32 {
+    let s: GpuState = match state_tag {
+        0 => .Init,
+        1 => .GspBoot,
+        2 => .Idle,
+        3 => .Gaming,
+        _ => .Fault(state_tag),
+    }
+    match next_state(s, event) {
+        .Init => 0,
+        .GspBoot => 1,
+        .Idle => 2,
+        .Gaming => 3,
+        .Fault(_) => 99,
+    }
+}
+
+@export("forge_probe_reg_ctl")
+pub fn reg_ctl(r: ProbeReg) -> u32 {
+    r.ctl
+}
+
+@export("forge_probe_add")
+pub fn probe_add(a: u64, b: u64) -> u64 {
+    a + b
+}
+
+pub fn main() -> u8 {
+    if next_state_u32(0, 1) == 1 && probe_add(2, 3) == 5 {
+        let r = ProbeReg { ctl: 7, status: 0, addr_lo: 0, addr_hi: 0 }
+        if reg_ctl(r) == 7 { 0 } else { 1 }
+    } else {
+        2
+    }
+}
