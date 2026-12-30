@@ -1,0 +1,12 @@
+perf.data*
+*.nsys-rep
+*.qdrep
+*.sqlite
+*.trace
+*.log
+.env*
+baseline/raw/*.raw
+baseline/raw/*.csv
+baseline/raw/*.bin
+safety/crashes/
+probe/build/
