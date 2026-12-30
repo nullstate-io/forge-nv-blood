@@ -1,0 +1,11 @@
+[Unit]
+Description=Forge NV Blood crash artifact collector after guarded kernel test
+After=local-fs.target systemd-journald.service
+
+[Service]
+Type=oneshot
+ExecStart=/home/ian/work/blood/forge-nv-blood/safety/forge-nv-bootcheck.sh
+RemainAfterExit=no
+
+[Install]
+WantedBy=multi-user.target

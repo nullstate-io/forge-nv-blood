@@ -1,0 +1,154 @@
+{
+  "timestamp": "2026-12-30T18:34:33.754091+00:00",
+  "kernel": "7.0.0-44-generic",
+  "cmdline": "BOOT_IMAGE=/vmlinuz-7.0.0-44-generic root=/dev/mapper/ubuntu--vg-ubuntu--lv ro quiet splash nvidia-drm.modeset=1 nvidia-drm.fbdev=1 amd_pstate=active preempt=full nowatchdog transparent_hugepage=madvise vt.handoff=7",
+  "files": {
+    "/boot/vmlinuz-7.0.0-44-generic": "b9bf9d1463a63a53512e473f3589e66097eb6d40981d6059af231b6ef251a3b9",
+    "/boot/initrd.img-7.0.0-44-generic": "67717533b2e8410049e34df77890b0b5d56b2522dddc7835a9cbdb190a0f7ec0",
+    "/etc/forge/sunshine.conf": "626c14f5842c42bed6ef6e5285012c568e39132bb5d369cb15e9a3ee8d0c4e88",
+    "/lib/modules/7.0.0-44-generic/updates/dkms/nvidia-drm.ko.zst": "868e145787fa6901de2b0e102fd89229955cc34421fbedabe1c5055a5c8d9720",
+    "/lib/modules/7.0.0-44-generic/updates/dkms/nvidia-modeset.ko.zst": "7238733877451f988650dfacc290b7b4b96bfd28be78795cf575a57762e44ba6",
+    "/lib/modules/7.0.0-44-generic/updates/dkms/nvidia-peermem.ko.zst": "a4b9a90c96ed8425388b68a02ec27e9680df40f1c511f7db001ad7354859a738",
+    "/lib/modules/7.0.0-44-generic/updates/dkms/nvidia-uvm.ko.zst": "4781b3d5b9422b1349cea57f511b19f35a15a41c585caceda7cf27ee95a27f9d",
+    "/lib/modules/7.0.0-44-generic/updates/dkms/nvidia.ko.zst": "b08c381cb03a3dc2c65a9bfcb5fe641369d142a1dbfc26f84754dcee0f111b28",
+    "/etc/modprobe.d/amd64-microcode-blacklist.conf": "f17b12aa7a202bb4f0ed09cbb45561417986fded2cfcf861364f84c8f3d42fb8",
+    "/etc/modprobe.d/blacklist-ath_pci.conf": "1bca34650bd5b96b3b0a5c880f04e01e8151cae85af7d69c9a00adfaaca6c5bd",
+    "/etc/modprobe.d/blacklist-firewire.conf": "37c8be8a4b292b28bf683edf18ca2ad77467d0384b6c5c030c11f8d1de4e822d",
+    "/etc/modprobe.d/blacklist-framebuffer.conf": "383278f65de289767c8c0564fa31038a3980e76223160c4c3fb70ddc6fcf403a",
+    "/etc/modprobe.d/blacklist-rare-network.conf": "d63190beb14c3ab0ad848d9ad17cf7eafecf3df9814fe390107ce68659d4d73c",
+    "/etc/modprobe.d/blacklist.conf": "6854dbe3a233ab035ae6593c9bb577d1859d32a934e6fb2d60aaba99a4e45cb8",
+    "/etc/modprobe.d/disable-algif_aead.conf": "3edb721c3498e104e490b3a96195fe49dc0d88846c50d48605907cbe0b7fbf7a",
+    "/etc/modprobe.d/dkms.conf": "4593302665ccbab8ea21bcf161360880f6071f6260363f2d76111cc980a881e4",
+    "/etc/modprobe.d/intel-microcode-blacklist.conf": "f17b12aa7a202bb4f0ed09cbb45561417986fded2cfcf861364f84c8f3d42fb8",
+    "/etc/modprobe.d/iwlwifi.conf": "ff7191f16a3d71e46b980fccabae0b20cfefe9254119e84e4fd6b85ebf3e8170",
+    "/etc/modprobe.d/mdadm.conf": "f1e2f3f7d12a9401012b9acb8324f949eb623a58f786536845fd5c70888107be",
+    "/etc/modprobe.d/nvidia-forge.conf": "86ab6188132b8d54b73dbbbb634ee27f7e6935562ddabf46efe961c438b087e2",
+    "/etc/X11/xorg.conf.d/10-forge-nvidia.conf": "7b86d902f338974e6f5d7d3c8a60f4dd0810361efcd3bb9ddd6656ea902f470a"
+  },
+  "nvidia_params": {
+    "ResmanDebugLevel": "4294967295",
+    "RmLogonRC": "1",
+    "ModifyDeviceFiles": "1",
+    "DeviceFileUID": "0",
+    "DeviceFileGID": "0",
+    "DeviceFileMode": "438",
+    "InitializeSystemMemoryAllocations": "1",
+    "EnableMSI": "1",
+    "EnablePCIeGen3": "0",
+    "MemoryPoolSize": "0",
+    "KMallocHeapMaxSize": "0",
+    "VMallocHeapMaxSize": "0",
+    "IgnoreMMIOCheck": "0",
+    "EnableStreamMemOPs": "0",
+    "EnableNUMA": "0",
+    "NvLinkDisable": "0",
+    "RmProfilingAdminOnly": "1",
+    "PreserveVideoMemoryAllocations": "1",
+    "UseKernelSuspendNotifiers": "1",
+    "EnableS0ixPowerManagement": "1",
+    "S0ixPowerManagementVideoMemoryThreshold": "256",
+    "DynamicPowerManagement": "3",
+    "DynamicPowerManagementVideoMemoryThreshold": "200",
+    "TegraGpuPgMask": "4294967295",
+    "RegisterPCIDriver": "1",
+    "EnablePCIeErrorRecovery": "1",
+    "EnablePCIERelaxedOrderingMode": "0",
+    "EnableResizableBar": "0",
+    "EnableGpuFirmware": "18",
+    "EnableGpuFirmwareLogs": "2",
+    "RmNvlinkBandwidthLinkCount": "0",
+    "EnableDbgBreakpoint": "0",
+    "OpenRmEnableUnsupportedGpus": "1",
+    "DmaRemapPeerMmio": "1",
+    "ImexChannelCount": "2048",
+    "CreateImexChannel0": "0",
+    "EnableSystemMemoryPools": "529",
+    "OsEnableCxlSupport": "1",
+    "EnableDebuggerInterface": "0",
+    "GpuInitOnProbe": "2",
+    "CoherentGPUMemoryMode": "\"driver\"",
+    "RegistryDwords": "\"\"",
+    "RegistryDwordsPerDevice": "\"\"",
+    "RegistryBinaryFilePerDevice": "\"\"",
+    "RmMsg": "\"\"",
+    "GpuBlacklist": "\"\"",
+    "TemporaryFilePath": "\"/var/tmp\"",
+    "ExcludedGpus": "\"\""
+  },
+  "nvidia_drm_params": {
+    "color_pipeline": "Y",
+    "fbdev": "Y",
+    "modeset": "Y",
+    "vblank": "N"
+  },
+  "irq_affinities": {
+    "184": {
+      "smp_affinity_list": "0-31",
+      "effective_affinity_list": "5"
+    },
+    "185": {
+      "smp_affinity_list": "0-31",
+      "effective_affinity_list": "6"
+    },
+    "186": {
+      "smp_affinity_list": "0-31",
+      "effective_affinity_list": "7"
+    },
+    "187": {
+      "smp_affinity_list": "0-31",
+      "effective_affinity_list": "8"
+    },
+    "188": {
+      "smp_affinity_list": "0-31",
+      "effective_affinity_list": "9"
+    },
+    "189": {
+      "smp_affinity_list": "0-31",
+      "effective_affinity_list": "10"
+    },
+    "190": {
+      "smp_affinity_list": "0-31",
+      "effective_affinity_list": "11"
+    },
+    "191": {
+      "smp_affinity_list": "0-31",
+      "effective_affinity_list": "12"
+    }
+  },
+  "services": {
+    "forged": {
+      "active": "active",
+      "enabled": "enabled"
+    },
+    "forge-blood-serve": {
+      "active": "active",
+      "enabled": "enabled"
+    },
+    "forge-media-api": {
+      "active": "active",
+      "enabled": "disabled"
+    },
+    "forge-sunshine": {
+      "active": "inactive",
+      "enabled": "enabled"
+    },
+    "irqbalance": {
+      "active": "inactive",
+      "enabled": "not-found"
+    }
+  },
+  "power_limit_w": "500.00",
+  "persistence_mode": "Enabled",
+  "xorg_current_mode": "3840x2160     60.00 + 240.00   119.88*  100.00    59.94    59.91    50.00    29.97    29.95    25.00    23.98    23.97",
+  "amd_x3d_mode": "cache",
+  "sysctls": {
+    "kernel.panic": "0",
+    "kernel.panic_on_oops": "0",
+    "kernel.watchdog": "0",
+    "kernel.nmi_watchdog": "0",
+    "kernel.hardlockup_panic": "0",
+    "kernel.softlockup_panic": "0",
+    "kernel.hung_task_timeout_secs": "120",
+    "kernel.hung_task_panic": "0"
+  }
+}
