@@ -1,0 +1,16 @@
+{
+  "source": "/home/ian/work/blood/forge-nv-blood/baseline/runs/stock/doom_tda_bench/run-3/DOOMTheDarkAges_2026-12-31_03-34-18.csv",
+  "frames": 9923,
+  "duration_s": 104.765,
+  "avg_fps": 94.72,
+  "low_1pct_fps": 69.95,
+  "low_01pct_fps": 65.08,
+  "frametime_ms": {
+    "min": 5.965,
+    "median": 10.492,
+    "mean": 10.558,
+    "p99": 13.688,
+    "p999": 15.016,
+    "max": 15.824
+  }
+}

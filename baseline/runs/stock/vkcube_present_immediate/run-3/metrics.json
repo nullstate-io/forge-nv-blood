@@ -1,0 +1,16 @@
+{
+  "source": "/home/ian/work/blood/forge-nv-blood/baseline/runs/stock/vkcube_present_immediate/run-3/vkcube_2026-12-31_01-15-30.csv",
+  "frames": 394759,
+  "duration_s": 14.875,
+  "avg_fps": 26538.58,
+  "low_1pct_fps": 12229.66,
+  "low_01pct_fps": 5234.91,
+  "frametime_ms": {
+    "min": 0.021,
+    "median": 0.037,
+    "mean": 0.038,
+    "p99": 0.042,
+    "p999": 0.103,
+    "max": 8.868
+  }
+}

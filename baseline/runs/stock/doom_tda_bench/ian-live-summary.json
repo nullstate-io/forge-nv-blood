@@ -1,0 +1,90 @@
+{
+  "source_json": "/games/steamapps/compatdata/3017860/pfx/drive_c/users/steamuser/Saved Games/id Software/DOOMTheDarkAges/base/benchmark/benchmark-2026-12-31-02-58-12.m2_hebeth.json",
+  "note": "Ian's live built-in benchmark run (2026-12-31 02:58:12). User words: \"I just started a run, you can record the result after it's done\" / \"The benchmark is ready, go take a screenshot of it.\"",
+  "map_path": "game/sp/m2_hebeth/m2_hebeth",
+  "map_name": "Hebeth",
+  "date": "2026-12-31-02-58-12",
+  "monitor": "PA32UCDM",
+  "resolution": "3840 x 2160 x 240Hz",
+  "gpu": {
+    "api": "Vulkan 1.4.357",
+    "device": "NVIDIA GeForce RTX 5090",
+    "driver": "620.70.10",
+    "hdr": false,
+    "raytracing": true,
+    "vendor": "NVIDIA",
+    "vram": "32607 MiB"
+  },
+  "cpu": {
+    "frequency": 4299.0,
+    "name": "AMD Ryzen 9 9950X3D 16-Core Processor",
+    "numLogicalCores": 32,
+    "numPhsyicalCores": 16,
+    "ramMiB": 63920
+  },
+  "osname": "Microsoft Windows 10.0.19045",
+  "ui_summary_fps": {
+    "overall": {
+      "avg": 94.85,
+      "min": 52.34,
+      "max": 217.77
+    },
+    "cpu": {
+      "avg": 251.59,
+      "min": 107.2,
+      "max": 321.75
+    },
+    "gpu": {
+      "avg": 98.16,
+      "min": 69.56,
+      "max": 137.02
+    }
+  },
+  "computed_from_frames": {
+    "overall": {
+      "frames": 10472,
+      "duration_s": 110.405,
+      "avg_fps": 94.85,
+      "low_1pct_fps": 71.41,
+      "low_01pct_fps": 64.86,
+      "frametime_ms": {
+        "min": 4.592,
+        "median": 10.488,
+        "mean": 10.543,
+        "p99": 13.45,
+        "p999": 14.677,
+        "max": 19.105
+      }
+    },
+    "cpu": {
+      "frames": 10472,
+      "duration_s": 41.623,
+      "avg_fps": 251.59,
+      "low_1pct_fps": 172.9,
+      "low_01pct_fps": 128.35,
+      "frametime_ms": {
+        "min": 3.108,
+        "median": 3.92,
+        "mean": 3.975,
+        "p99": 5.039,
+        "p999": 7.145,
+        "max": 9.328
+      }
+    },
+    "gpu": {
+      "frames": 10472,
+      "duration_s": 106.683,
+      "avg_fps": 98.16,
+      "low_1pct_fps": 76.47,
+      "low_01pct_fps": 73.09,
+      "frametime_ms": {
+        "min": 7.298,
+        "median": 10.082,
+        "mean": 10.187,
+        "p99": 12.709,
+        "p999": 13.44,
+        "max": 14.376
+      }
+    }
+  }
+}

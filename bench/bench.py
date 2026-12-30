@@ -669,7 +669,24 @@ def execute_suite(args: argparse.Namespace) -> int:
                         while not ready.exists():
                             time.sleep(0.5)
                         ready.unlink(missing_ok=True)
-                        subprocess.run(["xdotool", "key", "--clearmodifiers", "shift+F2"], env=env, check=False)
+                        win_query = str(prof_spec.get("window_name") or prof_spec.get("exe_match") or "Expedition")
+                        # Focus game window and hold Shift_L+F2 across multiple frames so MangoHud XQueryKeymap sees it.
+                        r_win = subprocess.run(
+                            ["xdotool", "search", "--onlyvisible", "--name", win_query],
+                            env=env, capture_output=True, text=True, check=False,
+                        )
+                        wids = [w.strip() for w in r_win.stdout.splitlines() if w.strip()]
+                        if wids:
+                            subprocess.run(["xdotool", "windowactivate", "--sync", wids[0]], env=env, check=False)
+                        else:
+                            subprocess.run(["xdotool", "getmouselocation"], env=env, capture_output=True, check=False)
+                        subprocess.run(["xdotool", "keydown", "Shift_L"], env=env, check=False)
+                        time.sleep(0.1)
+                        subprocess.run(["xdotool", "keydown", "F2"], env=env, check=False)
+                        time.sleep(0.25)
+                        subprocess.run(["xdotool", "keyup", "F2"], env=env, check=False)
+                        time.sleep(0.1)
+                        subprocess.run(["xdotool", "keyup", "Shift_L"], env=env, check=False)
                         gpu_proc = start_gpu_logger(gpu_csv, sample_ms=sample_ms)
                         time.sleep(dur + 2)
                         kill_game_and_steam(appid)

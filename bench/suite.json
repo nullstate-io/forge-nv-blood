@@ -76,7 +76,8 @@
       "enabled": true,
       "requires": [],
       "assertions": {},
-      "notes": "Assisted UE5 traversal: waits for bench/.ready, sends Shift+F2 to start MangoHud logging and starts GPU logger, runs 60 s."
+      "notes": "Assisted UE5 traversal: waits for bench/.ready, focuses game window, holds Shift_L+F2 to start MangoHud logging, runs 56 s deterministic terrace route (bench/e33-route.sh). Settings are the game's auto-detected defaults (NOT Ian's choices; Ian has never played E33): 3840x2160 Borderless, scalability groups all 3 (Epic), DLSS (UpscalerQualityMode=2), FrameGenerationMode=251, LowLatencyMode=1, VSync=False, FrameRateLimit=0. Snapshot: bench/presets/e33-default-GameUserSettings.ini.",
+      "window_name": "Expedition"
     },
     {
       "id": "cp2077_ian_stream",
@@ -196,7 +197,28 @@
         "cs2_installed"
       ],
       "assertions": {},
-      "notes": "Approved for download; enable after CS2 + workshop map 3240880604 are installed and calibrated."
+      "notes": "Skipped per Ian (2026-12-31): \"I would not bother with CS2.\""
+    },
+    {
+      "id": "doom_tda_bench",
+      "kind": "steam",
+      "mode": "assisted",
+      "appid": 3017860,
+      "launch_args": [
+        "+com_skipIntroVideo",
+        "1"
+      ],
+      "window_name": "DOOM The Dark Ages",
+      "exe_match": "DOOMTheDarkAges.exe",
+      "mangohud_autostart_delay_s": 0,
+      "duration_s": 105,
+      "warmup_runs": 1,
+      "measured_runs": 3,
+      "preset_file": null,
+      "enabled": true,
+      "requires": [],
+      "assertions": {},
+      "notes": "Built-in Benchmark Mode (Extras -> Benchmarks -> Hebeth, game/sp/m2_hebeth/m2_hebeth; 10,472 frames / 110.41 s active render). Settings configured by Ian (2026-12-31): 3840x2160 x 240Hz, Overall=U (Ultra), PathTracing=OFF, HDR=OFF, Reflex=1, Present From Compute=ON, VSync=2, Resolution Scale=1.00, Upscaler=1, DLSS=-1/FG=-1. Snapshots: bench/presets/doom-tda-ian.local & doom-tda-ian-settings.json. Ian's live built-in run (2026-12-31-02-58-12): 94.85 FPS avg, 71.41 1% low, 64.86 0.1% low, p99.9 14.677 ms (CPU 251.59, GPU 98.16)."
     }
   ]
 }

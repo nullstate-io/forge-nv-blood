@@ -1,0 +1,166 @@
+[
+  {
+    "name": "WindowMode",
+    "value": "1"
+  },
+  {
+    "name": "Monitor",
+    "value": "PA32UCDM"
+  },
+  {
+    "name": "Resolution",
+    "value": "3840 x 2160"
+  },
+  {
+    "name": "RefreshRate",
+    "value": "240"
+  },
+  {
+    "name": "VSync",
+    "value": "2"
+  },
+  {
+    "name": "Present From Compute",
+    "value": "ON"
+  },
+  {
+    "name": "Resolution Scaling Mode",
+    "value": "2"
+  },
+  {
+    "name": "Resolution Scale",
+    "value": "1.00"
+  },
+  {
+    "name": "Resolution Scaling Target FPS",
+    "value": "60"
+  },
+  {
+    "name": "FOV",
+    "value": "90.0"
+  },
+  {
+    "name": "Chromatic Aberration",
+    "value": "ON"
+  },
+  {
+    "name": "DOF",
+    "value": "ON"
+  },
+  {
+    "name": "Sharpening",
+    "value": "1.5"
+  },
+  {
+    "name": "Film Grain",
+    "value": "1.0"
+  },
+  {
+    "name": "Upscaler",
+    "value": "1"
+  },
+  {
+    "name": "DLSS Mode",
+    "value": "-1"
+  },
+  {
+    "name": "DLSS Frame Generation",
+    "value": "-1"
+  },
+  {
+    "name": "FSR Mode",
+    "value": "-1"
+  },
+  {
+    "name": "FSR Sharpness",
+    "value": "-1.00"
+  },
+  {
+    "name": "FSR Frame Generation",
+    "value": "-1"
+  },
+  {
+    "name": "XESS Mode",
+    "value": "-1"
+  },
+  {
+    "name": "Reflex",
+    "value": "1"
+  },
+  {
+    "name": "HDR",
+    "value": "OFF"
+  },
+  {
+    "name": "MotionBlur",
+    "value": "ON"
+  },
+  {
+    "name": "MotionBlur Amount",
+    "value": "H"
+  },
+  {
+    "name": "MotionBlur Quality",
+    "value": "U"
+  },
+  {
+    "name": "PathTracing",
+    "value": "OFF"
+  },
+  {
+    "name": "Denoiser",
+    "value": "2"
+  },
+  {
+    "name": "Overall",
+    "value": "U"
+  },
+  {
+    "name": "Texture Pool Size",
+    "value": "2048"
+  },
+  {
+    "name": "Shadow",
+    "value": "U"
+  },
+  {
+    "name": "Reflections",
+    "value": "U"
+  },
+  {
+    "name": "Lights",
+    "value": "U"
+  },
+  {
+    "name": "Particles",
+    "value": "U"
+  },
+  {
+    "name": "Decals",
+    "value": "U"
+  },
+  {
+    "name": "Water",
+    "value": "U"
+  },
+  {
+    "name": "Volumetrics",
+    "value": "U"
+  },
+  {
+    "name": "Texture Filtering",
+    "value": "U"
+  },
+  {
+    "name": "Geo",
+    "value": "U"
+  },
+  {
+    "name": "Shading",
+    "value": "U"
+  },
+  {
+    "name": "SSDO",
+    "value": "U"
+  }
+]

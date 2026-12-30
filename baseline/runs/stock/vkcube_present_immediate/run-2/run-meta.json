@@ -1,0 +1,12 @@
+{
+  "label": "stock",
+  "profile": "vkcube_present_immediate",
+  "tag": "run-2",
+  "display": {
+    "refresh_rate_raw": "240.004 Hz",
+    "refresh_rate_hz": 240.004,
+    "color_space": "1",
+    "color_range": "1"
+  },
+  "timestamp": "2026-12-30T21:15:07.439221+00:00"
+}
