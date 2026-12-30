@@ -1,0 +1,4 @@
+{
+  "_placeholder": true,
+  "_instructions": "Run `python3 bench/bench.py capture-template` during a GPU window, copy cp2077-template.json here, set the keys listed in presets/README.md, and remove _placeholder."
+}
