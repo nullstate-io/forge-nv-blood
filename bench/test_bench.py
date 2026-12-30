@@ -61,15 +61,20 @@ class TestBenchHarness(unittest.TestCase):
             plan = bench.make_plan(suite, "stock", bench_dir=bdir)
             by_id = {p["id"]: p for p in plan["profiles"]}
             self.assertEqual(by_id["cs2_benchmark"]["status"], "disabled")
-            self.assertIn("moonlight_paired", by_id["cp2077_4k_rt_stream"]["status"])
+            self.assertIn("moonlight_paired", by_id["cp2077_ian_stream"]["status"])
             cp_env = by_id["cp2077_1080p_low"]["runs"][0]["env"]
             self.assertIn("fps_limit=0", cp_env["MANGOHUD_CONFIG"])
+            self.assertTrue(cp_env["MANGOHUD_CONFIGFILE"].endswith("mangohud-bench.conf"))
+            self.assertIn("autostart_log=25", cp_env["MANGOHUD_CONFIG"])
+            e33_env = by_id["e33_traversal"]["runs"][0]["env"]
+            self.assertIn("autostart_log=0", e33_env["MANGOHUD_CONFIG"])
+            self.assertIn("toggle_logging=Shift_L+F2", e33_env["MANGOHUD_CONFIG"])
+            self.assertEqual(by_id["vkcube_present_immediate"]["runs"][0]["cmd"][:2], ["timeout", "20"])
             self.assertEqual(len(by_id["cp2077_1080p_low"]["runs"]), 4)  # 1 warmup + 3 measured
-            # Create .moonlight_paired marker and verify status advances past moonlight_paired
             (bdir / ".moonlight_paired").touch()
             plan2 = bench.make_plan(suite, "stock", bench_dir=bdir)
             by_id2 = {p["id"]: p for p in plan2["profiles"]}
-            self.assertNotIn("moonlight_paired", by_id2["cp2077_4k_rt_stream"]["status"])
+            self.assertNotIn("moonlight_paired", by_id2["cp2077_ian_stream"]["status"])
 
     def test_preflight_busy_idle_and_120hz(self):
         with tempfile.TemporaryDirectory() as td:
@@ -158,6 +163,23 @@ class TestBenchHarness(unittest.TestCase):
         self.assertIn("`cp2077_4k_rt`", md)
         self.assertIn("+10.0%", md)
         self.assertIn("max_fps_gt:PASS", md)
+
+    def test_pick_mangohud_csv_skips_summary_and_gpu(self):
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            (d / "gpu.csv").write_text("x" * 5000)
+            (d / "game_summary.csv").write_text("x" * 9000)
+            (d / "game_small.csv").write_text("x" * 100)
+            (d / "game_main.csv").write_text("x" * 2000)
+            picked = bench.pick_mangohud_csv(d)
+            self.assertEqual(picked.name, "game_main.csv")
+
+    def test_parse_bpftrace_census(self):
+        raw = "@nv_cnt[Cyberpunk2077.e, 42]: 15\n@rm_ctrl[1234, 545265410]: 7\n@drm_cnt[Xorg, 160]: 99\n"
+        parsed = bench.parse_bpftrace_census(raw)
+        self.assertEqual(parsed["nv_cnt"]["Cyberpunk2077.e, 42"], 15)
+        self.assertEqual(parsed["rm_ctrl"]["1234, 545265410"], 7)
+        self.assertEqual(parsed["drm_cnt"]["Xorg, 160"], 99)
 
 
 if __name__ == "__main__":

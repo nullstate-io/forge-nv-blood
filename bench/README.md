@@ -36,3 +36,6 @@ Expected total runtime for enabled, unblocked profiles (with `--kernel-profile` 
 
 ## Status (2026-12-31)
 Harness complete (`bench.py`, `report.py`, `test_bench.py`, `suite.json`, `frametimes.py`, `run-game.sh`), not yet run against the GPU. Waiting for Ian's GPU window and CS2 download decision. `steam -applaunch` flags (`--launcher-skip -skipStartScreen -benchmark`) should be verified in the first GPU window.
+
+## Note on `--nsys`
+Do not use `--nsys` with `steam -applaunch`: wrapping the Steam IPC launcher does not trace the game process itself.

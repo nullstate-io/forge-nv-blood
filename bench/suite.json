@@ -1,57 +1,54 @@
 {
-  "version": 1,
-  "description": "Forge RTX 5090 automated benchmark suite (verify -benchmark / --launcher-skip in first GPU window)",
+  "version": 2,
+  "description": "Forge RTX 5090 automated benchmark suite",
   "defaults": {
     "warmup_runs": 1,
     "measured_runs": 3,
     "gpu_sample_ms": 100,
     "mangohud_log_interval_ms": 0,
+    "mangohud_autostart_delay_s": 1,
     "exit_grace_s": 30
   },
   "profiles": [
     {
-      "id": "cp2077_4k_rt",
+      "id": "cp2077_ian",
       "kind": "steam",
       "appid": 1091500,
-      "launch_args": [
-        "--launcher-skip",
-        "-skipStartScreen",
-        "-benchmark"
-      ],
-      "duration_s": 120,
+      "launch_args": ["--launcher-skip", "-skipStartScreen", "-benchmark"],
+      "mangohud_autostart_delay_s": 25,
+      "duration_s": 60,
       "warmup_runs": 1,
       "measured_runs": 3,
-      "preset_file": "presets/cp2077-4k-rt.json",
+      "preset_file": "presets/cp2077-ian.json",
       "settings_rel_glob": "compatdata/1091500/pfx/drive_c/users/steamuser/AppData/Local/CD Projekt Red/Cyberpunk 2077/UserSettings.json",
       "benchmark_results_glob": "compatdata/1091500/pfx/drive_c/users/steamuser/Documents/CD Projekt Red/Cyberpunk 2077/benchmarkResults/*/summary.json",
       "comm_filter": "Cyberpunk2077",
+      "exe_match": "Cyberpunk2077.exe",
       "enabled": true,
       "requires": [],
       "assertions": {},
-      "notes": "GPU-bound DX12/VKD3D-Proton no-regression check + VRAM pressure. Verify launch_args in first GPU window."
+      "notes": "Ian's live settings: 3840x2160 BorderlessWindowed, QuickPresets=Custom, DLSS=Auto (Transformer2), FG=Off, RT=Off, PT=Off, VSync=Off, Reflex=Enabled, no custom launch options."
     },
     {
       "id": "cp2077_1080p_low",
       "kind": "steam",
       "appid": 1091500,
-      "launch_args": [
-        "--launcher-skip",
-        "-skipStartScreen",
-        "-benchmark"
-      ],
-      "duration_s": 120,
+      "launch_args": ["--launcher-skip", "-skipStartScreen", "-benchmark"],
+      "mangohud_autostart_delay_s": 25,
+      "duration_s": 60,
       "warmup_runs": 1,
       "measured_runs": 3,
       "preset_file": "presets/cp2077-1080p-low.json",
       "settings_rel_glob": "compatdata/1091500/pfx/drive_c/users/steamuser/AppData/Local/CD Projekt Red/Cyberpunk 2077/UserSettings.json",
       "benchmark_results_glob": "compatdata/1091500/pfx/drive_c/users/steamuser/Documents/CD Projekt Red/Cyberpunk 2077/benchmarkResults/*/summary.json",
       "comm_filter": "Cyberpunk2077",
+      "exe_match": "Cyberpunk2077.exe",
       "enabled": true,
       "requires": [],
       "assertions": {
         "max_fps_gt": 125.0
       },
-      "notes": "CPU-bound high-FPS submit/present/IRQ test. Assertion max_fps > 125 proves MangoHud fps_limit=119 is lifted."
+      "notes": "Derived from Ian's file: 1920x1080, QuickPresets=Low, ResolutionScaling=Off, RT=Off, FG=Off, VSync=Off. Asserts max_fps > 125."
     },
     {
       "id": "e33_traversal",
@@ -59,101 +56,83 @@
       "mode": "assisted",
       "appid": 1903340,
       "launch_args": [],
+      "mangohud_autostart_delay_s": 0,
       "duration_s": 60,
       "warmup_runs": 1,
       "measured_runs": 3,
       "preset_file": null,
       "comm_filter": "Sandfall",
+      "exe_match": "Sandfall",
       "enabled": true,
       "requires": [],
       "assertions": {},
-      "notes": "Assisted UE5 4K traversal: harness launches game, waits for bench/.ready (touched once save is loaded), then logs 60 s."
+      "notes": "Assisted UE5 traversal: waits for bench/.ready, sends Shift+F2 to start MangoHud logging and starts GPU logger, runs 60 s."
     },
     {
-      "id": "cp2077_4k_rt_stream",
+      "id": "cp2077_ian_stream",
       "kind": "stream",
-      "base_profile": "cp2077_4k_rt",
+      "base_profile": "cp2077_ian",
       "appid": 1091500,
-      "launch_args": [
-        "--launcher-skip",
-        "-skipStartScreen",
-        "-benchmark"
-      ],
-      "duration_s": 120,
+      "launch_args": ["--launcher-skip", "-skipStartScreen", "-benchmark"],
+      "mangohud_autostart_delay_s": 25,
+      "duration_s": 60,
       "warmup_runs": 1,
       "measured_runs": 3,
-      "preset_file": "presets/cp2077-4k-rt.json",
+      "preset_file": "presets/cp2077-ian.json",
+      "settings_rel_glob": "compatdata/1091500/pfx/drive_c/users/steamuser/AppData/Local/CD Projekt Red/Cyberpunk 2077/UserSettings.json",
+      "benchmark_results_glob": "compatdata/1091500/pfx/drive_c/users/steamuser/Documents/CD Projekt Red/Cyberpunk 2077/benchmarkResults/*/summary.json",
       "stream_mode": "4K120_AV1",
       "comm_filter": "Cyberpunk2077",
+      "exe_match": "Cyberpunk2077.exe",
       "enabled": true,
-      "requires": [
-        "moonlight_paired"
-      ],
+      "requires": ["moonlight_paired"],
       "assertions": {},
-      "notes": "Concurrent game + 4K120 AV1 Sunshine/Moonlight encode contention check. Gated until Moonlight is paired."
+      "notes": "Concurrent cp2077_ian + Moonlight 4K120 AV1 stream contention check."
     },
     {
       "id": "vkcube_present_immediate",
       "kind": "vulkan_synthetic",
       "appid": null,
-      "command": [
-        "vkcube",
-        "--present_mode",
-        "0",
-        "--c",
-        "3000"
-      ],
-      "duration_s": 60,
+      "command": ["timeout", "20", "vkcube", "--present_mode", "0"],
+      "mangohud_autostart_delay_s": 2,
+      "duration_s": 15,
       "warmup_runs": 1,
       "measured_runs": 3,
       "preset_file": null,
       "enabled": true,
       "requires": [],
       "assertions": {},
-      "notes": "Synthetic immediate-mode flip latency check."
+      "notes": "Synthetic immediate-mode flip latency check (time-bound 20 s, log 15 s after 2 s delay)."
     },
     {
       "id": "vkcube_present_mailbox",
       "kind": "vulkan_synthetic",
       "appid": null,
-      "command": [
-        "vkcube",
-        "--present_mode",
-        "1",
-        "--c",
-        "3000"
-      ],
-      "duration_s": 60,
+      "command": ["timeout", "20", "vkcube", "--present_mode", "1"],
+      "mangohud_autostart_delay_s": 2,
+      "duration_s": 15,
       "warmup_runs": 1,
       "measured_runs": 3,
       "preset_file": null,
       "enabled": true,
       "requires": [],
       "assertions": {},
-      "notes": "Synthetic mailbox-mode present timing check."
+      "notes": "Synthetic mailbox-mode present timing check (time-bound 20 s, log 15 s after 2 s delay)."
     },
     {
       "id": "vkcube_present_fifo",
       "kind": "vulkan_synthetic",
       "appid": null,
-      "command": [
-        "vkcube",
-        "--present_mode",
-        "2",
-        "--c",
-        "3000"
-      ],
-      "duration_s": 60,
+      "command": ["timeout", "20", "vkcube", "--present_mode", "2"],
+      "mangohud_autostart_delay_s": 2,
+      "duration_s": 15,
       "warmup_runs": 1,
       "measured_runs": 3,
       "preset_file": null,
       "enabled": true,
       "requires": [],
       "assertions": {
-        "median_frametime_ms_range": [
-          3.87,
-          4.47
-        ]
+        "median_frametime_ms_range": [3.87, 4.47]
       },
       "notes": "Synthetic FIFO/vblank pacing check. At 240 Hz, expected median frametime is ~4.17 ms (4.17 +/- 0.3 ms)."
     },
@@ -161,22 +140,18 @@
       "id": "cs2_benchmark",
       "kind": "steam",
       "appid": 730,
-      "launch_args": [
-        "-vulkan",
-        "+map",
-        "de_dust2"
-      ],
-      "duration_s": 120,
+      "launch_args": ["-vulkan", "+map_workshop", "3240880604", "de_dust2"],
+      "mangohud_autostart_delay_s": 30,
+      "duration_s": 90,
       "warmup_runs": 1,
       "measured_runs": 3,
       "preset_file": null,
       "comm_filter": "cs2",
+      "exe_match": "cs2",
       "enabled": false,
-      "requires": [
-        "cs2_installed"
-      ],
+      "requires": ["cs2_installed"],
       "assertions": {},
-      "notes": "needs Ian's OK for a 35 GB download"
+      "notes": "Approved for download; enable after CS2 + workshop map 3240880604 are installed and calibrated."
     }
   ]
 }

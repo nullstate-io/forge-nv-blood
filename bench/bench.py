@@ -218,14 +218,30 @@ def profile_status(profile: dict[str, Any], bench_dir: Path = BENCH_DIR) -> tupl
     return "ready", []
 
 
-def build_mangohud_env(run_dir: Path, duration_s: int, log_interval_ms: int = 0) -> dict[str, str]:
-    mh_cfg = (
-        f"no_display=0,fps_limit=0,output_folder={run_dir},"
-        f"log_duration={duration_s},log_interval={log_interval_ms},autostart_log=1"
-    )
+def build_mangohud_env(
+    run_dir: Path,
+    duration_s: int,
+    log_interval_ms: int = 0,
+    autostart_delay_s: int = 1,
+    assisted: bool = False,
+    bench_dir: Path = BENCH_DIR,
+) -> dict[str, str]:
+    if assisted:
+        mh_cfg = (
+            f"no_display=0,fps_limit=0,output_folder={run_dir},"
+            f"log_duration={duration_s},log_interval={log_interval_ms},"
+            f"autostart_log=0,toggle_logging=Shift_L+F2"
+        )
+    else:
+        mh_cfg = (
+            f"no_display=0,fps_limit=0,output_folder={run_dir},"
+            f"log_duration={duration_s},log_interval={log_interval_ms},"
+            f"autostart_log={autostart_delay_s}"
+        )
     return {
         "MANGOHUD": "1",
         "MANGOHUD_DLSYM": "1",
+        "MANGOHUD_CONFIGFILE": str(bench_dir / "mangohud-bench.conf"),
         "MANGOHUD_CONFIG": mh_cfg,
         "PROTON_ENABLE_NVAPI": "1",
         "VKD3D_CONFIG": "dxr,dxr11",
@@ -258,7 +274,14 @@ def make_plan(
             for idx in range(warmup + measured):
                 tag = f"warmup-{idx}" if idx < warmup else f"run-{idx - warmup + 1}"
                 rdir = runs_dir / label / pid / tag
-                env = build_mangohud_env(rdir, dur, int(defaults.get("mangohud_log_interval_ms", 0)))
+                env = build_mangohud_env(
+                    rdir,
+                    dur,
+                    int(defaults.get("mangohud_log_interval_ms", 0)),
+                    autostart_delay_s=int(prof.get("mangohud_autostart_delay_s", defaults.get("mangohud_autostart_delay_s", 1))),
+                    assisted=(prof.get("mode") == "assisted"),
+                    bench_dir=bench_dir,
+                )
                 if prof["kind"] in ("steam", "stream"):
                     cmd = ["steam", "-applaunch", str(prof["appid"]), *prof.get("launch_args", [])]
                 else:
@@ -423,35 +446,113 @@ def start_gpu_logger(out_csv: Path, sample_ms: int = 100) -> subprocess.Popen[st
     return subprocess.Popen(cmd, stdout=f, stderr=subprocess.DEVNULL, text=True)
 
 
-def run_kernel_profile(rdir: Path, comm_filter: str) -> None:
+def pick_mangohud_csv(run_dir: Path) -> Path | None:
+    cands = [
+        f for f in run_dir.glob("*.csv")
+        if f.name != "gpu.csv" and not f.name.endswith("_summary.csv")
+    ]
+    if not cands:
+        return None
+    return max(cands, key=lambda p: p.stat().st_size)
+
+
+def find_exe_pid(appid: int, exe_match: str | None = None) -> int | None:
+    pids = find_game_pids(appid)
+    if not pids:
+        return None
+    if exe_match:
+        for pid in pids:
+            try:
+                cmd = (Path("/proc") / str(pid) / "cmdline").read_bytes().decode("utf-8", "ignore")
+                if exe_match.lower() in cmd.lower():
+                    return pid
+            except OSError:
+                continue
+    return pids[0]
+
+
+def probe_exists(sym: str) -> bool:
+    r = subprocess.run(["sudo", "bpftrace", "-l", f"kprobe:{sym}"], capture_output=True, text=True)
+    return r.returncode == 0 and sym in r.stdout
+
+
+def parse_bpftrace_census(text: str) -> dict[str, dict[str, int]]:
+    out: dict[str, dict[str, int]] = {"nv_cnt": {}, "rm_ctrl": {}, "rm_alloc": {}, "nvkms_cnt": {}, "drm_cnt": {}}
+    pat = re.compile(r"^@(nv_cnt|rm_ctrl|rm_alloc|nvkms_cnt|drm_cnt)\[([^\]]+)\]:\s*([0-9]+)\s*$")
+    for line in text.splitlines():
+        m = pat.match(line.strip())
+        if m:
+            out[m.group(1)][m.group(2).strip()] = int(m.group(3))
+    return out
+
+
+def run_kernel_profile(rdir: Path, appid: int | None, exe_match: str | None, duration_s: int = 30) -> None:
     perf_data = rdir / "perf.data"
     bt_script = rdir / "nv_census.bt"
     bt_out = rdir / "ioctl-census.raw"
-    bt_script.write_text(
-        f"""
-kprobe:nvidia_unlocked_ioctl
-/comm == "{comm_filter}"/
+    bt_json = rdir / "ioctl-census.json"
+
+    game_pid: int | None = None
+    if appid is not None:
+        for _ in range(40):
+            game_pid = find_exe_pid(appid, exe_match)
+            if game_pid is not None:
+                break
+            time.sleep(0.5)
+    rx = subprocess.run(["pgrep", "-x", "Xorg"], capture_output=True, text=True)
+    xorg_pid = int(rx.stdout.strip().splitlines()[0]) if rx.returncode == 0 and rx.stdout.strip() else None
+
+    cond_parts = []
+    if game_pid is not None:
+        cond_parts.append(f"pid == {game_pid}")
+    if xorg_pid is not None:
+        cond_parts.append(f"pid == {xorg_pid}")
+    pid_filter = " || ".join(cond_parts) if cond_parts else "pid > 0"
+
+    lines = []
+    if probe_exists("nvidia_unlocked_ioctl"):
+        lines.append(
+            f"""kprobe:nvidia_unlocked_ioctl
+/{pid_filter}/
 {{
-    @nv_cnt[arg1 & 0xff] = count();
-    if ((arg1 & 0xff) == 0x2a && arg2 != 0) {{ @rm_ctrl[*(uint32 *)uptr(arg2 + 8)] = count(); }}
-    if ((arg1 & 0xff) == 0x2b && arg2 != 0) {{ @rm_alloc[*(uint32 *)uptr(arg2 + 12)] = count(); }}
-}}
-kprobe:nvkms_unlocked_ioctl /comm == "{comm_filter}"/ {{ @nvkms_cnt[arg1 & 0xff] = count(); }}
-kprobe:drm_ioctl /comm == "{comm_filter}"/ {{ @drm_cnt[arg1 & 0xff] = count(); }}
-interval:s:30 {{ exit(); }}
-""".lstrip()
+    @nv_cnt[comm, arg1 & 0xff] = count();
+    if ((arg1 & 0xff) == 0x2a && arg2 != 0) {{ @rm_ctrl[pid, *(uint32 *)uptr(arg2 + 8)] = count(); }}
+    if ((arg1 & 0xff) == 0x2b && arg2 != 0) {{ @rm_alloc[pid, *(uint32 *)uptr(arg2 + 12)] = count(); }}
+}}"""
+        )
+    if probe_exists("nvkms_unlocked_ioctl"):
+        lines.append(f"kprobe:nvkms_unlocked_ioctl /{pid_filter}/ {{ @nvkms_cnt[comm, arg1 & 0xff] = count(); }}")
+    if probe_exists("drm_ioctl"):
+        lines.append(f"kprobe:drm_ioctl /{pid_filter}/ {{ @drm_cnt[comm, arg1 & 0xff] = count(); }}")
+    lines.append(f"interval:s:{duration_s} {{ exit(); }}")
+    bt_script.write_text("\n".join(lines) + "\n")
+
+    perf_p = subprocess.Popen(
+        ["sudo", "perf", "record", "-a", "-g", "-F", "999", "-o", str(perf_data), "--", "sleep", str(duration_s)],
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
     )
-    perf_p = subprocess.Popen(["sudo", "perf", "record", "-a", "-g", "-F", "999", "-o", str(perf_data), "--", "sleep", "30"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     bt_f = bt_out.open("w")
-    bt_p = subprocess.Popen(["sudo", "timeout", "35", "bpftrace", str(bt_script)], stdout=bt_f, stderr=subprocess.STDOUT)
-    perf_p.wait(timeout=45)
-    bt_p.wait(timeout=45)
+    bt_p = subprocess.Popen(["sudo", "timeout", str(duration_s + 10), "bpftrace", str(bt_script)], stdout=bt_f, stderr=subprocess.STDOUT)
+    perf_p.wait(timeout=duration_s + 20)
+    bt_p.wait(timeout=duration_s + 20)
     bt_f.close()
+
+    census = {
+        "duration_s": duration_s,
+        "game_pid": game_pid,
+        "xorg_pid": xorg_pid,
+        "counts": parse_bpftrace_census(bt_out.read_text(errors="ignore")),
+    }
+    bt_json.write_text(json.dumps(census, indent=2) + "\n")
+
     if perf_data.exists():
         rep = rdir / "perf-dso.txt"
         with rep.open("w") as rf:
-            subprocess.run(["sudo", "perf", "report", "-i", str(perf_data), "--stdio", "--no-children", "--sort", "dso", "--no-call-graph"], stdout=rf, stderr=subprocess.DEVNULL)
-        perf_data.unlink(missing_ok=True)
+            subprocess.run(
+                ["sudo", "perf", "report", "-i", str(perf_data), "--stdio", "--no-children", "--sort", "dso", "--no-call-graph"],
+                stdout=rf, stderr=subprocess.DEVNULL,
+            )
+        subprocess.run(["sudo", "rm", "-f", str(perf_data)], stderr=subprocess.DEVNULL)
 
 
 def execute_suite(args: argparse.Namespace) -> int:
@@ -532,50 +633,62 @@ def execute_suite(args: argparse.Namespace) -> int:
                 meta = {"label": args.label, "profile": pid, "tag": tag, "display": pf["display"], "timestamp": dt.datetime.now(dt.timezone.utc).isoformat()}
                 (rdir / "run-meta.json").write_text(json.dumps(meta, indent=2) + "\n")
 
+                delay_s = int(prof_spec.get("mangohud_autostart_delay_s", defaults.get("mangohud_autostart_delay_s", 1)))
+                assisted = prof_spec.get("mode") == "assisted"
                 env = os.environ.copy()
-                env.update(build_mangohud_env(rdir, dur, int(defaults.get("mangohud_log_interval_ms", 0))))
+                env.update(build_mangohud_env(
+                    rdir,
+                    dur,
+                    int(defaults.get("mangohud_log_interval_ms", 0)),
+                    autostart_delay_s=delay_s,
+                    assisted=assisted,
+                ))
                 gpu_csv = rdir / "gpu.csv"
-                gpu_proc = start_gpu_logger(gpu_csv, sample_ms=sample_ms)
+                gpu_proc: subprocess.Popen[str] | None = None
                 try:
-                    if prof_spec.get("mode") == "assisted":
+                    if assisted:
                         ready = BENCH_DIR / ".ready"
                         ready.unlink(missing_ok=True)
                         active_appid = appid
                         subprocess.Popen(["steam", "-applaunch", str(appid), *prof_spec.get("launch_args", [])], env=env)
                         print(f"[{pid}/{tag}] Waiting for {ready} ...", flush=True)
                         while not ready.exists():
-                            time.sleep(1.0)
+                            time.sleep(0.5)
                         ready.unlink(missing_ok=True)
-                        time.sleep(dur)
+                        subprocess.run(["xdotool", "key", "--clearmodifiers", "shift+F2"], env=env, check=False)
+                        gpu_proc = start_gpu_logger(gpu_csv, sample_ms=sample_ms)
+                        time.sleep(dur + 2)
                         kill_game_and_steam(appid)
                         active_appid = None
                     elif prof_spec["kind"] == "vulkan_synthetic":
+                        gpu_proc = start_gpu_logger(gpu_csv, sample_ms=sample_ms)
                         cmd = list(prof_spec["command"])
                         subprocess.run(cmd, env=env, timeout=dur + int(defaults.get("exit_grace_s", 30)), check=False)
                     else:
                         active_appid = appid
+                        gpu_proc = start_gpu_logger(gpu_csv, sample_ms=sample_ms)
                         cmd = ["steam", "-applaunch", str(appid), *prof_spec.get("launch_args", [])]
-                        if args.nsys and is_measured and idx == warmup:
-                            cmd = ["nsys", "profile", "--trace=vulkan,osrt,nvtx", "-o", str(rdir / "trace"), *cmd]
                         subprocess.Popen(cmd, env=env)
-                        if args.kernel_profile and is_measured and idx == warmup and prof_spec.get("comm_filter"):
-                            time.sleep(5)
-                            run_kernel_profile(rdir, prof_spec["comm_filter"])
-                            time.sleep(max(0, dur - 35))
+                        total_wait = delay_s + dur + int(defaults.get("exit_grace_s", 30))
+                        if args.kernel_profile and is_measured and idx == warmup:
+                            time.sleep(max(1, delay_s))
+                            run_kernel_profile(rdir, appid, prof_spec.get("exe_match"), duration_s=min(30, dur))
+                            rem = max(0, total_wait - max(1, delay_s) - min(30, dur))
+                            time.sleep(rem)
                         else:
-                            time.sleep(dur + int(defaults.get("exit_grace_s", 30)))
+                            time.sleep(total_wait)
                         kill_game_and_steam(appid)
                         active_appid = None
                 finally:
-                    gpu_proc.terminate()
-                    try:
-                        gpu_proc.wait(timeout=5)
-                    except subprocess.TimeoutExpired:
-                        gpu_proc.kill()
+                    if gpu_proc is not None:
+                        gpu_proc.terminate()
+                        try:
+                            gpu_proc.wait(timeout=5)
+                        except subprocess.TimeoutExpired:
+                            gpu_proc.kill()
 
-                # Collect MangoHud CSV & CP2077 summary.json
-                mh_files = sorted(rdir.glob("*.csv"))
-                mh_csv = next((f for f in mh_files if f.name != "gpu.csv"), None)
+                # Collect largest non-summary MangoHud CSV & CP2077 summary.json
+                mh_csv = pick_mangohud_csv(rdir)
                 if mh_csv is not None:
                     fts = frametimes.parse_mangohud_csv(mh_csv)
                     metrics = {"source": str(mh_csv), **frametimes.compute_metrics(fts)}
@@ -583,9 +696,12 @@ def execute_suite(args: argparse.Namespace) -> int:
                     if is_measured:
                         measured_metrics.append(metrics)
                 if prof_spec.get("benchmark_results_glob"):
-                    res = find_first_glob(prof_spec["benchmark_results_glob"])
-                    if res and res.exists():
-                        shutil.copy2(res, rdir / "summary.json")
+                    matches = []
+                    for root in find_steam_roots():
+                        matches.extend(Path(m) for m in glob.glob(str(root / prof_spec["benchmark_results_glob"])))
+                    if matches:
+                        newest = max(matches, key=lambda p: p.stat().st_mtime)
+                        shutil.copy2(newest, rdir / "summary.json")
                 gs = summarize_gpu_csv(gpu_csv)
                 if is_measured and gs:
                     measured_gpu.append(gs)
