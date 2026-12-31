@@ -1,0 +1,16 @@
+{
+  "source": "/home/ian/work/blood/forge-nv-blood/baseline/runs/tuned-stock/cp2077_1080p_low/warmup-0/Cyberpunk2077_2026-12-31_05-17-43.csv",
+  "frames": 12082,
+  "duration_s": 49.853,
+  "avg_fps": 242.35,
+  "low_1pct_fps": 147.78,
+  "low_01pct_fps": 87.21,
+  "frametime_ms": {
+    "min": 0.515,
+    "median": 4.074,
+    "mean": 4.126,
+    "p99": 5.767,
+    "p999": 7.171,
+    "max": 22.898
+  }
+}

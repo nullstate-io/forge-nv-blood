@@ -1,0 +1,12 @@
+{
+  "label": "tuned-stock",
+  "profile": "vkcube_present_mailbox",
+  "tag": "run-3",
+  "display": {
+    "refresh_rate_raw": "240.004 Hz",
+    "refresh_rate_hz": 240.004,
+    "color_space": "1",
+    "color_range": "1"
+  },
+  "timestamp": "2026-12-31T01:26:05.691648+00:00"
+}

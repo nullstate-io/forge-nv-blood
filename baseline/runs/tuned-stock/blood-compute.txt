@@ -1,0 +1,43 @@
+Helios Ultra 0.1.0 — status
+  purity:       pure-Blood 0.0.26 (zero Python, C/C++, cuBLAS, cuDNN, or FFmpeg dependencies)
+  device:       NVIDIA GeForce RTX 5090 (chip=Backend.Cuda, unified=false)
+  profile:      5090-32GB (NVIDIA GeForce RTX 5090 (32 GB GDDR7))
+  backend:      cuda-sm_120a / ptx-8.8
+  memory:       29696 MiB usable / 32768 MiB total (3072 MiB headroom)
+  defaults:     llm=nvfp4 video=fp8-stream fish=q4g128 (q3g128 gated off)
+  manifest:     Helios Ultra v0.1.0 (BLOODPK1 -> models/helios-ultra-v1.bpk)
+  binaries:     9/11 detected
+    [ok]      blood-glimmer (sibling): /home/ian/work/blood/blood-compute/bin/blood-glimmer
+    [ok]      blood-engine (sibling): /home/ian/work/blood/blood-compute/bin/blood-engine
+    [ok]      blood-nullphase (sibling): /home/ian/work/blood/blood-compute/bin/blood-nullphase
+    [ok]      blood-minimax-h3 (sibling): /home/ian/work/blood/blood-compute/bin/blood-minimax-h3
+    [ok]      blood-tts (sibling): /home/ian/work/blood/blood-compute/bin/blood-tts
+    [ok]      blood-upscaler (sibling): /home/ian/work/blood/blood-compute/bin/blood-upscaler
+    [ok]      blood-asr (sibling): /home/ian/work/blood/blood-compute/bin/blood-asr
+    [ok]      blood-media (sibling): /home/ian/work/blood/blood-compute/bin/blood-media
+    [missing] blood-pack (pkg=formats)
+    [ok]      blood-serve (sibling): /home/ian/work/blood/blood-compute/bin/blood-serve
+    [missing] blood-bench (pkg=bench)
+  local models: 10/22 present
+    [missing] bundle: models/helios-ultra-v1.bpk
+    [missing] llm: models/glimmer-30b.bpk
+    [missing] embed: models/embed-f16.bpk
+    [missing] reranker: models/qwen3-reranker-4b
+    [ok] h3_image: /vault/comfyui/models/diffusion_models/minimax-h3-image-unsloth-int8-convrot.safetensors
+    [ok] qwen_edit_2511: /vault/comfyui/models/diffusion_models/qwen_image_edit_2511_fp8mixed.safetensors
+    [ok] flux2_klein_9b: /vault/comfyui/models/diffusion_models/flux-2-klein-9b-fp8.safetensors
+    [ok] flux2_klein_4b: /vault/comfyui/models/diffusion_models/flux-2-klein-4b-unsloth-int8-convrot.safetensors
+    [missing] flux3: /Users/nullstate/work/models/media/flux-3-image-klein
+    [missing] qwen21: /Users/nullstate/work/models/media/qwen-image-2.1-bf16
+    [ok] z_image_turbo: /vault/comfyui/models/diffusion_models/z_image_turbo_bf16.safetensors
+    [ok] sdxl_base: /vault/comfyui/models/checkpoints/sd_xl_base_1.0.safetensors
+    [missing] image_video: /Users/nullstate/work/models/MiniMax-H3
+    [missing] video_animate: models/wan22-a14b-fp8.bpk
+    [ok] wan22_vace: /vault/comfyui/models/diffusion_models/nullphase/wan2.2_fun_vace_high_noise_14B_fp8_scaled.safetensors
+    [ok] wan22_ti2v_5b: /vault/comfyui/models/diffusion_models/wan2.2-ti2v-5b-unsloth-int8.safetensors
+    [ok] wan22_rapid: /vault/comfyui/models/checkpoints/wan2.2-rapid-mega-aio-nsfw-v12.2.safetensors
+    [missing] upscaler: models/nomos-2x.bpk
+    [missing] tts_primary: models/fish-s2-pro-q4g128.bpk
+    [missing] tts_clone: models/chatterbox-q8.bpk
+    [ok] asr_parakeet: /vault/models/blood/parakeet
+    [missing] voicebank: models/voices.bvbk

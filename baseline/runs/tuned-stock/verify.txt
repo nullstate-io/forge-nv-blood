@@ -1,0 +1,70 @@
+=== [FORGE 99] Station F-5090 Full Verification Audit (read-only, no sudo) ===
+Kernel: 7.0.0-44-generic
+  [PASS] Ubuntu 24.04 LTS HWE kernel active (7.0.0-44-generic)
+  [PASS] GPU detected: NVIDIA GeForce RTX 5090 (driver 620.70.10, 711/32607 MiB used, 31428 MiB free)
+  [PASS] PyTorch CUDA sm_120 Blackwell tensor matmul passed
+  [PASS] systemd sleep.target masked (24/7 headless)
+  [PASS] systemd suspend.target masked
+  [PASS] systemd hibernate.target masked
+  [PASS] systemd hybrid-sleep.target masked
+  [WARN] UFW configured ENABLED=yes in /etc/ufw/ufw.conf (non-root EUID=1000; live rules unverified without root)
+  [PASS] All remaining non-loopback TCP listeners match expected FORGE/Tailnet ports (UFW configured_active)
+  [WARN] Tailscale not connected — run: sudo tailscale up --hostname=forge --ssh
+  [PASS] forged console API responding on 127.0.0.1:7090/api/health
+  [PASS] forged read-only vitals responding on http://127.0.0.1:5191/api/vitals
+  [FAIL] ComfyUI not responding on 127.0.0.1:8188/system_stats
+  [FAIL] forge-media-api not responding on 127.0.0.1:8189/health
+  [FAIL] forge-kino-upscaler not responding on http://127.0.0.1:8790/health
+  [PASS] forge-aquinas responding on 127.0.0.1:8947/
+  [PASS] /etc/forge/models.ini [Muse-Glimmer-1.5-30B] model points to Muse-Glimmer-1.5-30B-UD-Q5_K_XL.gguf
+  [FAIL] [Muse-Glimmer-1.5-30B] model missing or empty: /vault/models/language/muse-glimmer-1.5-30b-gguf/Muse-Glimmer-1.5-30B-UD-Q5_K_XL.gguf
+  [PASS] [Muse-Glimmer-1.5-30B] mmproj present & non-empty (3.59 GiB): /vault/models/language/muse-glimmer-1.5-30b-gguf/mmproj-Muse-Glimmer-1.5-30B-BF16.gguf
+  [PASS] [Muse-Glimmer-1.5-30B] model-draft present & non-empty (1.75 GiB): /vault/models/language/muse-glimmer-1.5-30b-gguf/dflash-Muse-Glimmer-1.5-30B-NVFP4.gguf
+  [PASS] /etc/forge/models.ini [Dark-Frost-35B] model points to Dark-Frost-35B-UD-IQ4_XS-00001-of-00002.gguf
+  [FAIL] [Dark-Frost-35B] model missing or empty: /vault/models/language/dark-frost-35b-gguf/UD-IQ4_XS/Dark-Frost-35B-UD-IQ4_XS-00001-of-00002.gguf
+  [FAIL] [Dark-Frost-35B] mmproj missing or empty: /vault/models/language/dark-frost-35b-gguf/mmproj-BF16.gguf
+  [FAIL] [Dark-Frost-35B] model-draft missing or empty: /vault/models/language/dark-frost-35b-gguf/MTP/mtp-Dark-Frost-35B-Q8_0.gguf
+  [FAIL] [Dark-Frost-35B] shard 2 missing or empty: /vault/models/language/dark-frost-35b-gguf/UD-IQ4_XS/Dark-Frost-35B-UD-IQ4_XS-00002-of-00002.gguf
+  [PASS] DeepSeek NOT configured in /etc/forge/models.ini (all keys & duplicates checked; reasoning-format ignored)
+  [PASS] Legacy /etc/forge/llm-profiles absent (/etc/forge/models.ini is single source of truth)
+  [PASS] forge-llm-switch executable and syntax OK (/usr/local/bin/forge-llm-switch)
+  [FAIL] llama-server not responding on 127.0.0.1:11435/v1/models
+  [PASS] forge-aquinas AQUINAS_DEFAULT_MODEL=Muse-Glimmer-1.5-30B
+  [PASS] /vault/models intact: 315 files (>= T0 baseline 173; read-only check)
+  [PASS] No stray .bak/.tmp/.part files in active Muse-Glimmer / Dark-Frost dirs
+  [PASS] systemd unit forged.service is active
+  [PASS] systemd unit nvidia-persistenced.service is active
+  [PASS] systemd unit forge-udp-gro.service is active
+  [FAIL] systemd unit forge-llama.service state: inactive
+  [FAIL] systemd unit forge-comfyui.service state: inactive
+  [FAIL] systemd unit forge-media-api.service state: inactive
+  [FAIL] systemd unit forge-kino-upscaler.service state: inactive
+  [PASS] systemd unit forge-aquinas.service is active
+  [FAIL] systemd unit forge-sunshine.service state: inactive
+  [PASS] systemd unit greetd.service is active
+  [PASS] forge-udp-gro.service oneshot exited cleanly (status=0)
+  [WARN] NIC enp11s0 UDP GRO offload unexpected (rx-udp-gro-forwarding=off, rx-gro-list=off)
+
+=== [10/11] Python Venv Health ===
+  [PASS] venv comfyui present; bin/python executable (Python 3.12)
+  [PASS] venv comfyui site-packages clean (154 dists, 0 ~* entries)
+  [PASS] venv forged present; bin/python executable (Python 3.12)
+  [PASS] venv forged site-packages clean (24 dists, 0 ~* entries)
+  [PASS] venv nullphase-audio present; bin/python executable (Python 3.12)
+  [PASS] venv nullphase-audio site-packages clean (84 dists, 0 ~* entries)
+  [PASS] venv nullphase-train present; bin/python executable (Python 3.12)
+  [PASS] venv nullphase-train site-packages clean (91 dists, 0 ~* entries)
+  [PASS] venv forged service entrypoints executable (forged, uvicorn, forge-ctl)
+
+=== [11/11] Wave 9–10 Runtime Gates ===
+  [PASS] /run/forge is non-sticky 0775 root:ian
+  [PASS] /run/forge/vram.lock is regular file 0660 root:ian
+  [PASS] /etc/tmpfiles.d/forge.conf matches d /run/forge 0775 root ian - and f /run/forge/vram.lock 0660 root ian -
+  [PASS] single vm.swappiness=1 definition (/etc/sysctl.d/99-forge-workstation.conf:2)
+  [PASS] runtime vm.swappiness=1
+  [PASS] forge-aquinas AQUINAS_FORGE_HEALTH_URL=http://127.0.0.1:8790/health
+  [PASS] forge-kino-upscaler KINO_IDLE_UNLOAD_SEC=0 (idle auto-unload disabled)
+  [PASS] forge-media-api SWEEP_INTERVAL_SECONDS=43200.0s (12h)
+  [PASS] forge-media-api STAGED_MAX_AGE_SECONDS=43200.0s (12h)
+
+=== AUDIT SUMMARY: 45 PASS · 3 WARN · 14 FAIL ===

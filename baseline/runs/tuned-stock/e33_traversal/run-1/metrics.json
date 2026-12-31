@@ -1,0 +1,16 @@
+{
+  "source": "/home/ian/work/blood/forge-nv-blood/baseline/runs/tuned-stock/e33_traversal/run-1/SandFall-Win64-Shipping_2026-12-31_05-41-34.csv",
+  "frames": 5818,
+  "duration_s": 59.808,
+  "avg_fps": 97.28,
+  "low_1pct_fps": 77.56,
+  "low_01pct_fps": 70.98,
+  "frametime_ms": {
+    "min": 7.703,
+    "median": 10.469,
+    "mean": 10.28,
+    "p99": 12.4,
+    "p999": 13.455,
+    "max": 15.146
+  }
+}

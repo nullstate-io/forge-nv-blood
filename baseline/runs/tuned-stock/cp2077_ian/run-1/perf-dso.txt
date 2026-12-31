@@ -1,0 +1,145 @@
+# To display the perf.data header info, please use --header/--header-only options.
+#
+#
+# Total Lost Samples: 0
+#
+# Samples: 604K of event 'cpu/cycles/P'
+# Event count (approx.): 2013462550849
+#
+# Overhead  Shared Object                                         
+# ........  ......................................................
+#
+    44.16%  [JIT] tid 7492                                        
+    31.29%  [kernel.kallsyms]                                     
+     7.97%  libnvidia-gpucomp.so.620.70.10                        
+     4.29%  libnvidia-glcore.so.620.70.10                         
+     3.10%  ntdll.so                                              
+     2.66%  libcef.so                                             
+     1.95%  d3d12core.dll                                         
+     1.67%  libc.so.6                                             
+     1.24%  [vdso]                                                
+     0.41%  ntdll.dll                                             
+     0.15%  win32u.so                                             
+     0.13%  msvcrt.dll                                            
+     0.13%  winevulkan.dll                                        
+     0.09%  libm.so.6                                             
+     0.08%  .glXXXXXX (deleted)                                   
+     0.08%  libMangoHud.so                                        
+     0.07%  winevulkan.so                                         
+     0.04%  kernelbase.dll                                        
+     0.04%  Xorg                                                  
+     0.04%  libGLESv2.so                                          
+     0.03%  nvidia_drv.so                                         
+     0.03%  win32u.dll                                            
+     0.02%  libcuda.so.620.70.10                                  
+     0.02%  kernel32.dll                                          
+     0.02%  steamclient.so                                        
+     0.02%  libglib-2.0.so.0.6600.8                               
+     0.02%  python3.12                                            
+     0.02%  wineserver                                            
+     0.02%  dxgi.dll                                              
+     0.01%  libnvidia-glvkspirv.so.620.70.10                      
+     0.01%  nvapi64.dll                                           
+     0.01%  gameoverlayrenderer.so                                
+     0.01%  ld-linux-x86-64.so.2                                  
+     0.01%  libX11.so.6.4.0                                       
+     0.01%  libdbus-1.so.3.38.3                                   
+     0.01%  libSDL3.so.0.4.20                                     
+     0.01%  libpulsecommon-17.0.so                                
+     0.01%  libstdc++.so.6.0.33                                   
+     0.01%  libpulse.so.0.24.3                                    
+     0.01%  libGLX_nvidia.so.620.70.10                            
+     0.01%  steamui.so                                            
+     0.01%  libspa-support.so                                     
+     0.01%  libtier0_s.so                                         
+     0.01%  libxcb.so.1.1.0                                       
+     0.01%  gameoverlayui.so                                      
+     0.01%  libdbus-1.so.3.19.17                                  
+     0.00%  vgui2_s.so                                            
+     0.00%  libspa-audioconvert.so                                
+     0.00%  user32.dll                                            
+     0.00%  libpipewire-0.3.so.0.1005.0                           
+     0.00%  winex11.so                                            
+     0.00%  libsystemd-shared-255.so                              
+     0.00%  steamwebhelper                                        
+     0.00%  libpipewire-module-protocol-pulse.so                  
+     0.00%  libasound.so.2.0.0                                    
+     0.00%  lsteamclient.dll                                      
+     0.00%  claude.exe                                            
+     0.00%  [JIT] tid 6835                                        
+     0.00%  libGLdispatch.so.0.0.0                                
+     0.00%  loop.cpython-312-x86_64-linux-gnu.so                  
+     0.00%  libSDL3.so.0                                          
+     0.00%  blood-serve                                           
+     0.00%  steamoverlayvulkanlayer.so                            
+     0.00%  steam                                                 
+     0.00%  bpf_prog_5f04ea6d1ede6bd6_kprobe_nvidia_unlocked_ioctl
+     0.00%  libnvidia-ml.so.620.70.10                             
+     0.00%  winepulse.so                                          
+     0.00%  ucrtbase.dll                                          
+     0.00%  libpixman-1.so.0.42.2                                 
+     0.00%  libspa-alsa.so                                        
+     0.00%  libGLX.so.0.0.0                                       
+     0.00%  chrome                                                
+     0.00%  lsteamclient.so                                       
+     0.00%  libvstdlib_s.so                                       
+     0.00%  praxis                                                
+     0.00%  nvidia-smi                                            
+     0.00%  libglxserver_nvidia.so.620.70.10                      
+     0.00%  chromehtml.so                                         
+     0.00%  libspa-audiomixer.so                                  
+     0.00%  libwfb.so                                             
+     0.00%  tmux                                                  
+     0.00%  [JIT] tid 7476                                        
+     0.00%  perf                                                  
+     0.00%  libvulkan.so.1.4.309                                  
+     0.00%  libEGL.so                                             
+     0.00%  libnvidia-rtcore.so.620.70.10                         
+     0.00%  mmdevapi.dll                                          
+     0.00%  [JIT] tid 6956                                        
+     0.00%  libevent_core-2.1.so.7.0.1                            
+     0.00%  systemctl                                             
+     0.00%  codex                                                 
+     0.00%  libslirp.so.0.4.0                                     
+     0.00%  libglib-2.0.so.0.8000.0                               
+     0.00%  libsystemd.so.0.38.0                                  
+     0.00%  libgdk-3.so.0.2404.20                                 
+     0.00%  libopenvr_api.so                                      
+     0.00%  libdbus-1.so.3.32.4                                   
+     0.00%  libSDL2-2.0.so.0.3200.74                              
+     0.00%  bpf_prog_c08eadb4011fd077_kprobe_nvkms_unlocked_ioctl 
+     0.00%  libudev.so.1.7.10                                     
+     0.00%  libgdk-x11-2.0.so.0.2400.33                           
+     0.00%  libbpf.so.1.3.0                                       
+     0.00%  libgio-2.0.so.0.8000.0                                
+     0.00%  libXext.so.6.4.0                                      
+     0.00%  systemd-resolved                                      
+     0.00%  advapi32.dll                                          
+     0.00%  friendsui.so                                          
+     0.00%  libsystemd-core-255.so                                
+     0.00%  libgobject-2.0.so.0.8000.0                            
+     0.00%  _pydantic_core.cpython-312-x86_64-linux-gnu.so        
+     0.00%  liblua5.4.so.0.0.0                                    
+     0.00%  libaudio.so                                           
+     0.00%  winebus.so                                            
+     0.00%  libpulse.so.0.24.2                                    
+     0.00%  systemd-journald                                      
+     0.00%  _asyncio.cpython-312-x86_64-linux-gnu.so              
+     0.00%  libsqlite3.so.0.8.6                                   
+     0.00%  parser.cpython-312-x86_64-linux-gnu.so                
+     0.00%  python3.13                                            
+     0.00%  ssh                                                   
+     0.00%  bpftrace                                              
+     0.00%  libbcc_bpf.so.0.29.1                                  
+     0.00%  _json.cpython-312-x86_64-linux-gnu.so                 
+     0.00%  _reader.cpython-312-x86_64-linux-gnu.so               
+     0.00%  libcrypto.so.3                                        
+     0.00%  _ctypes.cpython-312-x86_64-linux-gnu.so               
+     0.00%  dbus-daemon                                           
+     0.00%  libVkLayer_steam_fossilize.so                         
+     0.00%  steamservice.so                                       
+
+
+#
+# (Cannot load tips.txt file, please install perf!)
+#

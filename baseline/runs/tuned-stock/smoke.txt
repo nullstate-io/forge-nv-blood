@@ -1,0 +1,117 @@
+{
+  "ok": false,
+  "timestamp": "2026-12-31T01:07:26.466624+00:00",
+  "host": "127.0.0.1",
+  "failed": [
+    "comfyui",
+    "media-api",
+    "llama-server",
+    "kino-upscaler"
+  ],
+  "checks": [
+    {
+      "name": "forged",
+      "url": "http://127.0.0.1:7090/api/health",
+      "status": "pass",
+      "httpStatus": 200,
+      "latencyMs": 1.45,
+      "details": {
+        "service": "forged",
+        "version": "1.1.0",
+        "shellBuildHash": "84b9f18ae8da",
+        "mockMode": false
+      },
+      "error": null
+    },
+    {
+      "name": "forged-state",
+      "url": "http://127.0.0.1:7090/api/state",
+      "status": "pass",
+      "httpStatus": 200,
+      "latencyMs": 3.04,
+      "details": {
+        "keys": [
+          "bloodServe",
+          "direct10gIp",
+          "displayRoute",
+          "games",
+          "gpu",
+          "host",
+          "hostname",
+          "lanIp",
+          "logs",
+          "mediaQueue",
+          "mockMode",
+          "mode"
+        ],
+        "serviceCount": 3
+      },
+      "error": null
+    },
+    {
+      "name": "comfyui",
+      "url": "http://127.0.0.1:8188/system_stats",
+      "status": "fail",
+      "httpStatus": null,
+      "latencyMs": null,
+      "details": {},
+      "error": "URLError: <urlopen error [Errno 111] Connection refused>"
+    },
+    {
+      "name": "media-api",
+      "url": "http://127.0.0.1:8189/health",
+      "status": "fail",
+      "httpStatus": null,
+      "latencyMs": null,
+      "details": {},
+      "error": "URLError: <urlopen error [Errno 111] Connection refused>"
+    },
+    {
+      "name": "llama-server",
+      "url": "http://127.0.0.1:11435/v1/models",
+      "status": "fail",
+      "httpStatus": null,
+      "latencyMs": null,
+      "details": {},
+      "error": "URLError: <urlopen error [Errno 111] Connection refused>"
+    },
+    {
+      "name": "aquinas",
+      "url": "http://127.0.0.1:8947/",
+      "status": "pass",
+      "httpStatus": 200,
+      "latencyMs": 1.14,
+      "details": {
+        "contentType": "text/html; charset=utf-8",
+        "bytes": 126444
+      },
+      "error": null
+    },
+    {
+      "name": "kino-upscaler",
+      "url": "http://127.0.0.1:8790/health",
+      "status": "fail",
+      "httpStatus": null,
+      "latencyMs": null,
+      "details": {},
+      "error": "URLError: <urlopen error [Errno 111] Connection refused>"
+    }
+  ],
+  "vram": {
+    "name": "gpu-vram",
+    "status": "pass",
+    "gpus": [
+      {
+        "name": "NVIDIA GeForce RTX 5090",
+        "usedMb": 585.0,
+        "totalMb": 32607.0,
+        "freeMb": 31553.0,
+        "utilPct": 0.0,
+        "tempC": 44.21,
+        "powerW": 23.28
+      }
+    ],
+    "computeApps": [],
+    "error": null
+  }
+}

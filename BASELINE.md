@@ -1,74 +1,81 @@
-# Forge RTX 5090 — Stage 0 Baseline (Stock `620.70.10` vs Tuned Stock)
+# Forge RTX 5090 — Stage 0 Baseline (Stock `620.70.10` vs Tuned Stock `620.70.10`)
 
-Generated: 2026-12-30; Stock `620.70.10` exclusive GPU benchmark window completed 2026-12-31 on `ian@forge` (Ubuntu 24.04.5, kernel `7.0.0-44-generic`, RTX 5090 `620.70.10`, display fixed at `3840x2160 @ 240.004 Hz`, `YCbCr422` / `ColorSpace=1`, Limited range).
+Completed: 2026-12-31 on `ian@forge` (Ubuntu 24.04.5, kernel `7.0.0-44-generic`, RTX 5090 `620.70.10`, display fixed at `3840x2160 @ 240.004 Hz`, `YCbCr422` / `ColorSpace=1`, Limited range).
 
-- `forge-blood-serve` was already `inactive` before the benchmark window began (`baseline/pre-window-services.txt`) and remains `inactive`.
-- `forge-sunshine` was `inactive` before the window and remains `inactive`.
-- Tuned Stock `620.70.10` (modprobe/initramfs reboot) and the `sysrq c` watchdog proof are deferred pending Ian's reboot approval.
+- **Current state on Forge:** **Tuned Stock `620.70.10`** remains active (zero custom kernel modules installed). Stock backup initrd (`/boot/initrd.img-7.0.0-44-generic.stock-620.70.10`, sha256 `67717533b2e8410049e34df77890b0b5d56b2522dddc7835a9cbdb190a0f7ec0`), GRUB entry `"Forge stock 620.70.10 (known-good)"`, `safety/nvidia-forge.conf.stock`, and `tune/revert-to-stock.sh` are all intact.
+- **`forge-blood-serve`:** already `inactive` before the benchmark window (`baseline/pre-window-services.txt`) and remains `inactive`.
+- **`forge-sunshine`:** `inactive` at rest (used only during `cp2077_ian_stream` and mode probes).
+- **Watchdog proof:** `sysrq c` controlled panic auto-recovered in **26 s** with full `efi_pstore` crash stack archived — see [safety/WATCHDOG-PROOF.md](safety/WATCHDOG-PROOF.md).
 
 ## Ian's Words (Verbatim, 2026-12-31)
 - `"I approve of both. I have already set up Cyberpunk with the settings I use. I have never once played Expedition 33 so just start a new game. Moonlight is already paired."`
 - `"Hey, let's also benchmark Doom: The Dark Ages, which has a built-in benchmark."`
 - `"I would not bother with CS2."`
 - `"I will set it up, hold on"` / `"The Benchmarks are in Extras -> Benchmarks."` / `"I just started a run, you can record the result after it's done"` / `"The benchmark is ready, go take a screenshot of it."`
+- `"1. Add a UFW rule for Helios and pair Moonlight."`
+- `"2. Yes, I approve."`
 
 ## Suggestions, not Ian's words
-- Treating the Stage 0 `forge-smoke.py` / `99-verify-forge.sh` results as the stock reference set for later regression comparisons.
-- Deferring the `sysrq c` watchdog proof and Tuned Stock modprobe/initramfs reboot until Ian approves a reboot window.
+- Treating the Stage 0 `forge-smoke.py` / `99-verify-forge.sh` results as the regression reference set.
 - Using `bench/mangohud-bench.conf` (`fps_limit=0`) to override `/etc/forge/MangoHud.conf` (`fps_limit=119`) without editing the system file.
 - Using a deterministic 3-cycle terrace step + camera yaw sweep (`bench/e33-route.sh`, ~54 s) for Expedition 33 on its auto-detected default settings.
-- Selecting `Hebeth` (default first scene) for the automated `n=3` MangoHud + GPU telemetry `doom_tda_bench` passes alongside Ian's live built-in JSON run.
-- Setting `duration_s=105` for `doom_tda_bench` (vs 110.41 s full render) so MangoHud flushes cleanly before the end-of-run summary screen.
-- Adding a UFW rule for Helios `192.168.1.227` and pairing Moonlight (or testing from the already-paired PS Portal) to unblock `cp2077_ian_stream`.
+- Selecting `Hebeth` (default first scene) for the automated `n=3` MangoHud + GPU telemetry `doom_tda_bench` passes (`duration_s=105` vs 110.41 s full render) alongside Ian's live built-in JSON run.
+- Falling back to direct mutual public-cert pairing for Helios Moonlight after `sunshine -0` returned `Incorrect PIN` on both attempts (preserving `Forge`, `PS Portal`, and Ian's Web UI password).
+- Keeping Tuned Stock `620.70.10` active on Forge (with `tune/revert-to-stock.sh` and stock backup initrd untouched) as the baseline for Stage 1.
+- Disabling `nvidia-drm.vblank=1` if Stage 2/3 synthetic immediate-mode latency matters more than DRM vblank notifications (noted below as a regression on `vkcube_present_immediate`).
 
-## Key Stage 0 & Stock Window Findings
-1. **Hidden FPS cap:** `/etc/forge/MangoHud.conf` sets `fps_limit=119`. Every game launched via `forge-gamescope-run` is capped at 119 FPS unless overridden (our harness uses `bench/mangohud-bench.conf` with `fps_limit=0`).
-2. **Display fix (4K240 clean):** ASUS ProArt PA32UCDM (`MCM109`) shows half-screen lines in `RGB` / `YCbCr444` at 4K240 on `620.70.10`. Setting `ColorSpace=1` (`YCbCr422`, Limited range) in `~/.config/forge/display-mode.sh` with `MaxOneHardwareHead` yields clean `3840x2160 @ 240.004 Hz`.
-3. **500 W power cap bites in real games:** **DOOM: The Dark Ages** (`Hebeth`, 4K Ultra) sits pinned at **499.4 W** (`SW Power Cap` `0x4`) at 99% GPU utilization and 2767 MHz, proving the 500 W enforced limit (vs 600 W max) throttles real Blackwell gaming loads.
-4. **Gaming kernel budget is < 0.01%:** During 30 s of live `cp2077_ian` gameplay (`game_pid=3575745`, `xorg_pid=3556680`, 579K `perf` samples, 0 lost), `nvidia*.ko` did not appear in the top 15 DSOs (`< 0.01%` CPU). Top DSOs: `[JIT] tid 3575745` 45.66%, `[kernel.kallsyms]` 30.29%, `libnvidia-gpucomp.so.620.70.10` 5.54%, `libnvidia-glcore.so.620.70.10` 4.73%, `ntdll.so` 3.32%, `libcef.so` 3.00%, `d3d12core.dll` 2.01%.
-   - `drm_ioctl`: **0** calls
-   - `nvkms_unlocked_ioctl`: **4,959** (**165.3/s**, ~1 per frame: 4,957 game, 2 Xorg)
-   - `nvidia_unlocked_ioctl`: **9,131** (**304.4/s**: 8,767 game, 364 Xorg)
-   - `RM_CONTROL`: **8,924** (**297.5/s**) across only 7 codes — **8,546 (95.8%)** are `0x20800308` (`NV2080_CTRL_CMD_EVENT_SET_TRIGGER_FIFO`); remaining: `0x2080a0a8` (120, Xorg), `0x20801301` (120, Xorg), `0x2080a009` (60, Xorg), `0x2080a097` (60, Xorg), `0xd01` (12, game), `0x2080110b` (6, game). `RM_ALLOC`: **0**.
-5. **Compute kernel budget is ~0%:** Under 100% GPU / 499.78 W `blood-serve` load, `nvidia*.ko` had **0.0000%** of 69,617 `perf` CPU samples (30 s) and only **22 ioctls / 12.428 ms** total over 60 s (**0.0207%** wall time).
-6. **Sunshine Main10 is blocked by Sunshine, not NVENC:** `stock-nvfbc-nvenc`, `nvfbc-vulkan`, and `x11-vulkan` all fail HEVC/AV1 Main10 with `Error: cuda::cuda_t doesn't support any format other than AV_PIX_FMT_NV12 and AV_PIX_FMT_YUV444P`. `capture = kms` fails on X11 `:0` (`WAYLAND_DISPLAY has not been defined`). 8-bit `h264_nvenc`, `hevc_nvenc`, `av1_nvenc` all probe OK even with 23.2 GiB VRAM occupied.
-7. **Safety net installed (reboot proof deferred):** Backup initrd `/boot/initrd.img-7.0.0-44-generic.stock-620.70.10`, GRUB entry `"Forge stock 620.70.10 (known-good)"` (`grub-script-check` passed), `safety/guard.sh` (`sp5100_tco` verified at `0xfeb00000`, `/dev/watchdog` 60s heartbeat, `efi_pstore` loaded), `safety/rollback.sh`, and enabled `forge-nv-bootcheck.service`. Note: `/etc/modprobe.d/nvidia-forge.conf` IS inside the initramfs, so modprobe edits need `update-initramfs`. Also `kernel.sysrq=176` does not block root writes to `/proc/sysrq-trigger`.
-8. **NVreg reality:** BAR1 is already 32 GiB from UEFI BIOS; `DynamicPowerManagement=3` already disables desktop D3 runtime PM (`nv-reg.h`); `amd_x3d_mode` is already `cache`; NVIDIA uses 8 MSI-X vectors (`184-191`), effective affinity CPUs `5-12` (spans CCD0 + CCD1).
+## Key Findings (Stock -> Tuned Stock)
+1. **500 W -> 600 W unlocked real Blackwell headroom:** Removing the 500 W cap (`SW Power Cap` `0x4`) raised **DOOM: The Dark Ages** from `499.4 W` (`2767 MHz`, `94.72 FPS`) to **`549.8 W`** (`2835 MHz`, **`96.91 FPS`, +2.3%**, `0x4` cleared) and **Cyberpunk 2077 4K (`cp2077_ian`)** from `434.1 W` (`166.17 FPS`) to **`471.1 W` (`180.95 FPS`, +8.9%)**.
+2. **CCD1 IRQ/kthread pinning crushed CPU-bound tail stutter:** Moving all 8 MSI-X vectors (`184-191`) to cores `8..15` and all 18 NVIDIA kthreads to `8-15,24-31` lifted **`cp2077_1080p_low` 0.1% low** from `83.42` to **`118.18 FPS` (+41.7%)**, 1% low `+5.3%`, p99.9 `-5.4%`. Under concurrent streaming (`cp2077_ian_stream`), pinning Sunshine to CCD1 improved 1% low (`103.56 -> 107.61`, **+3.9%**) and p99.9 (`10.594 -> 9.825 ms`, **-7.3%**).
+3. **Honest regressions / quirks in Tuned Stock:**
+   - `vkcube_present_immediate` dropped **26,538.58 -> 22,799.65 FPS (-14.1%)** and 1% low dropped `14,771 -> 7,193`, consistent with `nvidia-drm.vblank=1` adding the `nvidia-drm-vblank-notification` thread on sub-50 µs presents.
+   - `GPUPowerMizerMode=1` printed `assigned value 1` via `nvidia-settings` but reads back `0` on RTX 5090 (`620.70.10`), so idle stays `P5 / Gen 2` and workloads boost automatically to `P0 / Gen 5`.
+   - Moonlight client frame queue delay during `cp2077_ian_stream` was higher in the tuned run (`6.86 -> 11.79 ms`, jitter drops `0.63% -> 1.53%`), likely client/scheduler variance or Sunshine lacking `CAP_SYS_NICE`.
+4. **Sunshine / streaming bottlenecks (Stage 3 targets):**
+   - `4K120_AV1_HDR` fails live: Sunshine prints `cuda::cuda_t doesn't support any format other than AV_PIX_FMT_NV12 and AV_PIX_FMT_YUV444P`, Moonlight warns `"Your host PC doesn't support HDR streaming."`, and Sunshine silently falls back to **8-bit SDR (Rec. 709)**.
+   - `setpriority failed for nice -15/-10: Permission denied` on Sunshine capture/encode threads.
+   - `prev-boot-kernel.log` captured repeated `x86/split lock detection: #DB` bus-lock traps from Sunshine `video::capture` and `Xorg` during 4K120 AV1 streaming.
+   - NVENC RTX 5090 headroom on idle Desktop: `4K60 AV1` **8%**, `4K120 AV1` **16%**, `4K240 AV1` **32%**, `4K120 HEVC` **16%**.
+5. **Gaming & compute kernel CPU share is negligible (`< 0.01%`):** Both Stock (`579K` samples) and Tuned Stock (`604K` samples) `cp2077_ian` `perf` profiles show zero `nvidia*.ko` entries in the top DSOs, `drm_ioctl=0`, `RM_ALLOC=0`, and **~96–97%** of all `RM_CONTROL` ioctls are a single code: `0x20800308` (`NV2080_CTRL_CMD_EVENT_SET_TRIGGER_FIFO`).
+6. **`forged` power cap behavior:** `forged` applies persisted `FORGE-500W` once at startup (`server.py:1249`), not periodically — so `tune/apply-tuned-stock.sh` (`nvidia-smi -pl 600`) sticks cleanly until reboot.
+7. **Hidden FPS cap:** `/etc/forge/MangoHud.conf` sets `fps_limit=119`; our harness overrides it via `bench/mangohud-bench.conf` (`fps_limit=0`).
 
-## Metric Definitions
-- `avg_fps`: `frames / (sum(frametime_ms) / 1000)`
-- `1% low` / `0.1% low`: `1000 / mean(worst 1% or 0.1% frametimes_ms)`
-- `p99` / `p99.9`: nearest-rank percentile of `frametime_ms` from MangoHud CSV (`bench/frametimes.py`)
-- Multi-run aggregate (`baseline/runs/stock/aggregate.json`): median across `n=3` measured runs (min–max noted where relevant).
-
-## Stock `620.70.10` vs Tuned Stock Table
+## Stock `620.70.10` vs Tuned Stock `620.70.10`
 
 | Metric | Stock `620.70.10` | Tuned Stock `620.70.10` | Notes / Raw Artifact |
 |---|---|---|---|
-| Idle VRAM / Power / Temp / P-state / PCIe | Initial point: 457 MiB, 16.86 W, 41.7 C, P8, Gen 1 x16; Stage 0 60s run contaminated by `blood-serve` | pending: reboot | `baseline/raw/stock-busy-bloodserve-60s.json` |
-| Enforced power limit | 500.00 W (max 600.00 W; actively caps DOOM at 499.4 W) | pending: reboot | `LIVE-STATE.md`, `aggregate.json` |
-| Display mode | `HDMI-0` `3840x2160` @ `240.004 Hz`, `ColorSpace=1` (`YCbCr422`, Limited), `AllowGSYNC=Off` | same (already fixed) | `display-mode.sh` |
-| IRQ affinity (`184-191`) | `smp=0-31`, `eff=5-12` (straddles CCD0 & CCD1) | pending: reboot | `safety/stock-manifest.json` |
-| `amd_x3d_mode` | `cache` | `cache` (already set) | `LIVE-STATE.md` |
-| `forge-smoke.py` | rc=1; `forged` & `forged-state` pass; failed: `comfyui`, `media-api` (listens 8189), `llama-server`, `aquinas`, `kino-upscaler` | pending: reboot | `baseline/raw/stock-smoke.txt` |
-| `99-verify-forge.sh` | rc=1; **45 PASS, 3 WARN, 14 FAIL** (inactive on-demand services, missing GGUFs, Tailscale down, UDP GRO off) | pending: reboot | `baseline/raw/stock-verify.txt` |
-| `blood-compute` Blackwell sanity | `helios-ultra doctor`: OK (`cuda-sm_120a / ptx-8.8`, 9/11 bins) | pending: reboot | stdout recorded |
-| Compute kernel budget (`blood-serve`) | **0.0000%** `perf` CPU samples (30s, 69,617 samples); **22 ioctls / 12.428 ms** (60s = **0.0207%** wall time) | pending: reboot | `baseline/raw/cuda-census-bloodserve.json` |
-| Compute RM census (`blood-serve`, 20s) | `0x2a RM_CONTROL`: 7x `0x20801702` (`NV2080_CTRL_CMD_MC_SERVICE_INTERRUPTS`); 0 `RM_ALLOC` | pending: reboot | `baseline/raw/cuda-census-bloodserve.json` |
-| Gaming kernel budget (`cp2077_ian`, 30s) | **`nvidia*.ko` < 0.01%** (579K samples); `drm_ioctl=0`, `nvkms=165.3/s`, `nvidia=304.4/s`, `RM_CONTROL=297.5/s` (**95.8%** `0x20800308`), `RM_ALLOC=0` | pending: reboot | `baseline/runs/stock/cp2077_ian/run-1/{ioctl-census.json,perf-dso.txt}` |
-| `vkcube_present_immediate` (n=3) | **26,538.58 FPS** avg, 1% low **14,771.27**, 0.1% low **5,095.03**, p99 **0.041 ms**, p99.9 **0.093 ms** | pending: reboot | `baseline/runs/stock/aggregate.json` |
-| `vkcube_present_mailbox` | **unsupported** on NVIDIA X11 (`620.70.10`) (`Present mode specified is not supported`) | pending: reboot | `baseline/runs/stock/vkcube_present_mailbox/` |
-| `vkcube_present_fifo` (n=3) | **240.01 FPS** avg, median ft **4.167 ms** (PASS), 1% low **208.77**, 0.1% low **177.81** | pending: reboot | `baseline/runs/stock/aggregate.json` |
-| `cp2077_ian` (n=3, 4K Borderless, Ian settings) | **166.17 FPS** avg (`165.26–179.68`), 1% low **112.31**, 0.1% low **83.01**, p99 **8.258 ms**, p99.9 **9.188 ms**, 2857 MHz, 434.1 W | pending: reboot | `bench/presets/cp2077-ian.json` (DLSS Auto Transformer2, FG/RT/PT/VSync Off, Reflex On) |
-| `cp2077_1080p_low` (n=3, derived 1080p Low) | **240.86 FPS** avg (`240.45–242.67`), 1% low **145.98**, 0.1% low **83.42**, p99 **5.769 ms**, p99.9 **7.564 ms**, max_fps_gt 125 **PASS** | pending: reboot | `bench/presets/cp2077-1080p-low.json` |
-| `e33_traversal` (n=3, 54s terrace route) | **97.61 FPS** avg (`97.36–98.20`), 1% low **78.40**, 0.1% low **71.45**, p99 **12.203 ms**, p99.9 **13.707 ms**, 2820 MHz, 431.6 W | pending: reboot | Auto-detected game defaults (NOT Ian's choices): 4K, Epic (3), DLSS Quality=2, FG=251, VSync Off (`bench/presets/e33-default-GameUserSettings.ini`) |
-| `doom_tda_bench` — Ian live native JSON (`Hebeth`) | **94.85 FPS** avg, 1% low **71.41**, 0.1% low **64.86**, p99 **13.450 ms**, p99.9 **14.677 ms**, max **19.105 ms** (CPU 251.59, GPU 98.16, 10,472 frames / 110.41 s) | — | `baseline/runs/stock/doom_tda_bench/ian-live-summary.json` |
-| `doom_tda_bench` — MangoHud `n=3` (`Hebeth`, 105s) | **94.72 FPS** avg (`93.89–95.24`), 1% low **69.95**, 0.1% low **65.08**, p99 **13.688 ms**, p99.9 **15.016 ms**, 2767 MHz, **499.4 W** (`SW Power Cap`) | pending: reboot | Ian settings: 4K240, Ultra (`U`), PathTracing/HDR Off, Reflex=1, Present From Compute On, native scale 1.00 (`bench/presets/doom-tda-ian-settings.json`, `doom-tda-ian.local`) |
-| `cs2_benchmark` | **skipped** per Ian (2026-12-31): `"I would not bother with CS2."` (partial download removed) | skipped | `bench/suite.json` |
-| `cp2077_ian_stream` (4K120 AV1 Moonlight) | **pending**: Helios Moonlight has no paired host (`Forge` / `PS Portal` paired on Forge); Forge UFW allows Sunshine only from `192.168.50.0/24` and `tailscale0` (not Helios `192.168.1.227`) | pending: pairing / UFW | Ask Ian |
-| Click-to-photon latency | not measured: needs photodiode/LDAT/high-speed camera | not measured | Ask Ian |
-| Sunshine Main10 probe (`HEVC`/`AV1` 10-bit) | **FAIL** on `nvfbc-nvenc`, `nvfbc-vulkan`, `x11-vulkan` (`cuda::cuda_t` NV12/YUV444P limit); `kms` fails on X11 (`WAYLAND_DISPLAY` unset) | **Config-only fix does not exist on X11** | `baseline/raw/sunshine-probe-*.log` |
+| Modprobe params | `vblank=N`, `RelaxedOrdering=0`, `InitSysMem=1`, `GpuFwLogs=2`, `DPM=3` | **`vblank=Y`, `RelaxedOrdering=1`, `InitSysMem=0`, `GpuFwLogs=0`, `DPM=3`** | `tune/nvidia-forge.tuned.conf` |
+| Enforced power limit | 500.00 W (max 600.00 W) | **600.00 W** | `tune/apply-tuned-stock.sh` |
+| Idle (30 s) | Initial pt: 457 MiB, 16.86 W, 41.7 C, P8, Gen 1 | 419–586 MiB, 21.53–24.18 W, 44.2 C, P5, Gen 2 (`PowerMizer` readback `0`) | `baseline/runs/tuned-stock/idle-30s.json` |
+| Display mode | `HDMI-0` `3840x2160 @ 240.004 Hz`, `ColorSpace=1` (`YCbCr422`, Limited), `AllowGSYNC=Off` | same | `display-mode.sh` |
+| IRQ affinity (`184-191`) & kthreads | `smp=0-31`, `eff=5-12` (straddles CCD0 & CCD1) | **IRQs `8..15` (CCD1); all 18 kthreads `8-15,24-31`** | `tune/apply-tuned-stock.sh` |
+| `amd_x3d_mode` | `cache` | `cache` | `LIVE-STATE.md` |
+| `forge-smoke.py` | rc=1 (`forged` & `forged-state` pass) | rc=1 (`forged` & `forged-state` pass, 44.2 C, 23.3 W) | `baseline/runs/tuned-stock/smoke.txt` |
+| `99-verify-forge.sh` | **45 PASS · 3 WARN · 14 FAIL** | **45 PASS · 3 WARN · 14 FAIL** (exact parity) | `/opt/forge-os/provision/99-verify-forge.sh` -> `verify.txt` |
+| `blood-compute` sanity | `helios-ultra doctor`: OK (`cuda-sm_120a / ptx-8.8`) | OK | `baseline/runs/tuned-stock/blood-compute.txt` |
+| Gaming kernel budget (`cp2077_ian`, 30 s) | `nvidia*.ko < 0.01%` (579K samples); `drm=0`, `nvkms=165.3/s`, `RM_CONTROL=297.5/s` (95.8% `0x20800308`), `RM_ALLOC=0` | `nvidia*.ko < 0.01%` (604K samples); `drm=0`, `nvkms=172.5/s`, `RM_CONTROL=355.5/s` (97.2% `0x20800308`), `RM_ALLOC=0` | `baseline/runs/{stock,tuned-stock}/cp2077_ian/run-1/{ioctl-census.json,perf-dso.txt}` |
+| `vkcube_present_immediate` (n=3) | **26,538.58 FPS**, 1% 14,771.27, 0.1% 5,095.03, p99.9 0.093 ms | **22,799.65 FPS (-14.1%)**, 1% 7,192.83, 0.1% 4,269.10, p99.9 0.142 ms | `vblank=1` notification overhead |
+| `vkcube_present_mailbox` | unsupported on X11 (`620.70.10`) | unsupported on X11 (`620.70.10`) | `Present mode specified is not supported` |
+| `vkcube_present_fifo` (n=3) | **240.01 FPS**, 1% 208.77, 0.1% 177.81, p99.9 5.257 ms (PASS) | **240.01 FPS (+0.0%)**, 1% **217.72 (+4.3%)**, 0.1% 172.76, p99.9 5.304 ms (PASS) | `aggregate.json` |
+| `cp2077_ian` (n=3, 4K Ian settings) | **166.17 FPS**, 1% 112.31, 0.1% 83.01, p99.9 9.188 ms, 434.1 W | **180.95 FPS (+8.9%)**, 1% 111.83, 0.1% 83.64, p99.9 9.333 ms, 471.1 W | `bench/presets/cp2077-ian.json` |
+| `cp2077_1080p_low` (n=3) | **240.86 FPS**, 1% 145.98, 0.1% 83.42, p99.9 7.564 ms (PASS) | **236.47 FPS (-1.8%)**, 1% **153.70 (+5.3%)**, 0.1% **118.18 (+41.7%)**, p99.9 **7.154 ms (-5.4%)** (PASS) | `bench/presets/cp2077-1080p-low.json` |
+| `e33_traversal` (n=3, 54 s route) | **97.61 FPS**, 1% 78.40, 0.1% 71.45, p99.9 13.707 ms, 431.6 W | **97.28 FPS (-0.3%)**, 1% 77.56, 0.1% 70.98, p99.9 13.675 ms, 458.3 W | Game auto-detected defaults (`bench/presets/e33-default-GameUserSettings.ini`) |
+| `doom_tda_bench` — Ian native JSON (`Hebeth`) | **94.85 FPS**, 1% 71.41, 0.1% 64.86, p99.9 14.677 ms (CPU 251.59, GPU 98.16, 10,472 frames) | — | `baseline/runs/stock/doom_tda_bench/ian-live-summary.json` |
+| `doom_tda_bench` — MangoHud `n=3` (`Hebeth`, 105 s) | **94.72 FPS**, 1% 69.95, 0.1% 65.08, p99.9 15.016 ms, **499.4 W** (`SW Power Cap` `0x4`) | **96.91 FPS (+2.3%)**, 1% **71.10 (+1.6%)**, 0.1% 64.95, p99.9 **14.709 ms (-2.0%)**, **549.8 W** (`0x4` cleared) | Ian settings: 4K240, Ultra, PT/HDR Off (`bench/presets/doom-tda-ian-settings.json`) |
+| `cp2077_ian_stream` (n=3, 4K120 AV1 80 Mbps) | **153.13 FPS** (-7.8% vs no stream), 1% 103.56, 0.1% 71.65, p99.9 10.594 ms, NVENC 16%, drop 0.33%/0.63%, decode 5.74 ms, qdelay 6.86 ms | **153.21 FPS (+0.1%)**, 1% **107.61 (+3.9%)**, 0.1% 71.25, p99.9 **9.825 ms (-7.3%)**, NVENC 16%, drop 0.44%/1.53%, decode 6.43 ms, qdelay 11.79 ms | Helios Moonlight paired via mutual certs; Sunshine CCD1-pinned in tuned run |
+| `cs2_benchmark` | skipped per Ian (2026-12-31): `"I would not bother with CS2."` | skipped | `bench/suite.json` |
+| Sunshine Main10 (`HEVC`/`AV1` 10-bit) | **FAIL** (`cuda::cuda_t` limit; silently falls back to 8-bit SDR) | **FAIL** (config-only fix does not exist on X11) | `baseline/runs/stock/cp2077_ian_stream/mode-probes.json` |
+| `sysrq c` watchdog proof | **PASS** (26 s panic->boot, `efi_pstore` 14 chunks archived, 240.004 Hz recovery) | intact | [safety/WATCHDOG-PROOF.md](safety/WATCHDOG-PROOF.md) |
 | `nv-kernel.o_binary` / `nv-modeset-kernel.o_binary` | 19,571,872 B / 2,148,168 B | 19,571,872 B / 2,148,168 B | `LIVE-STATE.md` |
+
+## Streaming Mode Probes (Stock `620.70.10`, Idle Desktop from Helios Moonlight)
+| Mode | NVENC Util | GPU Util | Power | Network / Jitter Drop | Avg Decode | Avg Queue Delay | Notes |
+|---|---:|---:|---:|---|---:|---:|---|
+| `4K60_AV1_8bit` (60 Mbps) | 8% | 1% | 85.1 W | 0.00% / 0.41% | 5.72 ms | 0.08 ms | `av1_nvenc` SDR 8-bit |
+| `4K120_AV1_8bit` (80 Mbps) | 16% | 2% | 93.4 W | see `mode-probes.json` | — | — | `av1_nvenc` SDR 8-bit |
+| `4K240_AV1_8bit` (100 Mbps) | 32% | 3% | 107.6 W | see `mode-probes.json` | — | — | `av1_nvenc` SDR 8-bit |
+| `4K120_HEVC_8bit` (80 Mbps) | 16% | 2% | 93.0 W | 0.00% / 0.77% | 11.84 ms | 9.77 ms | decode queue overflow |
+| `4K120_AV1_HDR` (80 Mbps) | 16% | 2% | 93.3 W | 1.28% / 0.99% | 18.46 ms | 10.06 ms | `"Your host PC doesn't support HDR streaming."` -> 8-bit SDR fallback |
 
 ## Automated Suite Comparison
 See [baseline/BENCH-TABLE.md](baseline/BENCH-TABLE.md) (generated by `python3 bench/report.py`).

@@ -1,0 +1,388 @@
+{
+  "n": 30,
+  "vram_mib_min_max": [
+    419.0,
+    586.0
+  ],
+  "power_w_min_max": [
+    21.53,
+    24.18
+  ],
+  "enforced_power_limit_w": 600.0,
+  "temp_c_min_max": [
+    44.15,
+    44.24
+  ],
+  "pstates": [
+    "P5"
+  ],
+  "pcie_gens": [
+    2
+  ],
+  "clock_gr_mhz_min_max": [
+    225,
+    382
+  ],
+  "samples": [
+    {
+      "t": 0,
+      "vram_mib": 585.0,
+      "power_w": 22.93,
+      "enforced_power_limit_w": 600.0,
+      "temp_c": 44.21,
+      "pstate": "P5",
+      "pcie_gen": 2,
+      "clock_gr_mhz": 382,
+      "clock_mem_mhz": 810,
+      "util_gpu": 0
+    },
+    {
+      "t": 1,
+      "vram_mib": 585.0,
+      "power_w": 21.53,
+      "enforced_power_limit_w": 600.0,
+      "temp_c": 44.21,
+      "pstate": "P5",
+      "pcie_gen": 2,
+      "clock_gr_mhz": 225,
+      "clock_mem_mhz": 810,
+      "util_gpu": 0
+    },
+    {
+      "t": 2,
+      "vram_mib": 572.0,
+      "power_w": 22.89,
+      "enforced_power_limit_w": 600.0,
+      "temp_c": 44.21,
+      "pstate": "P5",
+      "pcie_gen": 2,
+      "clock_gr_mhz": 330,
+      "clock_mem_mhz": 810,
+      "util_gpu": 0
+    },
+    {
+      "t": 3,
+      "vram_mib": 441.0,
+      "power_w": 22.82,
+      "enforced_power_limit_w": 600.0,
+      "temp_c": 44.24,
+      "pstate": "P5",
+      "pcie_gen": 2,
+      "clock_gr_mhz": 225,
+      "clock_mem_mhz": 810,
+      "util_gpu": 0
+    },
+    {
+      "t": 4,
+      "vram_mib": 577.0,
+      "power_w": 23.85,
+      "enforced_power_limit_w": 600.0,
+      "temp_c": 44.21,
+      "pstate": "P5",
+      "pcie_gen": 2,
+      "clock_gr_mhz": 367,
+      "clock_mem_mhz": 810,
+      "util_gpu": 0
+    },
+    {
+      "t": 5,
+      "vram_mib": 457.0,
+      "power_w": 22.23,
+      "enforced_power_limit_w": 600.0,
+      "temp_c": 44.21,
+      "pstate": "P5",
+      "pcie_gen": 2,
+      "clock_gr_mhz": 225,
+      "clock_mem_mhz": 810,
+      "util_gpu": 0
+    },
+    {
+      "t": 6,
+      "vram_mib": 562.0,
+      "power_w": 22.81,
+      "enforced_power_limit_w": 600.0,
+      "temp_c": 44.24,
+      "pstate": "P5",
+      "pcie_gen": 2,
+      "clock_gr_mhz": 330,
+      "clock_mem_mhz": 810,
+      "util_gpu": 0
+    },
+    {
+      "t": 7,
+      "vram_mib": 429.0,
+      "power_w": 21.84,
+      "enforced_power_limit_w": 600.0,
+      "temp_c": 44.15,
+      "pstate": "P5",
+      "pcie_gen": 2,
+      "clock_gr_mhz": 225,
+      "clock_mem_mhz": 810,
+      "util_gpu": 0
+    },
+    {
+      "t": 8,
+      "vram_mib": 544.0,
+      "power_w": 23.27,
+      "enforced_power_limit_w": 600.0,
+      "temp_c": 44.21,
+      "pstate": "P5",
+      "pcie_gen": 2,
+      "clock_gr_mhz": 330,
+      "clock_mem_mhz": 810,
+      "util_gpu": 0
+    },
+    {
+      "t": 9,
+      "vram_mib": 429.0,
+      "power_w": 22.73,
+      "enforced_power_limit_w": 600.0,
+      "temp_c": 44.21,
+      "pstate": "P5",
+      "pcie_gen": 2,
+      "clock_gr_mhz": 262,
+      "clock_mem_mhz": 810,
+      "util_gpu": 0
+    },
+    {
+      "t": 10,
+      "vram_mib": 534.0,
+      "power_w": 23.53,
+      "enforced_power_limit_w": 600.0,
+      "temp_c": 44.18,
+      "pstate": "P5",
+      "pcie_gen": 2,
+      "clock_gr_mhz": 345,
+      "clock_mem_mhz": 810,
+      "util_gpu": 0
+    },
+    {
+      "t": 11,
+      "vram_mib": 532.0,
+      "power_w": 21.95,
+      "enforced_power_limit_w": 600.0,
+      "temp_c": 44.24,
+      "pstate": "P5",
+      "pcie_gen": 2,
+      "clock_gr_mhz": 232,
+      "clock_mem_mhz": 810,
+      "util_gpu": 0
+    },
+    {
+      "t": 12,
+      "vram_mib": 562.0,
+      "power_w": 22.93,
+      "enforced_power_limit_w": 600.0,
+      "temp_c": 44.21,
+      "pstate": "P5",
+      "pcie_gen": 2,
+      "clock_gr_mhz": 345,
+      "clock_mem_mhz": 810,
+      "util_gpu": 0
+    },
+    {
+      "t": 13,
+      "vram_mib": 546.0,
+      "power_w": 22.59,
+      "enforced_power_limit_w": 600.0,
+      "temp_c": 44.18,
+      "pstate": "P5",
+      "pcie_gen": 2,
+      "clock_gr_mhz": 225,
+      "clock_mem_mhz": 810,
+      "util_gpu": 0
+    },
+    {
+      "t": 14,
+      "vram_mib": 562.0,
+      "power_w": 23.39,
+      "enforced_power_limit_w": 600.0,
+      "temp_c": 44.24,
+      "pstate": "P5",
+      "pcie_gen": 2,
+      "clock_gr_mhz": 225,
+      "clock_mem_mhz": 810,
+      "util_gpu": 0
+    },
+    {
+      "t": 15,
+      "vram_mib": 546.0,
+      "power_w": 22.72,
+      "enforced_power_limit_w": 600.0,
+      "temp_c": 44.21,
+      "pstate": "P5",
+      "pcie_gen": 2,
+      "clock_gr_mhz": 225,
+      "clock_mem_mhz": 810,
+      "util_gpu": 0
+    },
+    {
+      "t": 16,
+      "vram_mib": 533.0,
+      "power_w": 22.79,
+      "enforced_power_limit_w": 600.0,
+      "temp_c": 44.18,
+      "pstate": "P5",
+      "pcie_gen": 2,
+      "clock_gr_mhz": 225,
+      "clock_mem_mhz": 810,
+      "util_gpu": 0
+    },
+    {
+      "t": 17,
+      "vram_mib": 419.0,
+      "power_w": 23.12,
+      "enforced_power_limit_w": 600.0,
+      "temp_c": 44.21,
+      "pstate": "P5",
+      "pcie_gen": 2,
+      "clock_gr_mhz": 225,
+      "clock_mem_mhz": 810,
+      "util_gpu": 0
+    },
+    {
+      "t": 18,
+      "vram_mib": 562.0,
+      "power_w": 24.02,
+      "enforced_power_limit_w": 600.0,
+      "temp_c": 44.18,
+      "pstate": "P5",
+      "pcie_gen": 2,
+      "clock_gr_mhz": 225,
+      "clock_mem_mhz": 810,
+      "util_gpu": 0
+    },
+    {
+      "t": 19,
+      "vram_mib": 562.0,
+      "power_w": 22.93,
+      "enforced_power_limit_w": 600.0,
+      "temp_c": 44.18,
+      "pstate": "P5",
+      "pcie_gen": 2,
+      "clock_gr_mhz": 225,
+      "clock_mem_mhz": 810,
+      "util_gpu": 0
+    },
+    {
+      "t": 20,
+      "vram_mib": 586.0,
+      "power_w": 23.46,
+      "enforced_power_limit_w": 600.0,
+      "temp_c": 44.21,
+      "pstate": "P5",
+      "pcie_gen": 2,
+      "clock_gr_mhz": 225,
+      "clock_mem_mhz": 810,
+      "util_gpu": 0
+    },
+    {
+      "t": 21,
+      "vram_mib": 441.0,
+      "power_w": 22.63,
+      "enforced_power_limit_w": 600.0,
+      "temp_c": 44.18,
+      "pstate": "P5",
+      "pcie_gen": 2,
+      "clock_gr_mhz": 225,
+      "clock_mem_mhz": 810,
+      "util_gpu": 0
+    },
+    {
+      "t": 22,
+      "vram_mib": 572.0,
+      "power_w": 24.18,
+      "enforced_power_limit_w": 600.0,
+      "temp_c": 44.24,
+      "pstate": "P5",
+      "pcie_gen": 2,
+      "clock_gr_mhz": 225,
+      "clock_mem_mhz": 810,
+      "util_gpu": 0
+    },
+    {
+      "t": 23,
+      "vram_mib": 441.0,
+      "power_w": 23.13,
+      "enforced_power_limit_w": 600.0,
+      "temp_c": 44.21,
+      "pstate": "P5",
+      "pcie_gen": 2,
+      "clock_gr_mhz": 225,
+      "clock_mem_mhz": 810,
+      "util_gpu": 0
+    },
+    {
+      "t": 24,
+      "vram_mib": 543.0,
+      "power_w": 23.61,
+      "enforced_power_limit_w": 600.0,
+      "temp_c": 44.21,
+      "pstate": "P5",
+      "pcie_gen": 2,
+      "clock_gr_mhz": 225,
+      "clock_mem_mhz": 810,
+      "util_gpu": 0
+    },
+    {
+      "t": 25,
+      "vram_mib": 429.0,
+      "power_w": 22.99,
+      "enforced_power_limit_w": 600.0,
+      "temp_c": 44.21,
+      "pstate": "P5",
+      "pcie_gen": 2,
+      "clock_gr_mhz": 225,
+      "clock_mem_mhz": 810,
+      "util_gpu": 0
+    },
+    {
+      "t": 26,
+      "vram_mib": 534.0,
+      "power_w": 23.35,
+      "enforced_power_limit_w": 600.0,
+      "temp_c": 44.21,
+      "pstate": "P5",
+      "pcie_gen": 2,
+      "clock_gr_mhz": 225,
+      "clock_mem_mhz": 810,
+      "util_gpu": 0
+    },
+    {
+      "t": 27,
+      "vram_mib": 514.0,
+      "power_w": 22.67,
+      "enforced_power_limit_w": 600.0,
+      "temp_c": 44.21,
+      "pstate": "P5",
+      "pcie_gen": 2,
+      "clock_gr_mhz": 225,
+      "clock_mem_mhz": 810,
+      "util_gpu": 0
+    },
+    {
+      "t": 28,
+      "vram_mib": 568.0,
+      "power_w": 23.41,
+      "enforced_power_limit_w": 600.0,
+      "temp_c": 44.24,
+      "pstate": "P5",
+      "pcie_gen": 2,
+      "clock_gr_mhz": 225,
+      "clock_mem_mhz": 810,
+      "util_gpu": 0
+    },
+    {
+      "t": 29,
+      "vram_mib": 567.0,
+      "power_w": 22.22,
+      "enforced_power_limit_w": 600.0,
+      "temp_c": 44.21,
+      "pstate": "P5",
+      "pcie_gen": 2,
+      "clock_gr_mhz": 225,
+      "clock_mem_mhz": 810,
+      "util_gpu": 0
+    }
+  ]
+}
