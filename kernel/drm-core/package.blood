@@ -7,7 +7,6 @@ Package {
     test_caps: []
     ffi: Ffi { symbols: [
         "forge_nv_drm_eval_commit",
-        "forge_nv_drm_vblank_gate",
         "forge_nv_drm_fence_alloc",
         "forge_nv_drm_fence_signal",
         "forge_nv_drm_fence_query",
@@ -15,8 +14,6 @@ Package {
         "forge_nv_drm_scanout_record",
         "forge_nv_drm_scanout_latest",
         "forge_nv_drm_stats_snapshot",
-        "forge_nv_drm_note_vblank_suppressed",
-        "forge_nv_drm_note_export",
         "forge_nv_drm_note_syncobj_fast",
         "forge_nv_drm_ccd1_cpu_mask",
     ] }

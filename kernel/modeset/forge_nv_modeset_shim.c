@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: Dual MIT/GPL
 /*
- * Lean Linux 7.0 modeset shim for a single RTX 5090 (GB202) workstation.
- * Replaces stock nvidia-modeset-linux.c + nv-kthread-q.c with Blood core
- * policy, ioctl validation, power FSM, and RefPtrSlab routing.
+ * Lean Linux 7.0 modeset shim for RTX 5090 (GB202).
+ * Replaces stock nvidia-modeset-linux.c + nv-kthread-q.c. Blood code owns the
+ * nvkms_ref_ptr slab and the ioctl size check; every NVKMS policy knob is the
+ * upstream module parameter with the upstream default (audit M-5), the ioctl
+ * gate no longer looks at power state (M-3), kthread CPU pinning is opt-in
+ * (M-1), and the one-monitor modeset telemetry was removed (M-1/M-2).
  */
 #include <linux/atomic.h>
 #include <linux/cdev.h>
@@ -38,60 +41,11 @@
 #include "nv-chardev-numbers.h"
 #include "nv-gpu-info.h"
 #include "nv-modeset-interface.h"
-#include "forge_nv_modeset_core.h"
 
 /* NVKMS ioctl command IDs (from OGKM nvkms-api.h enum NvKmsIoctlCommand). */
-#define FORGE_NVKMS_CMD_VALIDATE_MODE      8U
 #define FORGE_NVKMS_CMD_SET_MODE           9U
 #define FORGE_NVKMS_CMD_FLIP              14U
-#define FORGE_NVKMS_CMD_SET_DPY_ATTRIBUTE 21U
 
-/* Blood modeset-core state (single-head HDMI-0 ASUS PA32UCDM). */
-static DEFINE_SPINLOCK(g_ms_core_lock);
-static struct forge_ms_state g_ms_core = {
-	.colorspace  = FORGE_MS_COLORSPACE_YCBCR422,
-	.color_range = FORGE_MS_COLOR_RANGE_LIMITED,
-	.bpc         = 10U,
-	.vrr_min_mhz = 48000U,
-	.vrr_max_mhz = FORGE_MS_PA32UCDM_NATIVE_MHZ,
-};
-
-static const struct forge_ms_mode_timing g_pa32ucdm_timing = {
-	.hactive       = FORGE_MS_PA32UCDM_WIDTH,
-	.vactive       = FORGE_MS_PA32UCDM_HEIGHT,
-	.htotal        = 4000U,
-	.vtotal        = 2222U,
-	.pixel_clk_khz = 2133156U,
-	.refresh_mhz   = FORGE_MS_PA32UCDM_NATIVE_MHZ,
-	.colorspace    = FORGE_MS_COLORSPACE_YCBCR422,
-	.color_range   = FORGE_MS_COLOR_RANGE_LIMITED,
-	.bpc           = 10U,
-	.frl_lanes     = 4U,
-	.frl_rate_gbps = 12U,
-	.dsc_enable    = 1U,
-};
-
-static const struct forge_ms_dsc_pps g_pa32ucdm_dsc = {
-	.dsc_enable   = 1U,
-	.bpc          = 10U,
-	.bpp_x16      = 128U,
-	.slice_width  = 960U,
-	.slice_height = 108U,
-	.slice_count  = 4U,
-	.chunk_size   = 960U,
-	._pad         = 0U,
-};
-
-static const struct forge_ms_hdr_vrr_cfg g_default_hdr_vrr = {
-	.vrr_enable      = 0U,
-	.vrr_min_mhz     = 48000U,
-	.vrr_max_mhz     = FORGE_MS_PA32UCDM_NATIVE_MHZ,
-	.hdr_enable      = 0U,
-	.eotf            = 0U,
-	.max_cll         = 0U,
-	.max_fall        = 0U,
-	.min_luma_x10000 = 0U,
-};
 #include <linux/stdarg.h>
 #define _NV_STDARG_H_
 #include "nvidia-modeset-os-interface.h"
@@ -100,6 +54,81 @@ static const struct forge_ms_hdr_vrr_cfg g_default_hdr_vrr = {
 #include "nvkms-kapi.h"
 
 #define NVKMS_LOG_PREFIX "nvidia-modeset: "
+
+/*
+ * Upstream nvidia-modeset module parameters, same names, types, permissions
+ * and defaults as nvidia-modeset-linux.c in 620.70.10 (audit M-5).
+ */
+static bool output_rounding_fix = true;
+module_param_named(output_rounding_fix, output_rounding_fix, bool, 0444);
+
+static bool disable_hdmi_frl = false;
+module_param_named(disable_hdmi_frl, disable_hdmi_frl, bool, 0444);
+
+static bool disable_vrr_memclk_switch = false;
+module_param_named(disable_vrr_memclk_switch, disable_vrr_memclk_switch, bool, 0444);
+
+static bool hdmi_deepcolor = true;
+module_param_named(hdmi_deepcolor, hdmi_deepcolor, bool, 0444);
+
+static unsigned int max_output_color_depth = 10;
+module_param_named(max_output_color_depth, max_output_color_depth, uint, 0444);
+
+static bool opportunistic_display_sync = true;
+module_param_named(opportunistic_display_sync, opportunistic_display_sync, bool, 0444);
+
+static enum NvKmsDebugForceColorSpace debug_force_color_space = NVKMS_DEBUG_FORCE_COLOR_SPACE_NONE;
+module_param_named(debug_force_color_space, debug_force_color_space, uint, 0444);
+
+static bool enable_overlay_layers = true;
+module_param_named(enable_overlay_layers, enable_overlay_layers, bool, 0444);
+
+static bool opportunistic_flip_sync = true;
+module_param_named(opportunistic_flip_sync, opportunistic_flip_sync, bool, 0444);
+
+MODULE_PARM_DESC(fail_malloc, "Fail the Nth call to nvkms_alloc");
+static int fail_malloc_num = -1;
+module_param_named(fail_malloc, fail_malloc_num, int, 0444);
+
+MODULE_PARM_DESC(malloc_verbose, "Report information about malloc calls on module unload");
+static bool malloc_verbose = false;
+module_param_named(malloc_verbose, malloc_verbose, bool, 0444);
+
+MODULE_PARM_DESC(force_frl_rate,
+                 "Override the default FRL rate selection (2 = max FRL rate w/ DSC, 1 = max FRL rate, 0 = default rate)");
+static int force_frl_rate = 0;
+module_param_named(force_frl_rate, force_frl_rate, int, 0444);
+
+MODULE_PARM_DESC(conceal_vrr_caps,
+                 "Conceal all display VRR capabilities");
+static bool conceal_vrr_caps = false;
+module_param_named(conceal_vrr_caps, conceal_vrr_caps, bool, 0444);
+
+MODULE_PARM_DESC(enhanced_pcon_support,
+                 "Enable enhanced display protocol converter features (e.g. VRR over active DP-HDMI converters)");
+static bool enhanced_pcon_support = false;
+module_param_named(enhanced_pcon_support, enhanced_pcon_support, bool, 0444);
+
+MODULE_PARM_DESC(fail_alloc_core_channel, "Control testing for hardware core channel allocation failure");
+static int fail_alloc_core_channel_method = -1;
+module_param_named(fail_alloc_core_channel, fail_alloc_core_channel_method, int, 0444);
+
+MODULE_PARM_DESC(debug, "Enable debug logging");
+static int debug = 0;
+module_param_named(debug, debug, int, 0644);
+
+MODULE_PARM_DESC(config_file,
+                 "Path to the nvidia-modeset configuration file (default: disabled)");
+static char *nvkms_conf = NULL;
+module_param_named(config_file, nvkms_conf, charp, 0444);
+
+/* Forge-only, opt-in (audit M-1): pin the two NVKMS kthreads to the CCD1 mask. */
+static bool forge_ccd1_affinity = false;
+module_param_named(forge_ccd1_affinity, forge_ccd1_affinity, bool, 0444);
+MODULE_PARM_DESC(forge_ccd1_affinity,
+                 "Pin nvidia-modeset kthreads to the Ryzen 9950X3D CCD1 mask (default: off)");
+
+static atomic_t nvkms_alloc_called_count;
 #define NVKMS_RDEV MKDEV(NV_MAJOR_DEVICE_NUMBER, NV_MINOR_DEVICE_NUMBER_MODESET_DEVICE)
 #define FORGE_NV_MS_EV_SUSPEND 1U
 #define FORGE_NV_MS_EV_RESUME 2U
@@ -121,13 +150,7 @@ struct forge_nv_ref_slab {
 
 /* Blood Ring-0 core symbols (forge_nv_core.o_shipped). */
 extern u64 forge_nv_core_ccd1_cpu_mask(void);
-extern u32 forge_nv_ms_max_bpc(void);
-extern u32 forge_nv_ms_hdmi_deepcolor(void);
-extern u32 forge_nv_ms_disable_vrr_memclk_switch(void);
-extern u32 forge_nv_ms_opportunistic_flip_sync(void);
-extern u32 forge_nv_ms_opportunistic_display_sync(void);
-extern u32 forge_nv_ms_enable_overlay_layers(void);
-extern s32 forge_nv_ms_validate_ioctl_cmd(u32 cmd, u32 size, u32 power_tag);
+extern s32 forge_nv_ms_validate_ioctl_cmd(u32 cmd, u32 size);
 extern u32 forge_nv_ms_power_transition(u32 cur_tag, u32 event);
 extern u32 forge_nv_ms_ref_slab_alloc(struct forge_nv_ref_slab *slab, u64 ptr_val);
 extern s32 forge_nv_ms_ref_slab_inc(struct forge_nv_ref_slab *slab, u32 slot_idx);
@@ -147,6 +170,11 @@ void forge_nv_mmio_w32(u32 offset, u32 val) { (void)offset; (void)val; }
 void forge_nv_fence_mb(void) { mb(); }
 u32 forge_nv_dma_r32(u32 word_idx) { (void)word_idx; return 0U; }
 void forge_nv_dma_w32(u32 word_idx, u32 val) { (void)word_idx; (void)val; }
+/*
+ * Called by Blood code on a failed internal check. NOTE: tools/blood-kbuild
+ * lowers every trap site as "call forge_nv_kernel_trap; llvm.trap", so the
+ * ud2 after this call still oopses (audit L-1, owned by tools/blood-kbuild).
+ */
 void forge_nv_kernel_trap(s32 code)
 {
 	pr_err(NVKMS_LOG_PREFIX "Blood kernel trap code=%d\n", code);
@@ -158,14 +186,16 @@ static atomic_t g_active_opens = ATOMIC_INIT(0);
 static atomic64_t g_ioctl_count = ATOMIC64_INIT(0);
 static atomic64_t g_kapi_ioctl_count = ATOMIC64_INIT(0);
 static atomic_t g_ccd1_kthreads_pinned = ATOMIC_INIT(0);
-static atomic_t g_power_state_tag = ATOMIC_INIT(0);
+static atomic_t g_power_state_tag = ATOMIC_INIT(0); /* telemetry only */
+static atomic64_t g_set_mode_ok = ATOMIC64_INIT(0);
+static atomic64_t g_flip_ok = ATOMIC64_INIT(0);
 
 static struct semaphore nvkms_lock;
 static struct rw_semaphore nvkms_pm_lock;
 static struct cdev nvkms_device_cdev;
 static struct proc_dir_entry *g_proc_modeset;
 
-/* CCD1-pinned Linux 7.0 kthread work queue. */
+/* Linux 7.0 kthread work queue (CCD1 pinning only with forge_ccd1_affinity=1). */
 typedef void (*forge_q_fn_t)(void *arg);
 
 struct forge_q_item {
@@ -246,7 +276,7 @@ static int forge_q_thread(void *data)
 {
 	struct forge_kthread_q *q = data;
 
-	bool pinned = (forge_pin_ccd1(current) == 0);
+	bool pinned = forge_ccd1_affinity && (forge_pin_ccd1(current) == 0);
 
 	if (pinned)
 		atomic_inc(&g_ccd1_kthreads_pinned);
@@ -343,25 +373,57 @@ static inline void pm_read_unlock(void) { up_read(&nvkms_pm_lock); }
 static inline void pm_write_lock(void) { down_write(&nvkms_pm_lock); }
 static inline void pm_write_unlock(void) { up_write(&nvkms_pm_lock); }
 
-/* Workstation policies routed to Blood forge_nv_core.o_shipped. */
-NvBool nvkms_test_fail_alloc_core_channel(enum NvKmsFailAllocCoreChannelMethod m)
+/* NVKMS policy callbacks: upstream module parameters (audit M-5). */
+NvBool nvkms_test_fail_alloc_core_channel(enum NvKmsFailAllocCoreChannelMethod method)
 {
-	(void)m;
-	return NV_FALSE;
+	if (method != fail_alloc_core_channel_method)
+		return NV_FALSE;
+	printk(KERN_INFO NVKMS_LOG_PREFIX
+	       "Failing core channel allocation using method %d",
+	       fail_alloc_core_channel_method);
+	return NV_TRUE;
 }
-enum NvKmsFrlRateForce nvkms_force_frl_rate(void) { return NVKMS_FRL_RATE_FORCE_NONE; }
-NvBool nvkms_conceal_vrr_caps(void) { return NV_FALSE; }
-NvBool nvkms_enhanced_pcon_support(void) { return NV_FALSE; }
-NvBool nvkms_output_rounding_fix(void) { return NV_TRUE; }
-NvBool nvkms_disable_hdmi_frl(void) { return NV_FALSE; }
-NvBool nvkms_disable_vrr_memclk_switch(void) { return forge_nv_ms_disable_vrr_memclk_switch() ? NV_TRUE : NV_FALSE; }
-NvBool nvkms_hdmi_deepcolor(void) { return forge_nv_ms_hdmi_deepcolor() ? NV_TRUE : NV_FALSE; }
-NvU32 nvkms_max_output_color_bpc(void) { return forge_nv_ms_max_bpc(); }
-NvBool nvkms_opportunistic_display_sync(void) { return forge_nv_ms_opportunistic_display_sync() ? NV_TRUE : NV_FALSE; }
-enum NvKmsDebugForceColorSpace nvkms_debug_force_color_space(void) { return NVKMS_DEBUG_FORCE_COLOR_SPACE_NONE; }
-NvBool nvkms_enable_overlay_layers(void) { return forge_nv_ms_enable_overlay_layers() ? NV_TRUE : NV_FALSE; }
-NvBool nvkms_opportunistic_flip_sync(void) { return forge_nv_ms_opportunistic_flip_sync() ? NV_TRUE : NV_FALSE; }
-NvBool nvkms_debug_logging(void) { return NV_FALSE; }
+enum NvKmsFrlRateForce nvkms_force_frl_rate(void)
+{
+	switch (force_frl_rate) {
+	case 2:
+		return NVKMS_FRL_RATE_FORCE_MAX_DSC;
+	case 1:
+		return NVKMS_FRL_RATE_FORCE_MAX;
+	}
+	return NVKMS_FRL_RATE_FORCE_NONE;
+}
+NvBool nvkms_conceal_vrr_caps(void) { return conceal_vrr_caps; }
+NvBool nvkms_enhanced_pcon_support(void) { return enhanced_pcon_support; }
+NvBool nvkms_output_rounding_fix(void) { return output_rounding_fix; }
+NvBool nvkms_disable_hdmi_frl(void) { return disable_hdmi_frl; }
+NvBool nvkms_disable_vrr_memclk_switch(void) { return disable_vrr_memclk_switch; }
+NvBool nvkms_hdmi_deepcolor(void) { return hdmi_deepcolor; }
+NvU32 nvkms_max_output_color_bpc(void)
+{
+	switch (max_output_color_depth) {
+	case 6:
+		return 6;
+	case 8:
+		return 8;
+	case 12:
+		return 12;
+	case 10:
+	case 0:
+	default:
+		return 10;
+	}
+}
+NvBool nvkms_opportunistic_display_sync(void) { return opportunistic_display_sync; }
+enum NvKmsDebugForceColorSpace nvkms_debug_force_color_space(void)
+{
+	if (debug_force_color_space >= NVKMS_DEBUG_FORCE_COLOR_SPACE_MAX)
+		return NVKMS_DEBUG_FORCE_COLOR_SPACE_NONE;
+	return debug_force_color_space;
+}
+NvBool nvkms_enable_overlay_layers(void) { return enable_overlay_layers; }
+NvBool nvkms_opportunistic_flip_sync(void) { return opportunistic_flip_sync; }
+NvBool nvkms_debug_logging(void) { return debug != 0; }
 void nvkms_extcon_report_hdmi(NvBool state) { (void)state; }
 void nvkms_extcon_report_hdmi_audio(NvBool state) { (void)state; }
 NvBool nvkms_kernel_supports_syncpts(void) { return NV_FALSE; }
@@ -380,7 +442,18 @@ void nvkms_unregister_backlight(struct nvkms_backlight_device *bd) { (void)bd; }
 /* Memory, string, time, copyin/out, logging callbacks. */
 void *nvkms_alloc(size_t size, NvBool zero)
 {
-	void *p = (size <= PAGE_SIZE) ? kmalloc(size, GFP_KERNEL) : vmalloc(size);
+	void *p;
+
+	if (malloc_verbose || fail_malloc_num >= 0) {
+		int this_alloc = atomic_inc_return(&nvkms_alloc_called_count) - 1;
+
+		if (fail_malloc_num >= 0 && fail_malloc_num == this_alloc) {
+			printk(KERN_WARNING NVKMS_LOG_PREFIX "Failing alloc %d\n",
+			       fail_malloc_num);
+			return NULL;
+		}
+	}
+	p = (size <= PAGE_SIZE) ? kmalloc(size, GFP_KERNEL) : vmalloc(size);
 	if (zero && p)
 		memset(p, 0, size);
 	return p;
@@ -422,6 +495,7 @@ int nvkms_copyout(NvU64 uaddr, const void *kptr, size_t n)
 	return copy_to_user(nvKmsNvU64ToPointer(uaddr), kptr, n) ? -EFAULT : 0;
 }
 void nvkms_yield(void) { schedule(); }
+void nvkms_dump_stack(void) { dump_stack(); }
 int nvkms_snprintf(char *str, size_t size, const char *fmt, ...)
 {
 	va_list ap;
@@ -562,7 +636,7 @@ void nvkms_free_ref_ptr(struct nvkms_ref_ptr *rp)
 	nvkms_dec_ref(rp);
 }
 
-/* Timers executed in process context on CCD1-pinned nvkms_kthread_q. */
+/* Timers executed in process context on nvkms_kthread_q. */
 struct nvkms_timer_t {
 	struct forge_q_item q_item;
 	struct timer_list kernel_timer;
@@ -714,6 +788,7 @@ void nvkms_free_timer(nvkms_timer_handle_t *handle)
 /* RM interface. */
 static nvidia_modeset_rm_ops_t g_rm_ops;
 
+/* Telemetry only (audit M-3): nvkms_pm_lock alone serializes suspend/resume. */
 static void nvkms_power_step(u32 event)
 {
 	u32 cur = atomic_read(&g_power_state_tag);
@@ -886,7 +961,7 @@ static int nvkms_ioctl_common(struct nvkms_per_open *p, NvU32 cmd, NvU64 addr,
 			      size_t size, NvBool interruptible, bool is_kapi)
 {
 	u32 sz = (size > 0xFFFFFFFFULL) ? 0xFFFFFFFFU : (u32)size;
-	s32 vrc = forge_nv_ms_validate_ioctl_cmd(cmd, sz, atomic_read(&g_power_state_tag));
+	s32 vrc = forge_nv_ms_validate_ioctl_cmd(cmd, sz);
 	NvBool ok;
 
 	if (vrc != 0)
@@ -906,48 +981,10 @@ static int nvkms_ioctl_common(struct nvkms_per_open *p, NvU32 cmd, NvU64 addr,
 	ok = p->data ? nvKmsIoctl(p->data, cmd, addr, size) : NV_FALSE;
 	up(&nvkms_lock);
 	if (ok) {
-		unsigned long ms_flags;
-		u32 clamped_mhz = 0U;
-
-		spin_lock_irqsave(&g_ms_core_lock, ms_flags);
-		switch (cmd) {
-		case FORGE_NVKMS_CMD_VALIDATE_MODE:
-			forge_ms_core_validate_mode(&g_ms_core, &g_pa32ucdm_timing, &g_pa32ucdm_dsc);
-			break;
-		case FORGE_NVKMS_CMD_SET_MODE:
-			forge_ms_core_record_commit(&g_ms_core,
-						    g_ms_core.hactive ? g_ms_core.hactive : FORGE_MS_PA32UCDM_WIDTH,
-						    g_ms_core.vactive ? g_ms_core.vactive : FORGE_MS_PA32UCDM_HEIGHT,
-						    g_ms_core.refresh_mhz ? g_ms_core.refresh_mhz : FORGE_MS_PA32UCDM_NATIVE_MHZ,
-						    g_ms_core.colorspace,
-						    g_ms_core.color_range,
-						    0U);
-			break;
-		case FORGE_NVKMS_CMD_FLIP:
-			forge_ms_core_record_flip(&g_ms_core, 0U,
-						  g_ms_core.vrr_enabled,
-						  g_ms_core.hdr_enabled);
-			break;
-		case FORGE_NVKMS_CMD_SET_DPY_ATTRIBUTE: {
-			struct forge_ms_hdr_vrr_cfg cur_cfg = {
-				.vrr_enable      = g_ms_core.vrr_enabled,
-				.vrr_min_mhz     = g_ms_core.vrr_min_mhz ? g_ms_core.vrr_min_mhz : 48000U,
-				.vrr_max_mhz     = g_ms_core.vrr_max_mhz ? g_ms_core.vrr_max_mhz : FORGE_MS_PA32UCDM_NATIVE_MHZ,
-				.hdr_enable      = g_ms_core.hdr_enabled,
-				.eotf            = g_ms_core.hdr_eotf,
-				.max_cll         = g_ms_core.max_cll,
-				.max_fall        = g_ms_core.max_fall,
-				.min_luma_x10000 = 0U,
-			};
-			forge_ms_core_set_hdr_vrr(&g_ms_core, &cur_cfg,
-						  g_ms_core.refresh_mhz ? g_ms_core.refresh_mhz : FORGE_MS_PA32UCDM_NATIVE_MHZ,
-						  &clamped_mhz);
-			break;
-		}
-		default:
-			break;
-		}
-		spin_unlock_irqrestore(&g_ms_core_lock, ms_flags);
+		if (cmd == FORGE_NVKMS_CMD_SET_MODE)
+			atomic64_inc(&g_set_mode_ok);
+		else if (cmd == FORGE_NVKMS_CMD_FLIP)
+			atomic64_inc(&g_flip_ok);
 	}
 	return ok ? 0 : -EPERM;
 }
@@ -1096,39 +1133,8 @@ static int forge_modeset_proc_show(struct seq_file *m, void *v)
 	seq_printf(m, "ref_slab_used: %u\n", slab_used);
 	seq_printf(m, "ref_slab_peak: %u\n", slab_peak);
 	seq_printf(m, "power_state_tag: %d\n", atomic_read(&g_power_state_tag));
-	{
-		struct forge_ms_snapshot snap;
-		unsigned long ms_flags;
-
-		spin_lock_irqsave(&g_ms_core_lock, ms_flags);
-		forge_ms_core_snapshot(&g_ms_core, &snap);
-		spin_unlock_irqrestore(&g_ms_core_lock, ms_flags);
-
-		seq_printf(m, "ms_state: %u\n", snap.state);
-		seq_printf(m, "ms_prev_state: %u\n", snap.prev_state);
-		seq_printf(m, "ms_mode: %ux%u@%u\n", snap.hactive, snap.vactive, snap.refresh_mhz);
-		seq_printf(m, "ms_colorspace: %u\n", snap.colorspace);
-		seq_printf(m, "ms_color_range: %u\n", snap.color_range);
-		seq_printf(m, "ms_bpc: %u\n", snap.bpc);
-		seq_printf(m, "ms_dsc_active: %u\n", snap.dsc_active);
-		seq_printf(m, "ms_vrr_enabled: %u\n", snap.vrr_enabled);
-		seq_printf(m, "ms_vrr_clamped_mhz: %u\n", snap.clamped_refresh_mhz);
-		seq_printf(m, "ms_vrr_clamps: %llu\n", snap.vrr_clamps);
-		seq_printf(m, "ms_hdr_enabled: %u\n", snap.hdr_enabled);
-		seq_printf(m, "ms_hdr_eotf: %u\n", snap.hdr_eotf);
-		seq_printf(m, "ms_hdr_max_cll: %u\n", snap.max_cll);
-		seq_printf(m, "ms_hdr_max_fall: %u\n", snap.max_fall);
-		seq_printf(m, "ms_hdr_rejects: %llu\n", snap.hdr_rejects);
-		seq_printf(m, "ms_atomic_commits: %llu\n", snap.atomic_commits);
-		seq_printf(m, "ms_tearing_flips: %llu\n", snap.tearing_flips);
-		seq_printf(m, "ms_sync_flips: %llu\n", snap.sync_flips);
-		seq_printf(m, "ms_mode_rejects: %llu\n", snap.mode_rejects);
-		seq_printf(m, "ms_dsc_rejects: %llu\n", snap.dsc_rejects);
-		seq_printf(m, "ms_state_transitions: %llu\n", snap.state_transitions);
-		seq_printf(m, "ms_fault_count: %llu\n", snap.fault_count);
-		seq_printf(m, "ms_suspend_count: %llu\n", snap.suspend_count);
-		seq_printf(m, "ms_last_error: %u\n", snap.last_error);
-	}
+	seq_printf(m, "set_mode_ok: %lld\n", atomic64_read(&g_set_mode_ok));
+	seq_printf(m, "flip_ok: %lld\n", atomic64_read(&g_flip_ok));
 	return 0;
 }
 
@@ -1144,6 +1150,92 @@ static const struct proc_ops forge_modeset_proc_ops = {
 	.proc_lseek   = seq_lseek,
 	.proc_release = single_release,
 };
+
+/* Upstream config_file support (nvkms_config_file_open, 620.70.10). */
+static size_t nvkms_config_file_open(char *fname, char ** const buff)
+{
+	int i = 0;
+	struct file *file;
+	struct inode *file_inode;
+	size_t file_size = 0;
+	size_t read_size = 0;
+	loff_t pos = 0;
+
+	*buff = NULL;
+
+	if (current->fs == NULL) {
+		printk(KERN_ERR NVKMS_LOG_PREFIX "ERROR: Filesystems not mounted\n");
+		return 0;
+	}
+
+	file = filp_open(fname, O_RDONLY, 0);
+	if (file == NULL || IS_ERR(file)) {
+		printk(KERN_WARNING NVKMS_LOG_PREFIX "WARNING: Failed to open %s\n",
+		       fname);
+		return 0;
+	}
+
+	file_inode = file->f_inode;
+	if (file_inode == NULL || IS_ERR(file_inode)) {
+		printk(KERN_WARNING NVKMS_LOG_PREFIX "WARNING: Inode is invalid\n");
+		goto done;
+	}
+	file_size = file_inode->i_size;
+	if (file_size > NVKMS_READ_FILE_MAX_SIZE) {
+		printk(KERN_WARNING NVKMS_LOG_PREFIX "WARNING: File exceeds maximum size\n");
+		goto done;
+	}
+	if (file_size == 0)
+		goto done;
+
+	*buff = nvkms_alloc(file_size, NV_FALSE);
+	if (*buff == NULL) {
+		printk(KERN_WARNING NVKMS_LOG_PREFIX "WARNING: Out of memory\n");
+		goto done;
+	}
+
+	while ((read_size < file_size) && (i++ < NVKMS_READ_FILE_MAX_LOOPS)) {
+		ssize_t ret = kernel_read(file, *buff + read_size,
+					  file_size - read_size, &pos);
+		if (ret <= 0)
+			break;
+		read_size += ret;
+	}
+
+	if (read_size != file_size) {
+		printk(KERN_WARNING NVKMS_LOG_PREFIX "WARNING: Failed to read %s\n",
+		       fname);
+		goto done;
+	}
+
+	filp_close(file, current->files);
+	return file_size;
+
+done:
+	nvkms_free(*buff, file_size);
+	*buff = NULL;
+	filp_close(file, current->files);
+	return 0;
+}
+
+/* Must be called with nvkms_lock held. */
+static void nvkms_read_config_file_locked(void)
+{
+	char *buffer = NULL;
+	size_t buf_size;
+
+	if (nvkms_conf == NULL)
+		return;
+
+	buf_size = nvkms_config_file_open(nvkms_conf, &buffer);
+	if (buf_size == 0)
+		return;
+
+	if (nvKmsReadConf(buffer, buf_size, nvkms_config_file_open))
+		printk(KERN_INFO NVKMS_LOG_PREFIX "Successfully read %s\n", nvkms_conf);
+
+	nvkms_free(buffer, buf_size);
+}
 
 /* Exported NVKMS KAPI symbols (exact stock CRCs). */
 NvBool nvKmsKapiGetFunctionsTable(struct NvKmsKapiFunctionsTable *funcsTable)
@@ -1183,6 +1275,8 @@ static int __init forge_nvkms_init(void)
 	BUILD_BUG_ON(sizeof(struct forge_nv_ref_slab) != 0x1008);
 	BUILD_BUG_ON(offsetof(struct forge_nv_ref_slab, used) != 0x1000);
 
+	atomic_set(&nvkms_alloc_called_count, 0);
+
 	ret = nvkms_alloc_rm();
 	if (ret)
 		return ret;
@@ -1208,20 +1302,12 @@ static int __init forge_nvkms_init(void)
 	down(&nvkms_lock);
 	if (!nvKmsModuleLoad())
 		ret = -ENOMEM;
+	if (!ret)
+		nvkms_read_config_file_locked();
 	up(&nvkms_lock);
 	if (ret)
 		goto err_load;
 
-	{
-		unsigned long ms_flags;
-		u32 clamped_mhz = 0U;
-
-		spin_lock_irqsave(&g_ms_core_lock, ms_flags);
-		forge_ms_core_validate_mode(&g_ms_core, &g_pa32ucdm_timing, &g_pa32ucdm_dsc);
-		forge_ms_core_set_hdr_vrr(&g_ms_core, &g_default_hdr_vrr,
-					  FORGE_MS_PA32UCDM_NATIVE_MHZ, &clamped_mhz);
-		spin_unlock_irqrestore(&g_ms_core_lock, ms_flags);
-	}
 	g_proc_modeset = proc_create("driver/forge-nv-modeset", 0444, NULL, &forge_modeset_proc_ops);
 	return 0;
 

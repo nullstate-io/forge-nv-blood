@@ -38,6 +38,7 @@
 #include "nvidia-drm-os-interface.h"
 
 #include "nvkms-kapi.h"
+#include "forge_nv_drm_core_iface.h"
 
 #define NV_DRM_LOG_ERR(__fmt, ...) \
     DRM_ERROR("[nvidia-drm] " __fmt "\n", ##__VA_ARGS__)
@@ -163,6 +164,9 @@ struct nv_drm_device {
      * next flip event occurs.
      */
     wait_queue_head_t flip_event_wq;
+
+    /* Blood per-device flip/fence telemetry (forge_nv_drm_bridge.c). */
+    struct forge_nv_drm_dev_state forge;
 
     NvU64 semsurf_stride;
     NvU64 semsurf_max_submitted_offset;

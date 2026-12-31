@@ -1,6 +1,7 @@
 namespace forge_nv_drm_core
 
 // AMD Ryzen 9 9950X3D CCD1 high-frequency mask: CPUs 8..15, 24..31.
+// Only used when nvidia-drm is loaded with forge_ccd1_affinity=1 (default off).
 pub const CCD1_DRIVER_MASK: u64 = 0xFF00_FF00u64
 
 pub const COMMIT_FLAG_ASYNC: u32 = 1u32
@@ -71,14 +72,8 @@ pub fn eval_commit(
     }
 }
 
-// Suppress hardware vblank notifications when no waiter exists or async flip is active.
-pub fn vblank_gate(_event: u32, cur_waiters: u32, async_active: u32) -> u32 {
-    if cur_waiters == 0u32 || async_active != 0u32 {
-        0u32
-    } else {
-        1u32
-    }
-}
+// The former vblank_gate was removed (audit H-2): denying enable_vblank
+// unbalanced DRM vblank refcounts. nvidia-drm now follows upstream exactly.
 
 pub fn ccd1_cpu_mask() -> u64 {
     CCD1_DRIVER_MASK

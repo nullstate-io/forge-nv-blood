@@ -5,7 +5,7 @@
 #include <linux/types.h>
 #include <drm/drm.h>
 
-#define DRM_NVIDIA_FORGE_SCANOUT_EXPORT 0x30
+/* 0x30 (SCANOUT_EXPORT) was removed from the public build (audit H-1); do not reuse. */
 #define DRM_NVIDIA_FORGE_FLIP_STATS     0x31
 
 #define FORGE_NV_DRM_COMMIT_FLAG_ASYNC  (1U << 0)
@@ -35,22 +35,13 @@ _Static_assert(sizeof(struct forge_nv_scanout_snapshot) == 64,
 struct forge_nv_flip_stats {
 	__u64 atomic_commits;
 	__u64 async_flips;
-	__u64 vblank_suppressed;
-	__u64 scanout_exports;
+	__u64 vblank_suppressed;   /* always 0: vblank enable is never denied (H-2) */
+	__u64 scanout_exports;     /* always 0: export ioctl removed (H-1) */
 	__u64 syncobj_fast_signals;
 	__u64 fence_slab_hits;
 };
 _Static_assert(sizeof(struct forge_nv_flip_stats) == 48,
 	       "forge_nv_flip_stats must be 48 bytes");
-
-struct forge_nv_scanout_export_req {
-	__s32 dmabuf_fd;
-	__u32 flags;
-	__u64 timeline_point;
-	struct forge_nv_scanout_snapshot snapshot;
-};
-_Static_assert(sizeof(struct forge_nv_scanout_export_req) == 80,
-	       "forge_nv_scanout_export_req must be 80 bytes");
 
 struct forge_nv_flip_stats_resp {
 	struct forge_nv_flip_stats stats;
@@ -71,10 +62,6 @@ struct forge_nv_commit_plan {
 };
 _Static_assert(sizeof(struct forge_nv_commit_plan) == 32,
 	       "forge_nv_commit_plan must be 32 bytes");
-
-#define DRM_IOCTL_NVIDIA_FORGE_SCANOUT_EXPORT \
-	DRM_IOWR(DRM_COMMAND_BASE + DRM_NVIDIA_FORGE_SCANOUT_EXPORT, \
-		 struct forge_nv_scanout_export_req)
 
 #define DRM_IOCTL_NVIDIA_FORGE_FLIP_STATS \
 	DRM_IOR(DRM_COMMAND_BASE + DRM_NVIDIA_FORGE_FLIP_STATS, \

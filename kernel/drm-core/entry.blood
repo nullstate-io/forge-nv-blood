@@ -14,11 +14,6 @@ pub fn drm_eval_commit(
     DRM_CORE_OK
 }
 
-@c_fn("forge_nv_drm_vblank_gate", signal_safe: true)
-pub fn drm_vblank_gate(event: u32, cur_waiters: u32, async_active: u32) -> u32 {
-    vblank_gate(event, cur_waiters, async_active)
-}
-
 @c_fn("forge_nv_drm_fence_alloc", signal_safe: true)
 pub fn drm_fence_alloc(mut slab: FenceTimelineSlab, initial_point: u64) -> u32 {
     fence_alloc(mut slab, initial_point)
@@ -54,16 +49,6 @@ pub fn drm_stats_snapshot(ring: ScanoutRing, mut out: FlipStats) -> i32 {
     stats_snapshot(ring, mut out)
 }
 
-@c_fn("forge_nv_drm_note_vblank_suppressed", signal_safe: true)
-pub fn drm_note_vblank_suppressed(mut ring: ScanoutRing) {
-    note_vblank_suppressed(mut ring)
-}
-
-@c_fn("forge_nv_drm_note_export", signal_safe: true)
-pub fn drm_note_export(mut ring: ScanoutRing) {
-    note_export(mut ring)
-}
-
 @c_fn("forge_nv_drm_note_syncobj_fast", signal_safe: true)
 pub fn drm_note_syncobj_fast(mut ring: ScanoutRing) {
     note_syncobj_fast(mut ring)
@@ -77,8 +62,6 @@ pub fn drm_ccd1_cpu_mask() -> u64 {
 priv shareable extern service CoreSym {
     @c_symbol("forge_nv_drm_eval_commit")
     fn eval_commit_sym() -> std.ffi.CFn<fn(u32, u32, u32, u32, u32, u32, mut CommitPlan) -> i32>
-    @c_symbol("forge_nv_drm_vblank_gate")
-    fn vblank_gate_sym() -> std.ffi.CFn<fn(u32, u32, u32) -> u32>
     @c_symbol("forge_nv_drm_fence_alloc")
     fn fence_alloc_sym() -> std.ffi.CFn<fn(mut FenceTimelineSlab, u64) -> u32>
     @c_symbol("forge_nv_drm_fence_signal")
@@ -93,10 +76,6 @@ priv shareable extern service CoreSym {
     fn scanout_latest_sym() -> std.ffi.CFn<fn(ScanoutRing, mut ScanoutSnapshot) -> i32>
     @c_symbol("forge_nv_drm_stats_snapshot")
     fn stats_snapshot_sym() -> std.ffi.CFn<fn(ScanoutRing, mut FlipStats) -> i32>
-    @c_symbol("forge_nv_drm_note_vblank_suppressed")
-    fn note_vblank_suppressed_sym() -> std.ffi.CFn<fn(mut ScanoutRing)>
-    @c_symbol("forge_nv_drm_note_export")
-    fn note_export_sym() -> std.ffi.CFn<fn(mut ScanoutRing)>
     @c_symbol("forge_nv_drm_note_syncobj_fast")
     fn note_syncobj_fast_sym() -> std.ffi.CFn<fn(mut ScanoutRing)>
     @c_symbol("forge_nv_drm_ccd1_cpu_mask")
@@ -106,7 +85,6 @@ priv shareable extern service CoreSym {
 pub fn main() -> u8 {
     provide { CoreSym } {
         let _f0 = CoreSym.eval_commit_sym()
-        let _f1 = CoreSym.vblank_gate_sym()
         let _f2 = CoreSym.fence_alloc_sym()
         let _f3 = CoreSym.fence_signal_sym()
         let _f4 = CoreSym.fence_query_sym()
@@ -114,8 +92,6 @@ pub fn main() -> u8 {
         let _f6 = CoreSym.scanout_record_sym()
         let _f7 = CoreSym.scanout_latest_sym()
         let _f8 = CoreSym.stats_snapshot_sym()
-        let _f9 = CoreSym.note_vblank_suppressed_sym()
-        let _f10 = CoreSym.note_export_sym()
         let _f11 = CoreSym.note_syncobj_fast_sym()
         let _f12 = CoreSym.ccd1_cpu_mask_sym()
         let _slab = fence_slab_new()

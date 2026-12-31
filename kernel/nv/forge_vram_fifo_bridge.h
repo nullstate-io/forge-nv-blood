@@ -17,8 +17,6 @@ struct proc_dir_entry;
 #define FORGE_NV_CLASS_KEPLER_CHANNEL_GROUP_A    0x0000A06CU
 #define FORGE_NV_CLASS_BLACKWELL_CHANNEL_GPFIFO_A 0x0000C96FU
 #define FORGE_NV_CLASS_BLACKWELL_CHANNEL_GPFIFO_B 0x0000CA6FU
-#define FORGE_NV_VRAM_GB202_TOTAL_BYTES          (32607ULL * 1024ULL * 1024ULL)
-#define FORGE_NV_VRAM_GB202_BASE_PHYS            0x1800000000ULL /* BAR1 base */
 #define FORGE_NV_DOORBELL_REG_OFFSET             0x00030090U
 #define FORGE_NV_NVC361_NOTIFY_CHANNEL_PENDING   0x00000090U
 
@@ -130,12 +128,8 @@ s32 forge_vram_fifo_snapshot_stats(const struct forge_vram_fifo_stats *src,
 #ifdef __KERNEL__
 int forge_vram_fifo_proc_init(struct proc_dir_entry *parent);
 void forge_vram_fifo_proc_exit(void);
-void forge_vram_fifo_hook_alloc(u64 bytes);
-void forge_vram_fifo_hook_free(u64 bytes);
 void forge_vram_fifo_hook_rm_alloc(u32 hclass);
-void forge_vram_fifo_hook_rm_free(u32 hclass);
 void forge_vram_fifo_hook_trigger_fifo(void);
-int forge_vram_fifo_hook_validate_gp(u32 lo, u32 hi);
 #endif /* __KERNEL__ */
 
 #endif /* FORGE_VRAM_FIFO_BRIDGE_H */

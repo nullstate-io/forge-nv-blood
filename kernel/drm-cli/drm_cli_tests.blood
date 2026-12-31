@@ -7,9 +7,7 @@ priv fn pack_fourcc(a: u8, b: u8, c: u8, d: u8) -> u32 {
 test "UAPI struct sizes and ioctl numbers match kernel ABI" {
     assert std.mem.size_of<ScanoutSnapshot>() == 64u64
     assert std.mem.size_of<FlipStats>() == 48u64
-    assert std.mem.size_of<ScanoutExportReq>() == 80u64
     assert std.mem.size_of<FlipStatsResp>() == 112u64
-    assert DRM_IOCTL_NVIDIA_FORGE_SCANOUT_EXPORT == 0xC0506470u64
     assert DRM_IOCTL_NVIDIA_FORGE_FLIP_STATS == 0x80706471u64
     assert std.os.ENOTTY == 25i32
 }

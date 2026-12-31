@@ -1,13 +1,13 @@
 # `kernel/probe`
 
-Stage 1 proof kernel module (`forge_nv_probe.ko`) combining the pure-Blood `kernel/core` object (`forge_nv_core.o_shipped`) with a minimal 169-line C Linux misc-device shim (`forge_nv_probe_shim.c`).
+Stage 1 proof kernel module (`forge_nv_probe.ko`) combining the pure-Blood `kernel/core` object (`forge_nv_core.o_shipped`) with a 169-line C Linux misc-device shim (`forge_nv_probe_shim.c`).
 
 ## Layout
 
-- `forge_nv_probe_shim.c` (169 lines): exposes `/dev/forge_nv_probe`, maps BAR0 read-only (`4096` B), allocates coherent DMA buffer, and dispatches UAPI ioctls into Blood `core`.
+- `forge_nv_probe_shim.c` (169 lines): exposes `/dev/forge_nv_probe`, maps BAR0 read-only (`4096` B), allocates a coherent DMA buffer, and dispatches UAPI ioctls into Blood `core`.
 - `forge_nv_probe_uapi.h`: shared ioctl definitions and `@repr(C)` result structs.
-- `forge_nv_core.o_shipped`: Blood Ring-0 object built from `kernel/core` via `tools/blood-kbuild`.
-- `STAGE1-PROOF.json`: live RTX 5090 (GB202) proof snapshot.
+- `forge_nv_core.o_shipped`: Blood Ring-0 object built from `kernel/core` via `tools/blood-kbuild` (Blood `0.0.28`).
+- `STAGE1-PROOF.json`: live RTX 5090 (`GB202`) proof snapshot.
 
 ## Live Stage 1 Proof (`STAGE1-PROOF.json`)
 

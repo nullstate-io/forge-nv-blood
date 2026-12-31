@@ -58,31 +58,34 @@
         }                                                    \
     } while (0)
 
-static bool forge_nv_pin_current_ccd1(void)
+/*
+ * Opt-in affinity (nvidia.ko parameter forge_affinity_cpus). When unset the
+ * kthread keeps the scheduler's default placement, as upstream.
+ */
+static bool forge_nv_pin_current(void)
 {
-    u64 raw_mask = forge_nv_os_ccd1_cpu_mask();
-    cpumask_var_t ccd1_mask;
-    unsigned int cpu;
+    const struct cpumask *want = forge_nv_affinity_cpus();
+    cpumask_var_t pin_mask;
     int rc;
 
-    if (!zalloc_cpumask_var(&ccd1_mask, GFP_KERNEL)) {
-        pr_warn("nv_kthread_q: %s: cpumask alloc failed, skipping CCD1 pin\n", current->comm);
+    if (want == NULL)
+        return false;
+
+    if (!zalloc_cpumask_var(&pin_mask, GFP_KERNEL)) {
+        pr_warn("nv_kthread_q: %s: cpumask alloc failed, skipping affinity pin\n", current->comm);
         return false;
     }
-    for_each_online_cpu(cpu) {
-        if (cpu < 64 && ((raw_mask >> cpu) & 1ULL))
-            cpumask_set_cpu(cpu, ccd1_mask);
-    }
-    if (cpumask_empty(ccd1_mask)) {
-        pr_warn("nv_kthread_q: %s: empty online CCD1 cpumask (raw=0x%llx)\n",
-                current->comm, (unsigned long long)raw_mask);
-        free_cpumask_var(ccd1_mask);
+    cpumask_and(pin_mask, want, cpu_online_mask);
+    if (cpumask_empty(pin_mask)) {
+        pr_warn("nv_kthread_q: %s: forge_affinity_cpus has no online CPU, not pinning\n",
+                current->comm);
+        free_cpumask_var(pin_mask);
         return false;
     }
-    rc = set_cpus_allowed_ptr(current, ccd1_mask);
-    free_cpumask_var(ccd1_mask);
+    rc = set_cpus_allowed_ptr(current, pin_mask);
+    free_cpumask_var(pin_mask);
     if (rc != 0) {
-        pr_warn("nv_kthread_q: %s: set_cpus_allowed_ptr(CCD1) failed: %d\n",
+        pr_warn("nv_kthread_q: %s: set_cpus_allowed_ptr failed: %d\n",
                 current->comm, rc);
         return false;
     }
@@ -92,9 +95,9 @@ static bool forge_nv_pin_current_ccd1(void)
 static int _main_loop(void *args)
 {
     nv_kthread_q_t *q = (nv_kthread_q_t *)args;
-    bool ccd1_pinned = forge_nv_pin_current_ccd1();
-    if (ccd1_pinned)
-        __sync_fetch_and_add(&g_forge_nv_stats.ccd1_kthreads_pinned, 1U);
+    bool affinity_pinned = forge_nv_pin_current();
+    if (affinity_pinned)
+        atomic_inc(&forge_nv_kthreads_pinned);
     nv_kthread_q_item_t *q_item = NULL;
     unsigned long flags;
 
@@ -138,8 +141,8 @@ static int _main_loop(void *args)
     while (!kthread_should_stop())
         schedule();
 
-    if (ccd1_pinned)
-        __sync_fetch_and_sub(&g_forge_nv_stats.ccd1_kthreads_pinned, 1U);
+    if (affinity_pinned)
+        atomic_dec(&forge_nv_kthreads_pinned);
 
     return 0;
 }

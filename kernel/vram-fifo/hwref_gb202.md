@@ -1,6 +1,6 @@
 # GB202 MMU, FIFO, Runlist & Doorbell Reference (`620.70.10`)
 
-Verified against NVIDIA `open-gpu-kernel-modules` `620.70.10` (`version.mk:1`). Clean-room specification only (no vendored headers or C code).
+Verified against NVIDIA `open-gpu-kernel-modules` `620.70.10` (`version.mk:1`). Blood observer/reference specification only (no vendored headers or C code).
 
 ---
 

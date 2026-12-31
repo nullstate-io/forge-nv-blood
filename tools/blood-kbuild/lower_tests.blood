@@ -152,7 +152,9 @@ Disassembly of section .text:
 """
     let clean_rel = "000000000007 000000000002 R_X86_64_PLT32 0000000000000000 __x86_return_thunk - 42"
     let clean_nm = "                 U __x86_return_thunk\n                 U forge_nv_mmio_r32\n                 U memcpy\n"
-    let s = verify_kernel_object(clean_dis, clean_rel, clean_nm)?
+    let allowed: Set<str> = Set.new()
+    allowed.insert("forge_nv_mmio_r32")
+    let s = verify_kernel_object(clean_dis, clean_rel, clean_nm, "", allowed, DEFAULT_MAX_FRAME)?
     assert s.undef_count == 3
     assert s.insn_lines == 3
 
@@ -164,9 +166,12 @@ Disassembly of section .text:
     assert (try check_readelf_relocs("000000000007 000000000002 R_X86_64_REX_GOTPCRELX 0000000000000000 foo - 4")).is_err()
     assert (try check_readelf_relocs("000000000007 000000000002 R_X86_64_GOTPCREL 0000000000000000 foo - 4")).is_err()
     assert (try check_readelf_relocs("000000000007 000000000002 42 0000000000000000 foo - 4")).is_err()
-    assert (try check_nm_undef("                 U __x86_indirect_thunk_rax\n")).is_err()
-    assert (try check_nm_undef("                 U __x86_indirect_thunk_r11\n")).is_err()
-    assert (try check_nm_undef("                 U malloc\n")).is_err()
+    let none: Set<str> = Set.new()
+    assert (try check_nm_undef("                 U __x86_indirect_thunk_rax\n", none)).is_err()
+    let none2: Set<str> = Set.new()
+    assert (try check_nm_undef("                 U __x86_indirect_thunk_r11\n", none2)).is_err()
+    let none3: Set<str> = Set.new()
+    assert (try check_nm_undef("                 U malloc\n", none3)).is_err()
 }
 
 test "lower_ir_bundle drops available_externally copies and keeps real define" {

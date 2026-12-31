@@ -1,5 +1,8 @@
 namespace forge_nv_core
 
+// Opt-in only (audit M-1): used when nvidia-modeset is loaded with
+// forge_ccd1_affinity=1 (default off). msix_target_cpu has no caller in the
+// display modules.
 // AMD Ryzen 9 9950X3D topology:
 //   CCD0 (3D V-Cache): CPUs 0..7, 16..23 -> game render/submit threads
 //   CCD1 (high-freq):  CPUs 8..15, 24..31 -> driver IRQs, kthreads, encode

@@ -1,8 +1,8 @@
 # forge-stream
 
-Lock-free single-producer / single-consumer (SPSC) shared-memory bitstream ring in pure Blood (`0.0.26`) with a minimal C shm/wakeup shim (`shm_glue.c`). Produces `libforge_stream_bridge.so`, linking strictly against `libc.so.6`.
+Lock-free single-producer / single-consumer (SPSC) shared-memory bitstream ring in pure Blood (`0.0.28`) with a small C shm/wakeup shim (`shm_glue.c`, validating shm names, `O_NOFOLLOW`, UID, and file type). Produces `libforge_stream_bridge.so`, linking strictly against `libc.so.6`.
 
-Connects `forge-nvenc` (producer) to streaming servers such as `forge-sunshine-blood` (consumer) with zero socket serialization on encoded frames.
+Connects `forge-nvenc` (producer) to streaming servers such as `forge-sunshine-blood` (consumer) without socket serialization on encoded frames.
 
 ## Memory Layout (`"FGS1"`)
 

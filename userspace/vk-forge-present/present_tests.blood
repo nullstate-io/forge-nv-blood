@@ -426,3 +426,66 @@ test "v2 disabled fast path returns immediately with zero heap allocs" {
         }
     }
 }
+
+test "M-9: instance and device dispatch tables overflow cleanly past 8 slots" {
+    provide { std.Unsafe } {
+        provide { Anchor } {
+            reset_layer_state_for_test()
+            let i: u64 = 1u64
+            while i <= 12u64 {
+                register_instance_dispatch_for_test(0x1000u64 + i, 0xA000u64 + i, 0xB000u64 + i)
+                register_device_dispatch_full_for_test(
+                    0x2000u64 + i,
+                    0xC000u64 + i,
+                    0xD000u64 + i,
+                    0xE000u64 + i,
+                    0xF000u64 + i,
+                    0x1F000u64 + i,
+                )
+                i = i + 1u64
+            }
+            // All 12 (including slots 9..12 beyond .bss cap) must resolve without NULLs.
+            let j: u64 = 1u64
+            while j <= 12u64 {
+                assert lookup_instance_gipa_for_test(0x1000u64 + j) == 0xA000u64 + j
+                assert lookup_device_field_for_test(0x2000u64 + j, 0u32) == 0xC000u64 + j
+                assert lookup_device_field_for_test(0x2000u64 + j, 2u32) == 0xE000u64 + j
+                assert lookup_device_field_for_test(0x2000u64 + j, 3u32) == 0xF000u64 + j
+                assert lookup_device_field_for_test(0x2000u64 + j, 4u32) == 0x1F000u64 + j
+                j = j + 1u64
+            }
+            // Destroy must forward for all 12, then return 0 on repeat remove.
+            let k: u64 = 1u64
+            while k <= 12u64 {
+                assert remove_instance_dispatch_for_test(0x1000u64 + k) == 0xB000u64 + k
+                assert remove_instance_dispatch_for_test(0x1000u64 + k) == 0u64
+                assert remove_device_dispatch_for_test(0x2000u64 + k) == 0xD000u64 + k
+                assert remove_device_dispatch_for_test(0x2000u64 + k) == 0u64
+                k = k + 1u64
+            }
+            reset_layer_state_for_test()
+        }
+    }
+}
+
+test "M-8/M-9: overwrite dirty-semaphore mask and failed-submit fence recovery" {
+    let inv: u32 = FORGE_MAILBOX_SLOT_INVALID
+    // Publish slot 0 into empty mailbox: no dirty bits set.
+    let m0: u32 = mailbox_update_dirty_mask(0u32, 0u32, inv)
+    assert m0 == 0u32
+    // Publish slot 1 overwriting unconsumed slot 0: slot 0 exp_sem becomes dirty.
+    let m1: u32 = mailbox_update_dirty_mask(m0, 1u32, 0u32)
+    assert m1 == 0b001u32
+    // Reuse slot 0 (which drains its dirty exp_sem in vkQueueSubmit) while overwriting slot 1:
+    // slot 0 clears, slot 1 becomes dirty.
+    let m2: u32 = mailbox_update_dirty_mask(m1, 0u32, 1u32)
+    assert m2 == 0b010u32
+    // Reuse slot 1 into empty mailbox (consumer claimed slot 0): slot 1 clears -> clean.
+    let m3: u32 = mailbox_update_dirty_mask(m2, 1u32, inv)
+    assert m3 == 0u32
+
+    // Failed vkQueueSubmit leaves fence unsignaled; recovery bit keeps slot reusable.
+    assert !mailbox_slot_fence_reusable(0b101u32, 0b000u32, 1u32)
+    assert mailbox_slot_fence_reusable(0b101u32, 0b010u32, 1u32)
+    assert mailbox_slot_fence_reusable(0b101u32, 0b000u32, 0u32)
+}

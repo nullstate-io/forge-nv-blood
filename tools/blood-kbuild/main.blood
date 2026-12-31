@@ -1,13 +1,13 @@
 namespace blood_kbuild
 
-const DEFAULT_BLOOD_BIN: str = "/home/ian/.blood/toolchains/v0.0.28/blood"
+// Relative to $HOME; override with BLOOD_BIN.
+const DEFAULT_BLOOD_REL: str = ".blood/toolchains/v0.0.28/blood"
 const DEFAULT_CLANG_BIN: str = "/usr/bin/clang-18"
-const DEFAULT_OBJTOOL_BIN: str = "/usr/src/linux-headers-7.0.0-44-generic/tools/objtool/objtool"
 const DEFAULT_OBJDUMP_BIN: str = "/usr/bin/objdump"
 const DEFAULT_READELF_BIN: str = "/usr/bin/readelf"
 const DEFAULT_NM_BIN: str = "/usr/bin/nm"
 
-const USAGE: str = "usage: blood-kbuild --target x86_64-unknown-linux-kernel <pkg_dir> -o <out.o> [--keep-ir <dir>]\n\noptions:\n  --target <triple>   must be x86_64-unknown-linux-kernel\n  -o <out.o>          output kernel object path (.o / .o_shipped)\n  --keep-ir <dir>     retain raw and lowered LLVM IR in <dir>\n  -h, --help          show this help and exit\n\nenv overrides:\n  BLOOD_BIN, CLANG_BIN, OBJTOOL_BIN, OBJDUMP_BIN, READELF_BIN, NM_BIN\n"
+const USAGE: str = "usage: blood-kbuild --target x86_64-unknown-linux-kernel <pkg_dir> -o <out.o> [--keep-ir <dir>] [--trap-mode ud2|return] [--allow-undef <sym>]...\n\noptions:\n  --target <triple>     must be x86_64-unknown-linux-kernel\n  -o <out.o>            output kernel object path (.o / .o_shipped)\n  --keep-ir <dir>       retain raw and lowered LLVM IR in <dir>\n  --trap-mode <mode>    ud2 (default): Blood trap -> forge_nv_kernel_trap() then ud2 (oops)\n                        return: forge_nv_kernel_trap() then return 0 from the trapping function\n  --allow-undef <sym>   explicitly allow one extra undefined forge_nv_* symbol (repeatable)\n  -h, --help            show this help and exit\n\nundefined forge_nv_* symbols must be listed for the package in verify.blood bridge_files_for()\nand defined in each listed C bridge (paths relative to the repo root, found by walking up\nfrom <pkg_dir> to tools/blood-kbuild, or FORGE_NV_REPO).\n\nenv overrides:\n  BLOOD_BIN (default $$HOME/.blood/toolchains/v0.0.28/blood), CLANG_BIN, OBJTOOL_BIN,\n  OBJDUMP_BIN, READELF_BIN, NM_BIN, FORGE_NV_REPO\n"
 
 priv enum CliError {
     BadArgs { msg: str },
@@ -19,6 +19,8 @@ priv struct Config {
     out_obj: str,
     keep_ir: Option<str>,
     show_help: bool,
+    trap_return: bool,
+    extra_undef: Vec<str>,
 }
 
 priv fn parse_args(args: [str]) -> Config fails { CliError } {
@@ -26,11 +28,13 @@ priv fn parse_args(args: [str]) -> Config fails { CliError } {
     let pkg_dir = ""
     let out_obj = ""
     let keep_ir: Option<str> = .None
+    let trap_return = false
+    let extra_undef: Vec<str> = []
     let i: u64 = 0
     while i < args.len() {
         let a = args[i]
         if a == "-h" || a == "--help" {
-            return Config { pkg_dir: "", out_obj: "", keep_ir: .None, show_help: true }
+            return Config { pkg_dir: "", out_obj: "", keep_ir: .None, show_help: true, trap_return: false, extra_undef: [] }
         } else if a == "--target" {
             if i + 1 >= args.len() { fail .BadArgs { msg: "--target requires a value" } }
             target = args[i + 1].clone()
@@ -42,6 +46,23 @@ priv fn parse_args(args: [str]) -> Config fails { CliError } {
         } else if a == "--keep-ir" {
             if i + 1 >= args.len() { fail .BadArgs { msg: "--keep-ir requires a value" } }
             keep_ir = .Some(args[i + 1].clone())
+            i += 2
+        } else if a == "--trap-mode" {
+            if i + 1 >= args.len() { fail .BadArgs { msg: "--trap-mode requires ud2 or return" } }
+            let mode = args[i + 1].clone()
+            if mode == "ud2" {
+                trap_return = false
+            } else if mode == "return" {
+                trap_return = true
+            } else {
+                fail .BadArgs { msg: "--trap-mode must be ud2 or return, got: $mode" }
+            }
+            i += 2
+        } else if a == "--allow-undef" {
+            if i + 1 >= args.len() { fail .BadArgs { msg: "--allow-undef requires a symbol" } }
+            let sym = args[i + 1].clone()
+            if !sym.starts_with("forge_nv_") { fail .BadArgs { msg: "--allow-undef only accepts forge_nv_* symbols: $sym" } }
+            extra_undef.push(sym)
             i += 2
         } else if a.starts_with("-") {
             fail .BadArgs { msg: "unknown flag: $a" }
@@ -56,7 +77,7 @@ priv fn parse_args(args: [str]) -> Config fails { CliError } {
     if pkg_dir.is_empty() || out_obj.is_empty() {
         fail .BadArgs { msg: "usage: blood-kbuild --target x86_64-unknown-linux-kernel <pkg_dir> -o <out.o> [--keep-ir <dir>]" }
     }
-    Config { pkg_dir, out_obj, keep_ir, show_help: false }
+    Config { pkg_dir, out_obj, keep_ir, show_help: false, trap_return, extra_undef }
 }
 
 priv fn run_cmd_in(prog: str, argv: [str], cwd: Option<str>) -> std.sys.Output needs { std.sys.Process } fails { CliError } {
@@ -105,13 +126,67 @@ priv fn resolve_objtool() -> str needs { std.sys.Env, std.sys.Fs, std.sys.Proces
             }
         }
     }
-    DEFAULT_OBJTOOL_BIN.clone()
+    ""
+}
+
+priv fn parent_dir(p: str) -> str {
+    let i = p.len()
+    while i > 0 && p.byte(i - 1) != 47u8 { i -= 1 }
+    if i <= 1 { return "/" }
+    p[0..(i - 1)].clone()
+}
+
+// Repo root: FORGE_NV_REPO, else the nearest ancestor of pkg_dir holding tools/blood-kbuild.
+priv fn find_repo_root(abs_pkg: str) -> str needs { std.sys.Env, std.sys.Fs } {
+    let from_env = std.sys.Env.var("FORGE_NV_REPO") ?? ""
+    if !from_env.is_empty() { return from_env }
+    let dir = abs_pkg.clone()
+    let hops: u64 = 0
+    while hops < 16 {
+        if std.sys.Fs.exists("$dir/tools/blood-kbuild/package.blood") ?? false { return dir }
+        if dir == "/" || dir.is_empty() { break }
+        dir = parent_dir(dir)
+        hops += 1
+    }
+    ""
+}
+
+// Every undefined forge_nv_* symbol must be (a) listed for this package in
+// bridge_files_for() and defined in each listed C bridge, or (b) passed via --allow-undef.
+priv fn resolve_forge_undefs(nm_text: str, pkg_name: str, repo_root: str, extra: Vec<str>) -> Set<str> needs { std.sys.Fs } fails { CliError } {
+    let allowed: Set<str> = Set.new()
+    for e in extra { allowed.insert(e.clone()) }
+    for sym in forge_undefs(nm_text) {
+        if allowed.contains(sym) { continue }
+        let bridges = bridge_files_for(pkg_name, sym)
+        if bridges.is_empty() {
+            fail .ToolFailed { tool: "verify", detail: "undefined symbol $sym is not on the bridge allowlist for package '$pkg_name' (verify.blood bridge_files_for, or --allow-undef)" }
+        }
+        if repo_root.is_empty() {
+            fail .ToolFailed { tool: "verify", detail: "cannot locate repo root to check C bridges for $sym (set FORGE_NV_REPO)" }
+        }
+        for b in bridges {
+            let path = "$repo_root/$b"
+            let text = read_file_text(path)?
+            if !c_defines_symbol(text, sym) {
+                fail .ToolFailed { tool: "verify", detail: "undefined symbol $sym: C bridge $b does not define it" }
+            }
+        }
+        allowed.insert(sym.clone())
+    }
+    allowed
 }
 
 priv fn run_build(cfg: Config) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { CliError } {
-    let blood_bin = std.sys.Env.var("BLOOD_BIN") ?? DEFAULT_BLOOD_BIN.clone()
+    let home = std.sys.Env.var("HOME") ?? ""
+    let blood_default = if home.is_empty() { "blood" } else { "$home/$DEFAULT_BLOOD_REL" }
+    let blood_bin = std.sys.Env.var("BLOOD_BIN") ?? blood_default
+    if blood_bin.is_empty() { fail .ToolFailed { tool: "config", detail: "BLOOD_BIN unset and HOME unset" } }
     let clang_bin = std.sys.Env.var("CLANG_BIN") ?? DEFAULT_CLANG_BIN.clone()
     let objtool_bin = resolve_objtool()
+    if objtool_bin.is_empty() {
+        fail .ToolFailed { tool: "objtool", detail: "not found: set OBJTOOL_BIN or install the linux-headers package for the running kernel (tools/objtool/objtool)" }
+    }
     let objdump_bin = std.sys.Env.var("OBJDUMP_BIN") ?? DEFAULT_OBJDUMP_BIN.clone()
     let readelf_bin = std.sys.Env.var("READELF_BIN") ?? DEFAULT_READELF_BIN.clone()
     let nm_bin = std.sys.Env.var("NM_BIN") ?? DEFAULT_NM_BIN.clone()
@@ -125,7 +200,12 @@ priv fn run_build(cfg: Config) -> str needs { std.sys.Env, std.sys.Fs, std.sys.P
     // Remove previous raw dir by running rm -rf so stale shards never mix
     let _ = run_cmd("/bin/rm", ["-rf", raw_ir_dir.clone()])?
 
-    let abs_raw = if raw_ir_dir.starts_with("/") { raw_ir_dir.clone() } else { "${run_cmd("/bin/pwd", [])?.stdout.trim()}/$raw_ir_dir" }
+    let cwd = run_cmd("/bin/pwd", [])?.stdout.trim()
+    let abs_raw = if raw_ir_dir.starts_with("/") { raw_ir_dir.clone() } else { "$cwd/$raw_ir_dir" }
+    let abs_pkg = if cfg.pkg_dir.starts_with("/") { cfg.pkg_dir.clone() } else { "$cwd/${cfg.pkg_dir}" }
+    let pkg_name = parse_package_name(read_file_text("${cfg.pkg_dir}/package.blood")?)
+    if pkg_name.is_empty() { fail .ToolFailed { tool: "package", detail: "no name: in ${cfg.pkg_dir}/package.blood" } }
+    let repo_root = find_repo_root(abs_pkg)
     let _ = run_cmd_in(blood_bin, ["build", "--emit", "ir", ".", "-o", abs_raw], .Some(cfg.pkg_dir.clone()))?
 
     let mt = read_file_text("$raw_ir_dir/MANIFEST.txt")?
@@ -143,7 +223,7 @@ priv fn run_build(cfg: Config) -> str needs { std.sys.Env, std.sys.Fs, std.sys.P
         const_texts.push(read_file_text("$raw_ir_dir/$name")?)
     }
 
-    let lowered = match try lower_ir_bundle(user_texts, const_texts) {
+    let lowered = match try lower_ir_bundle_mode(user_texts, const_texts, cfg.trap_return) {
         .Ok(l) => l,
         .Err(e) => fail .ToolFailed { tool: "lower", detail: "${show_lower_err(e)}" },
     }
@@ -188,8 +268,15 @@ priv fn run_build(cfg: Config) -> str needs { std.sys.Env, std.sys.Fs, std.sys.P
     let dis = run_cmd(objdump_bin, ["-d", cfg.out_obj.clone()])?
     let rel = run_cmd(readelf_bin, ["-r", cfg.out_obj.clone()])?
     let nm = run_cmd(nm_bin, ["-u", cfg.out_obj.clone()])?
+    let secs = run_cmd(readelf_bin, ["-S", "-W", cfg.out_obj.clone()])?
 
-    let verified = match try verify_kernel_object(dis.stdout, rel.stdout, nm.stdout) {
+    // .init_array / global constructors must never reach a kernel object (L-4).
+    if lowered.ir.contains("llvm.global_ctors") || lowered.ir.contains("llvm.global_dtors") {
+        fail .ToolFailed { tool: "verify", detail: "lowered IR defines llvm.global_ctors/dtors" }
+    }
+    let allowed_forge = resolve_forge_undefs(nm.stdout, pkg_name, repo_root, cfg.extra_undef)?
+
+    let verified = match try verify_kernel_object(dis.stdout, rel.stdout, nm.stdout, secs.stdout, allowed_forge, DEFAULT_MAX_FRAME) {
         .Ok(v) => v,
         .Err(e) => fail .ToolFailed { tool: "verify", detail: "${show_verify_err(e)}" },
     }
@@ -197,8 +284,9 @@ priv fn run_build(cfg: Config) -> str needs { std.sys.Env, std.sys.Fs, std.sys.P
     if cfg.keep_ir is .None {
         let _ = run_cmd("/bin/rm", ["-rf", work_dir.clone()])?
     }
+    let trap_mode_s = if cfg.trap_return { "return" } else { "ud2" }
 
-    "ok out=${cfg.out_obj} user_shards=${lowered.user_shards} consts=${lowered.consts_kept} traps_rewritten=${lowered.traps_rewritten} fns_dropped=${lowered.fns_dropped} insns=${verified.insn_lines} undef=${verified.undef_count}\n"
+    "ok out=${cfg.out_obj} user_shards=${lowered.user_shards} consts=${lowered.consts_kept} traps_rewritten=${lowered.traps_rewritten} fns_dropped=${lowered.fns_dropped} insns=${verified.insn_lines} undef=${verified.undef_count} max_frame=${verified.max_frame} pkg=$pkg_name trap_mode=$trap_mode_s\n"
 }
 
 priv fn show_lower_err(e: LowerError) -> str {
@@ -208,6 +296,8 @@ priv fn show_lower_err(e: LowerError) -> str {
         .MalformedManifest { line } => "malformed manifest line: $line",
         .MissingConst { name } => "missing const definition: $name",
         .MetadataConflict { id, prev, next } => "conflicting metadata $id across shards: \"$prev\" vs \"$next\"",
+        .UnsupportedAttrGroup { id, line } => "unsupported attribute group $id (only #0..#2 are re-emitted) in: $line",
+        .MalformedDefine { line } => "cannot parse define line: $line",
     }
 }
 
@@ -218,6 +308,9 @@ priv fn show_verify_err(e: VerifyError) -> str {
         .TlsReloc { line } => "forbidden TLS/GOT/reloc-42 relocation: $line",
         .ForbiddenUndef { sym } => "undefined symbol not on kernel allowlist: $sym",
         .ObjtoolFailed { detail } => "objtool failed: $detail",
+        .ForbiddenSection { line } => "forbidden section (ctors/init_array/TLS): $line",
+        .FrameTooLarge { func, bytes, limit } => "stack frame $bytes bytes > $limit in $func",
+        .DynamicStack { line } => "dynamic stack adjustment (alloca/realign): $line",
     }
 }
 

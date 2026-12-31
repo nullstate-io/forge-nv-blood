@@ -1,41 +1,59 @@
 # Astra Promo Video Prompt: forge-nv-blood
 
-Assemble a tight, high-energy 90 to 110 second showcase video for **forge-nv-blood**, a first-principles Linux RTX 5090 (`GB202`) driver stack and zero-copy 10-bit HDR streaming engine written in Blood (`0.0.26`).
+Assemble a tight 100 to 130 second showcase video for **forge-nv-blood**, a pruned, source-built NVIDIA open Linux driver (`620.70.10`) for one RTX 5090 (`GB202`) workstation paired with Blood kernel hooks and a Blood Vulkan capture and NVENC encode pipeline.
 
-**Credits on screen and end card:** Ian Miles & Antigravity
-**Mandatory end card URL:** `https://github.com/nullstate-io/forge-nv-blood`
+**Credits on screen and end card:** Ian Miles and Antigravity
+**Voiceover pacing:** Follow `docs/VOICEOVER-SCRIPT.md` from the repository (`SAY` / `SCREEN` / `SEE` beats). Use only the verified numbers in this prompt; ignore any older markdown files in the external drive folder.
 
-## Source Folder
+## Source Media Folder (Verified Existing Files Only)
 `/Volumes/OWC Envoy Ultra/video/forge-nv-blood-promo/`
 
-### Refreshed Gameplay Clips
-1. `cp2077-blood-driver-4k60.mp4`: Cyberpunk 2077 4K60 H.264 gameplay on the final Blood driver stack with live MangoHud frametimes.
-2. `doom-tda-blood-driver-4k60.mp4`: DOOM: The Dark Ages (`Hebeth`) 4K60 H.264 gameplay on the final Blood driver stack with live CPU/GPU/Frame graphs.
-3. `cp2077-blood-zerocopy-10bit-av1.mp4`: True 4K `yuv420p10le` (`bt2020nc`, `smpte2084`) 10-bit HDR AV1 master output straight from our Blood zero-copy encoder.
-4. `cp2077-blood-zerocopy-preview-4k60.mp4`: Edit-friendly 4K60 H.264 preview of live Cyberpunk 2077 captured directly from Vulkan with zero X11/NvFBC copy.
+Use only these five existing media assets and follow their exact provenance and color-handling notes:
 
-### Written Sources
-- `VOICEOVER-SCRIPT.md`: Beat-by-beat voiceover pacing (`SAY` / `SCREEN` / `SEE`).
-- `ONE-PAGER-LTT.md`: Plain-English framing for PC enthusiasts.
-- `FORGE-NV-BLOOD-REPORT.md`: Architecture, bugs fixed, and honest caveats.
-- `BENCH-TABLE.md`: Verified comparison tables (pair with `FINAL-BENCH-TABLE.md` below for final Stage 4 numbers).
+* `cp2077-blood-driver-4k60.mp4`: 18 s, 3840x2160, 60 fps, H.264 (`yuv420p`, SDR). Live Cyberpunk 2077 gameplay recorded on the Final (Stage 2B) build. Primary hero footage for the opening hook and local gaming beats.
+* `doom-tda-blood-driver-4k60.mp4`: 50 s, 3840x2160, 60 fps, H.264 (`yuv420p`, SDR). DOOM: The Dark Ages (`Hebeth`) gameplay with live performance graphs. Recorded on the earlier Stage 2A build (predates the Final Stage 2B load); use as B-roll with a small corner label (`Stage 2A capture`) rather than presenting it as Final build footage.
+* `cp2077-blood-zerocopy-10bit-av1.mp4`: 10 s, 3840x2160, 60 fps, AV1 (`yuv420p10le`, tagged `bt2020nc` / `smpte2084`). 10-bit AV1 output from the Blood Vulkan capture and NVENC pipeline, recorded on Stage 2A. **Color handling required:** the game rendered 8-bit SDR on Xorg and the frames decode like normal SDR (luma p99 170/255, max 222) despite the PQ/BT.2020 metadata tags. Override or strip the PQ/BT.2020 tags to BT.709 SDR on import so the picture does not clip or look over-bright. Do not label this footage as true 10-bit HDR.
+* `cp2077-blood-zerocopy-preview-4k60.mp4`: 10 s, 3840x2160, 60 fps, H.264 (`yuv420p`, tagged `bt2020nc` / `smpte2084`). Edit-friendly 8-bit H.264 preview of the same Stage 2A Blood capture clip. **Color handling required:** also mis-tagged as `smpte2084` / `bt2020nc`; override to BT.709 SDR on import.
+* `cp2077-4k60-mid.png`: 3840x2160, 8-bit RGB still frame from the Final build Cyberpunk 2077 capture. Use as a darkened backdrop for stat cards or the closing end card.
 
-## Exact Final Verified Numbers (Use Only These)
-- **DOOM: The Dark Ages (`m2_hebeth` built-in JSON, `n=3`):** **99.61 FPS** avg (up from `96.30` Stage 2A and `94.85` Stock, **+5.0%** vs Stock), 1% low **76.82**, 0.1% low **70.94**, p99 **12.548 ms**, p99.9 **13.541 ms**, GPU **102.73 FPS**, CPU **259.91 FPS**.
-- **Clair Obscur: Expedition 33 (`e33_traversal`, `n=3`):** **98.45 FPS** avg (**+0.9%** vs Stock `97.61`), 1% low **78.98**, p99 **12.141 ms**, p99.9 **13.543 ms**.
-- **Cyberpunk 2077 1080p Low (`n=3`):** **242.71 FPS** avg (**+0.8%** vs Stock `240.86`), 1% low **148.54**, p99.9 **7.179 ms** (Stage 2A 0.1% low peaked at **108.58 FPS**, **+30.2%** vs Stock `83.42`).
-- **Cyberpunk 2077 4K120 AV1 Moonlight (`cp2077_ian_stream`, `n=3` Stage 2A vs Stock):** **153.13 to 171.54 FPS (+12.0%)**, 0.1% low **71.65 to 80.44 (+12.3%)**, p99.9 **10.594 to 9.178 ms (-13.4%)**.
-- **Final 4K120 10-bit HDR AV1 live stream (zero-copy Blood):** true **10-bit HDR** (`bitdepth 10`, `hdr_active: true`), **0.00%** network drops, **2.91 ms** Mac decode (down from `5.74 ms` Stock, **-49.3%**), **7.46 ms** queue delay, **0.19 ms** render; NVENC **1.943 ms** avg (**1.519 ms** p50, **2.871 ms** p99) across **6,960 frames**, **0.000 ms** GPU copy.
-- **Final 4K240 10-bit HDR AV1 live stream (zero-copy Blood):** true **10-bit HDR**, **0.00%** network drops, **2.23 ms** Mac decode, **5.30 ms** queue delay, **0.12 ms** render.
-- **Zero-copy 4K VRAM encode benchmark (`P1`, `aq=off`):** **1.580 ms** AV1 Main 10, **1.589 ms** HEVC Main 10; live Cyberpunk zero-copy capture held **157.76 FPS** over **3,000 frames** (beat Stock 8-bit SDR NvFBC `153.13 FPS` by **+3.0%**).
-- **Kernel footprint & Blood codebase:** final `nvidia.ko` **8,970,240 B** resident (**12,718,080 B** total across all four modules), **17,961** Blood LOC (`69` files) vs **51,406** C/H LOC (`92` files); userspace binaries are **119 KB** (`libVkLayer_forge_present.so`) and **219 KB** (`forge-nvenc`), linking `libc.so.6` only.
-- **2-hour continuous soak:** **PASS** (**1,417 samples** over **7,197.82 s**), **0** slab delta (`34` to `34`), **0 B** kernel RSS delta (`12,718,080 B`), **0** `dmesg` warnings or criticals, GPU median **58.83 C**, encode median **1.797 ms**, FPS drift **-0.53%**, p99 drift **-1.54%**.
+## Verified Numbers (Use Only These, With Spread Where Shown)
 
-## Visual & Editorial Direction
-- Pace like a sharp PC-hardware launch reel: clean near-black canvas, crisp tabular numerals, full-bleed gameplay cuts, zero cheesy sci-fi graphics or stock corporate visuals.
-- Open with the hook on frame zero: `153 -> 171 FPS` and `4K240 10-bit HDR AV1` flashed over real Cyberpunk 2077 gameplay.
-- Use the `n=3` JSON benchmark figures on lower-thirds and stat cards rather than capture-limited HUD numbers from `x11grab` clips.
-- Include one brief honest caveat beat: NVIDIA's signed GSP firmware stays as the hardware root of trust, and the kernel stack links cleanly against the `620.70.10` open interface.
-- Hold the final end card for at least 4 seconds with bold, legible type:
-  - `https://github.com/nullstate-io/forge-nv-blood`
-  - `Ian Miles & Antigravity`
+All local and streaming comparisons use the same measuring tool on both sides, with `n=3` medians and min to max spreads in brackets unless noted.
+
+* **Headline streaming win (Cyberpunk 2077 4K in-game benchmark average while streaming 4K120 at 80 Mbps to Moonlight):**
+  * Stock (8-bit NvFBC): `148.51 FPS` `[146.67 to 148.63]`, down `9.7%` from `164.40 FPS` unstreamed.
+  * Tuned Stock (`600 W`, CCD1 pinned, 8-bit NvFBC): `151.69 FPS` `[151.12 to 159.51]`.
+  * Final (`120` cap, Blood capture for about `73%` of the session plus NvFBC fallback between benchmark runs, 10-bit AV1 carrying 8-bit SDR): `163.58 FPS` `[161.69 to 165.15]`, down `0.3%` from `164.08 FPS` unstreamed (`+10.1%` vs Stock, `+7.8%` vs Tuned Stock, outside spread).
+  * Pipeline note: one GPU-side copy from swapchain into an exportable linear image via Vulkan `OPAQUE_FD` into CUDA; no system RAM copies and none at the encoder.
+  * Whole-session Moonlight client totals (blended Blood plus fallback, context only): `0.00%` network drops and `2.66 ms` Mac decode vs Stock `0.33%` drops and `5.74 ms` decode.
+* **Kernel module footprint and ABI:**
+  * Four-module static image size (`/proc/modules`, static code and data, not runtime heap): Stock `20,750,336 B` (`DESIGN.md` baseline table) down to `12,718,080 B` on the `0.0.26` build (`-38.7%`; live `0.0.28` build is `12,775,424 B`, `-38.4%`). `nvidia.ko` fell from `16,875,520 B` to `8,970,240 B`, and `nv-kernel` text fell `54%` (`14,301,710 B` to `6,582,290 B`).
+  * Source of savings: pruning `545,775` lines of NVIDIA's open C (`432,365` lines across `59` generated `g_bindata` firmware data files plus NVSwitch, Tegra, SLI, and `libspdm`).
+  * Codebase: `17,961` Blood LOC (`69` files) alongside `51,406` C/H LOC (`92` files, about `48,400` NVIDIA MIT/GPL `kernel-open` lines). Userspace binaries on `0.0.28`: `libVkLayer_forge_present.so` (`125,304 B`) and `forge-nvenc` (`240,600 B`), linking `libc.so.6` only.
+  * Exact stock ABI match: `nvidia_get_rm_ops` (`0x076341e1`), `79/79` `nvUvmInterface*`, `14/14` `nvidia_p2p_*`, `8/8` `nvKmsKapi*`; CUDA `13.5` works out of the box.
+* **Local gaming (compare against Tuned Stock with spread):**
+  * **DOOM: The Dark Ages (built-in benchmark JSON):** Stock (`500 W`, unpinned) `94.80 FPS` (`n=2`: `94.74`, `94.85`) to Final (`600 W`, CCD1 pinned) `99.61 FPS` `[99.42 to 99.90]`, `+5.1%` outside spread; 1% low `71.41` to `76.82` (`+7.6%`), 0.1% low `64.86` to `70.94` (`+9.4%`). Note on screen: Tuned Stock was not measured with the built-in JSON (MangoHud shows Tuned `+2.3%` over Stock).
+  * **Clair Obscur: Expedition 33 (`e33_traversal`, MangoHud):** Stock `97.61` `[97.36 to 98.20]`, Tuned Stock `97.28` `[97.09 to 99.44]`, Final `98.45` `[97.37 to 98.92]`. Ranges overlap: no measurable difference.
+  * **Cyberpunk 2077 1080p Low (MangoHud):** Stock `240.86` `[240.45 to 242.67]`, Tuned Stock `236.47` `[236.09 to 240.15]`, Final `242.71` `[242.38 to 242.72]`. Same as Stock within spread (`+2.6%` vs Tuned); 0.1% lows vary `84.83` to `119.30` (median `90.09`, `-23.8%` vs Tuned `118.18`).
+  * **Regression (list plainly): Cyberpunk 2077 4K DLSS (`cp2077_ian`, MangoHud):** Stock `166.17` `[165.26 to 179.68]`, Tuned Stock `180.95` `[162.30 to 181.13]`, Final `166.44` `[159.48 to 172.52]` (`-8.0%` vs Tuned, within spread). 0.1% low: Tuned `83.64` `[82.36 to 90.84]` vs Final `73.52` `[69.24 to 74.84]`, a `-12.1%` regression with zero range overlap.
+* **Two-hour soak (`stage4-soak`):**
+  * `PASS`, `1,417` samples over `7,197.82 s` (one hour at 4K120 settings, then one hour at 4K240), drained locally with no Moonlight client across `126` benchmark loops at about `118 FPS`.
+  * Drained `592,815` frames (`37.98 GB`), `0` gaps, `0` read errors, `0` new `dmesg` warnings or criticals, GPU temp `58.83 C` median (`64.2 C` max), `357.54 W` median power, NVENC encode `1.797 ms` median, hour-1 to hour-2 FPS `-0.53%`, p99 `-1.54%`.
+  * Memory honesty: fixed Blood pools (`ref_slab` `34` to `34`) and static module image (`12,718,080 B`) stayed flat, while system-wide `kmalloc` rose `3.6 MiB/h` (`208.6 MB` to `231.8 MB`, not attributed).
+
+## Editorial Guardrails
+
+* Use only the verified metrics in this prompt; do not pull older figures from unedited files on the drive.
+* State plainly that NVIDIA's open RM C and signed GSP firmware still run the GPU; never describe the stack as a ground-up driver rewrite.
+* Do not present any clip or benchmark as true 10-bit HDR, and do not credit the Blood capture path with streaming sessions that fell back to NvFBC desktop capture.
+* Do not claim flat system kernel memory during the soak without showing `kmalloc +3.6 MiB/h`.
+
+## Visual and Editorial Direction
+
+* Pace like a sharp engineering showcase: near-black canvas, crisp tabular numerals, full-bleed gameplay cuts, no cheesy sci-fi graphics or stock filler.
+* Open on frame zero over `cp2077-blood-driver-4k60.mp4` with the honest hook: `148.5 to 163.6 FPS` while streaming 4K120 (`9.7%` overhead cut to `0.3%`) and `38.7%` smaller kernel modules.
+* Show min to max spread bars whenever comparing Stock, Tuned Stock, and Final so viewers see real variance.
+* Dedicate one clear beat to regressions and open issues: the `-8.0%` avg / `-12.1%` 0.1% low regression in standalone 4K Cyberpunk vs Tuned Stock, the open `Flip event timeout on head 0` warning resolved after removing the candidate gates (0 occurrences across 2 clean reloads and a CP2077 gameplay smoke), `kmalloc +3.6 MiB/h` during the soak, and NVIDIA's signed GSP firmware staying as the hardware root of trust.
+* Hold the final end card for at least 4 seconds over a darkened `cp2077-4k60-mid.png` frame with crisp, legible type:
+  * `Ian Miles and Antigravity`
+  * `https://github.com/nullstate-io/forge-nv-blood`

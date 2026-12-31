@@ -127,7 +127,7 @@ priv const CD_DEV_WAIT_IDLE: u64 = 248u64
 
 priv const OFF_CAP_SC: u64 = 0x3000u64
 priv const CAP_SC_CAP: u64 = 4u64
-priv const CAP_SC_STRIDE: u64 = 352u64
+priv const CAP_SC_STRIDE: u64 = 368u64
 // offsets inside CAP_SC slot:
 priv const CS_HANDLE: u64 = 0u64
 priv const CS_DEV: u64 = 8u64
@@ -163,7 +163,10 @@ priv const CS_PEER_CHECK_CNT: u64 = 324u64 // u32
 priv const CS_SKIPPED_PACE: u64 = 328u64
 priv const CS_SKIPPED_BUSY: u64 = 336u64
 priv const CS_OVERWRITTEN: u64 = 344u64
+priv const CS_EXP_SEM_DIRTY_MASK: u64 = 352u64    // u32 bitmask: slot exp_sem still signaled from overwritten publish
+priv const CS_FENCE_UNSIGNALED_MASK: u64 = 356u64 // u32 bitmask: slot fence reset before a failed vkQueueSubmit
 priv const MAX_STORED_SC_IMGS: u64 = 6u64
+priv const MAX_PRESENT_WAITS: u32 = 32u32
 
 priv extern service CapIpc {
     fn capture_enabled() -> u32 = "forge_present_capture_enabled"
@@ -345,17 +348,45 @@ pub fn mailbox_pace_allow(last_paced_ns: u64, present_ns: u64, target_fps: u32) 
 }
 
 /// Publish a newly copied slot into the 1-slot atomic mailbox.
-/// Returns `true` if an unconsumed `pending_slot` was overwritten (proving zero FIFO backlog).
-pub fn mailbox_publish_slot(mb_ptr: u64, slot: u32, seq: u64, present_ns: u64) -> bool needs { std.Unsafe, CapIpc } {
+/// Returns the previous pending slot index (0..CAPTURE_SLOTS-1) if overwritten,
+/// or `FORGE_MAILBOX_SLOT_INVALID` when the mailbox was empty.
+pub fn mailbox_publish_slot_prev(mb_ptr: u64, slot: u32, seq: u64, present_ns: u64) -> u32 needs { std.Unsafe, CapIpc } {
     CapIpc.atomic_store_u64_rel(mb_ptr + MB_OFF_PENDING_PRESENT_NS, present_ns)
     CapIpc.atomic_store_u64_rel(mb_ptr + MB_OFF_PENDING_SEQ, seq)
     let prev: u32 = CapIpc.atomic_xchg_u32_acqrel(mb_ptr + MB_OFF_PENDING_SLOT, slot)
-    let overwrote: bool = prev != FORGE_MAILBOX_SLOT_INVALID
-    if overwrote {
+    if prev != FORGE_MAILBOX_SLOT_INVALID {
         let _ = CapIpc.atomic_fetch_add_u64_rel(mb_ptr + MB_OFF_FRAMES_OVERWRITTEN, 1u64)
     }
     let _ = CapIpc.atomic_fetch_add_u64_rel(mb_ptr + MB_OFF_FRAMES_PUBLISHED, 1u64)
-    overwrote
+    prev
+}
+
+/// Publish a newly copied slot into the 1-slot atomic mailbox.
+/// Returns `true` if an unconsumed `pending_slot` was overwritten (proving zero FIFO backlog).
+pub fn mailbox_publish_slot(mb_ptr: u64, slot: u32, seq: u64, present_ns: u64) -> bool needs { std.Unsafe, CapIpc } {
+    mailbox_publish_slot_prev(mb_ptr, slot, seq, present_ns) != FORGE_MAILBOX_SLOT_INVALID
+}
+
+/// Pure helper for binary-semaphore overwrite tracking (audit M-8):
+/// clears `chosen` (its stale signal was drained before re-signaling) and marks
+/// `overwritten_prev` dirty when an unconsumed pending slot was replaced.
+pub fn mailbox_update_dirty_mask(dirty_mask: u32, chosen: u32, overwritten_prev: u32) -> u32 {
+    let mut_mask: u32 = if chosen < CAPTURE_SLOTS { dirty_mask & (0xFFFF_FFFFu32 ^ (1u32 << chosen)) } else { dirty_mask }
+    if overwritten_prev < CAPTURE_SLOTS {
+        mut_mask | (1u32 << overwritten_prev)
+    } else {
+        mut_mask
+    }
+}
+
+/// Pure helper for failed-submit fence recovery (audit M-9):
+/// a slot is reusable if its GPU fence signaled OR it was reset for a failed submit.
+pub fn mailbox_slot_fence_reusable(fence_signaled_mask: u32, unsignaled_failed_mask: u32, slot: u32) -> bool {
+    if slot >= CAPTURE_SLOTS {
+        return false
+    }
+    let bit: u32 = 1u32 << slot
+    ((fence_signaled_mask | unsignaled_failed_mask) & bit) != 0u32
 }
 
 
@@ -627,69 +658,131 @@ pub fn cap_prepare_swapchain_ci(device: u64, p_ci: u64, mut ci_copy: [u8; 104]) 
     p_ci
 }
 
-priv fn teardown_sc_slot_unlocked(ds: u64, scs: u64, dev: u64) needs { std.Unsafe, CapIpc, VkCap } {
-    let mb_ptr: u64 = rd_u64(scs + CS_MB_PTR)
+/// Snapshot and release capture swapchain resources safely (audit M-8):
+/// detaches slot under Anchor lock, then runs vkDeviceWaitIdle (unlocked) before
+/// destroying fences/semaphores/images. Never destroys objects after a timed-out wait.
+priv fn teardown_sc_slot(device: u64, sc_handle: u64) needs { std.Unsafe, Anchor, CapIpc, VkCap } {
+    let key: u64 = dispatch_key_of(device)
+    let mb_ptr: u64 = 0u64
+    let event_fd: i32 = -1i32
+    let memfd_fd: i32 = -1i32
+    let ipc_fd: i32 = -1i32
+    let pool: u64 = 0u64
+    let unsignaled_mask: u32 = 0u32
+    let fences: [u64; 3] = [0u64; 3]
+    let exp_sems: [u64; 3] = [0u64; 3]
+    let pres_sems: [u64; 3] = [0u64; 3]
+    let exp_imgs: [u64; 3] = [0u64; 3]
+    let exp_mems: [u64; 3] = [0u64; 3]
+    let f_dwi: u64 = 0u64
+    let f_wf: u64 = 0u64
+    let f_df: u64 = 0u64
+    let f_ds: u64 = 0u64
+    let f_di: u64 = 0u64
+    let f_fm: u64 = 0u64
+    let f_dp: u64 = 0u64
+    let found = false
+
+    Anchor.lock()
+    let base = Anchor.base()
+    let ds = cap_dev_slot(base, key)
+    let scs = cap_sc_slot(base, sc_handle)
+    if scs != 0u64 {
+        found = true
+        mb_ptr = rd_u64(scs + CS_MB_PTR)
+        event_fd = rd_i32(scs + CS_EVENT_FD)
+        memfd_fd = rd_i32(scs + CS_MEMFD_FD)
+        ipc_fd = rd_i32(scs + CS_IPC_FD)
+        pool = rd_u64(scs + CS_CMD_POOL)
+        unsignaled_mask = rd_u32(scs + CS_FENCE_UNSIGNALED_MASK)
+        let s: u64 = 0u64
+        while s < CAPTURE_SLOTS_U64 {
+            fences[s] = rd_u64(scs + CS_FENCE + s * 8u64)
+            exp_sems[s] = rd_u64(scs + CS_EXP_SEM + s * 8u64)
+            pres_sems[s] = rd_u64(scs + CS_PRES_SEM + s * 8u64)
+            exp_imgs[s] = rd_u64(scs + CS_EXP_IMG + s * 8u64)
+            exp_mems[s] = rd_u64(scs + CS_EXP_MEM + s * 8u64)
+            s = s + 1u64
+        }
+        if ds != 0u64 {
+            f_dwi = rd_u64(ds + CD_DEV_WAIT_IDLE)
+            f_wf = rd_u64(ds + CD_WAIT_FENCES)
+            f_df = rd_u64(ds + CD_DESTROY_FENCE)
+            f_ds = rd_u64(ds + CD_DESTROY_SEM)
+            f_di = rd_u64(ds + CD_DESTROY_IMG)
+            f_fm = rd_u64(ds + CD_FREE_MEM)
+            f_dp = rd_u64(ds + CD_DESTROY_POOL)
+        }
+        zero_bytes(scs, CAP_SC_STRIDE)
+    }
+    Anchor.unlock()
+
+    if !found {
+        return ()
+    }
+
     if mb_ptr != 0u64 {
         CapIpc.atomic_or_u32_rel(mb_ptr + MB_OFF_FLAGS, FORGE_MB_FLAG_SHUTDOWN)
     }
-    let event_fd: i32 = rd_i32(scs + CS_EVENT_FD)
     if event_fd >= 0i32 {
         let _ = CapIpc.eventfd_signal(event_fd)
         CapIpc.close_fd(event_fd)
-        wr_i32(scs + CS_EVENT_FD, -1i32)
     }
     if mb_ptr != 0u64 {
         CapIpc.munmap(mb_ptr, FORGE_MAILBOX_BYTES)
-        wr_u64(scs + CS_MB_PTR, 0u64)
     }
-    let memfd_fd: i32 = rd_i32(scs + CS_MEMFD_FD)
     if memfd_fd >= 0i32 {
         CapIpc.close_fd(memfd_fd)
-        wr_i32(scs + CS_MEMFD_FD, -1i32)
     }
-    let ipc_fd: i32 = rd_i32(scs + CS_IPC_FD)
     if ipc_fd >= 0i32 {
         CapIpc.close_fd(ipc_fd)
-        wr_i32(scs + CS_IPC_FD, -1i32)
     }
-    wr_u32(scs + CS_ACTIVE, 0u32)
-    if ds == 0u64 || dev == 0u64 {
+    if device == 0u64 {
         return ()
     }
-    let f_wf = rd_u64(ds + CD_WAIT_FENCES)
-    let f_df = rd_u64(ds + CD_DESTROY_FENCE)
-    let f_ds = rd_u64(ds + CD_DESTROY_SEM)
-    let f_di = rd_u64(ds + CD_DESTROY_IMG)
-    let f_fm = rd_u64(ds + CD_FREE_MEM)
-    let f_dp = rd_u64(ds + CD_DESTROY_POOL)
+
+    // Prefer vkDeviceWaitIdle so all queued copies AND queued presents waiting on pres_sem are idle.
+    let dev_idle: bool = f_dwi != 0u64 && VkCap.dev_wait_idle(f_dwi, device) == VK_SUCCESS
+    let all_slots_idle = true
+    let slot_idle: [bool; 3] = [false; 3]
+
     let s: u64 = 0u64
     while s < CAPTURE_SLOTS_U64 {
-        let f: u64 = rd_u64(scs + CS_FENCE + s * 8u64)
-        if f != 0u64 && f_wf != 0u64 {
-            let fa: [u64; 1] = [f]
-            let _ = VkCap.wait_fences(f_wf, dev, 1u32, CapIpc.ptr_u64(mut fa), 1u32, 100_000_000u64)
+        if dev_idle {
+            slot_idle[s] = true
+        } else {
+            let bit: u32 = 1u32 << s.to_u32()
+            let f: u64 = fences[s]
+            if f == 0u64 || (unsignaled_mask & bit) != 0u32 {
+                slot_idle[s] = true
+            } else if f_wf != 0u64 {
+                let fa: [u64; 1] = [f]
+                slot_idle[s] = VkCap.wait_fences(f_wf, device, 1u32, CapIpc.ptr_u64(mut fa), 1u32, 100_000_000u64) == VK_SUCCESS
+            } else {
+                slot_idle[s] = false
+            }
+        }
+        if !slot_idle[s] {
+            all_slots_idle = false
         }
         s = s + 1u64
     }
+
+    // Only destroy resources whose GPU wait succeeded; never destroy after a timeout.
     s = 0u64
     while s < CAPTURE_SLOTS_U64 {
-        let f: u64 = rd_u64(scs + CS_FENCE + s * 8u64)
-        if f != 0u64 && f_df != 0u64 { VkCap.destroy_fence(f_df, dev, f, 0u64) }
-        let es: u64 = rd_u64(scs + CS_EXP_SEM + s * 8u64)
-        if es != 0u64 && f_ds != 0u64 { VkCap.destroy_sem(f_ds, dev, es, 0u64) }
-        let ps: u64 = rd_u64(scs + CS_PRES_SEM + s * 8u64)
-        if ps != 0u64 && f_ds != 0u64 { VkCap.destroy_sem(f_ds, dev, ps, 0u64) }
-        let im: u64 = rd_u64(scs + CS_EXP_IMG + s * 8u64)
-        if im != 0u64 && f_di != 0u64 { VkCap.destroy_img(f_di, dev, im, 0u64) }
-        let mm: u64 = rd_u64(scs + CS_EXP_MEM + s * 8u64)
-        if mm != 0u64 && f_fm != 0u64 { VkCap.free_mem(f_fm, dev, mm, 0u64) }
+        if slot_idle[s] {
+            if fences[s] != 0u64 && f_df != 0u64 { VkCap.destroy_fence(f_df, device, fences[s], 0u64) }
+            if exp_sems[s] != 0u64 && f_ds != 0u64 { VkCap.destroy_sem(f_ds, device, exp_sems[s], 0u64) }
+            if dev_idle && pres_sems[s] != 0u64 && f_ds != 0u64 { VkCap.destroy_sem(f_ds, device, pres_sems[s], 0u64) }
+            if exp_imgs[s] != 0u64 && f_di != 0u64 { VkCap.destroy_img(f_di, device, exp_imgs[s], 0u64) }
+            if exp_mems[s] != 0u64 && f_fm != 0u64 { VkCap.free_mem(f_fm, device, exp_mems[s], 0u64) }
+        }
         s = s + 1u64
     }
-    let pool: u64 = rd_u64(scs + CS_CMD_POOL)
-    if pool != 0u64 && f_dp != 0u64 {
-        VkCap.destroy_pool(f_dp, dev, pool, 0u64)
+    if all_slots_idle && pool != 0u64 && f_dp != 0u64 {
+        VkCap.destroy_pool(f_dp, device, pool, 0u64)
     }
-    zero_bytes(scs, CAP_SC_STRIDE)
 }
 
 pub fn cap_on_swapchain_created(device: u64, swapchain: u64, width: u32, height: u32, format: i32, colorspace: i32) needs { std.Unsafe, Anchor, CapIpc, VkCap } {
@@ -994,21 +1087,15 @@ pub fn cap_on_swapchain_created(device: u64, swapchain: u64, width: u32, height:
         wr_u32(scs + CS_TARGET_FPS, target_fps)
         wr_u32(scs + CS_HDR_FLAGS, hdr_flags)
         wr_u32(scs + CS_PEER_CHECK_CNT, 0u32)
+        wr_u32(scs + CS_EXP_SEM_DIRTY_MASK, 0u32)
+        wr_u32(scs + CS_FENCE_UNSIGNALED_MASK, 0u32)
     }
     Anchor.unlock()
 }
 
 pub fn cap_on_swapchain_destroyed(device: u64, swapchain: u64) needs { std.Unsafe, Anchor, CapIpc, VkCap } {
     if !cap_enabled() || swapchain == 0u64 { return () }
-    let key: u64 = dispatch_key_of(device)
-    Anchor.lock()
-    let base = Anchor.base()
-    let ds = cap_dev_slot(base, key)
-    let scs = cap_sc_slot(base, swapchain)
-    if scs != 0u64 {
-        teardown_sc_slot_unlocked(ds, scs, device)
-    }
-    Anchor.unlock()
+    teardown_sc_slot(device, swapchain)
 }
 
 pub fn cap_on_device_destroyed(device: u64) needs { std.Unsafe, Anchor, CapIpc } {
@@ -1070,6 +1157,8 @@ pub fn cap_try_capture_and_present(
     let last_paced_ns: u64 = 0u64
     let target_fps: u32 = 0u32
     let peer_cnt: u32 = 0u32
+    let dirty_mask: u32 = 0u32
+    let unsignaled_mask: u32 = 0u32
     let src_img: u64 = 0u64
     let dst_imgs: [u64; 3] = [0u64; 3]
     let exp_sems: [u64; 3] = [0u64; 3]
@@ -1103,6 +1192,8 @@ pub fn cap_try_capture_and_present(
             last_paced_ns = rd_u64(scs + CS_LAST_PACED_NS)
             target_fps = rd_u32(scs + CS_TARGET_FPS)
             peer_cnt = rd_u32(scs + CS_PEER_CHECK_CNT)
+            dirty_mask = rd_u32(scs + CS_EXP_SEM_DIRTY_MASK)
+            unsignaled_mask = rd_u32(scs + CS_FENCE_UNSIGNALED_MASK)
             src_img = rd_u64(scs + CS_SC_IMGS + img_idx.to_u64() * 8u64)
             let s: u64 = 0u64
             while s < CAPTURE_SLOTS_U64 {
@@ -1131,14 +1222,14 @@ pub fn cap_try_capture_and_present(
 
     // Periodic non-blocking hangup check so capture tears down cleanly if consumer exits.
     if (peer_cnt % PEER_CHECK_INTERVAL) == 0u32 && CapIpc.ipc_peer_alive(ipc_fd) == 0i32 {
-        Anchor.lock()
-        let base_td = Anchor.base()
-        let ds_td = cap_dev_slot(base_td, key)
-        let scs_td = cap_sc_slot(base_td, sc_handle)
-        if scs_td != 0u64 {
-            teardown_sc_slot_unlocked(ds_td, scs_td, dev)
-        }
-        Anchor.unlock()
+        teardown_sc_slot(dev, sc_handle)
+        return (false, VK_SUCCESS)
+    }
+
+    // Never clamp or drop caller wait semaphores (audit M-9).
+    let orig_wait_cnt: u32 = rd_u32(p_present_info + 16u64)
+    let p_waits: u64 = rd_u64(p_present_info + 24u64)
+    if orig_wait_cnt > MAX_PRESENT_WAITS || (orig_wait_cnt > 0u32 && p_waits == 0u64) {
         return (false, VK_SUCCESS)
     }
 
@@ -1167,6 +1258,12 @@ pub fn cap_try_capture_and_present(
     while si_probe < CAPTURE_SLOTS {
         let cand: u32 = (start_slot + si_probe) % CAPTURE_SLOTS
         if cand != prev_pending && cand != enc_slot {
+            let cand_bit: u32 = 1u32 << cand
+            if (unsignaled_mask & cand_bit) != 0u32 {
+                // Slot fence was left reset after a prior failed vkQueueSubmit; reuse immediately (audit M-9).
+                chosen = cand
+                break ()
+            }
             let f_probe: [u64; 1] = [fences[cand.to_u64()]]
             if VkCap.wait_fences(f_wf, dev, 1u32, CapIpc.ptr_u64(mut f_probe), 1u32, 0u64) == VK_SUCCESS {
                 chosen = cand
@@ -1196,8 +1293,10 @@ pub fn cap_try_capture_and_present(
     let fence: u64 = fences[c_u64]
     let cb: u64 = cbs[c_u64]
     let f_arr: [u64; 1] = [fence]
+    let chosen_bit: u32 = 1u32 << chosen
+    let was_unsignaled: bool = (unsignaled_mask & chosen_bit) != 0u32
 
-    let _ = VkCap.reset_fences(f_rf, dev, 1u32, CapIpc.ptr_u64(mut f_arr))
+    // Record command buffer BEFORE resetting fence so begin/end failures never lose the slot.
     let _ = VkCap.reset_cb(f_rcb, cb, 0u32)
 
     let bi: [u8; 32] = [0u8; 32]
@@ -1245,25 +1344,51 @@ pub fn cap_try_capture_and_present(
         return (false, VK_SUCCESS)
     }
 
-    let wait_cnt: u32 = rd_u32(p_present_info + 16u64)
-    let p_waits: u64 = rd_u64(p_present_info + 24u64)
-    let wait_stages: [u32; 8] = [VK_PIPELINE_STAGE_TRANSFER_BIT; 8]
-    if wait_cnt > 8u32 { wait_cnt = 8u32 }
+    // Copy caller wait semaphores without clamping; if this slot's exp_sem was left
+    // signaled by a prior overwritten mailbox frame, wait on it in the same submit
+    // to unsignal it before re-signaling (audit M-8 binary-semaphore rule).
+    let wait_sems: [u64; 33] = [0u64; 33]
+    let wait_stages: [u32; 33] = [VK_PIPELINE_STAGE_TRANSFER_BIT; 33]
+    let wi: u64 = 0u64
+    while wi < orig_wait_cnt.to_u64() {
+        wait_sems[wi] = rd_u64(p_waits + wi * 8u64)
+        wi = wi + 1u64
+    }
+    let total_wait_cnt: u32 = orig_wait_cnt
+    if (dirty_mask & chosen_bit) != 0u32 {
+        wait_sems[total_wait_cnt.to_u64()] = exp_sem
+        total_wait_cnt = total_wait_cnt + 1u32
+    }
+
     let sig_sems: [u64; 2] = [exp_sem, pres_sem]
     let cb_arr: [u64; 1] = [cb]
     let si: [u8; 72] = [0u8; 72]
     let sip: u64 = CapIpc.ptr_u8(mut si)
     wr_i32(sip + 0u64, VK_STRUCTURE_TYPE_SUBMIT_INFO)
-    wr_u32(sip + 16u64, wait_cnt)
-    wr_u64(sip + 24u64, p_waits)
-    wr_u64(sip + 32u64, CapIpc.ptr_u32(mut wait_stages))
+    wr_u32(sip + 16u64, total_wait_cnt)
+    wr_u64(sip + 24u64, if total_wait_cnt > 0u32 { CapIpc.ptr_u64(mut wait_sems) } else { 0u64 })
+    wr_u64(sip + 32u64, if total_wait_cnt > 0u32 { CapIpc.ptr_u32(mut wait_stages) } else { 0u64 })
     wr_u32(sip + 40u64, 1u32)
     wr_u64(sip + 48u64, CapIpc.ptr_u64(mut cb_arr))
     wr_u32(sip + 56u64, 2u32)
     wr_u64(sip + 64u64, CapIpc.ptr_u64(mut sig_sems))
 
+    if !was_unsignaled {
+        if VkCap.reset_fences(f_rf, dev, 1u32, CapIpc.ptr_u64(mut f_arr)) != VK_SUCCESS {
+            return (false, VK_SUCCESS)
+        }
+    }
+
     let sub_rc: i32 = VkCap.queue_submit(f_qsub, queue, 1u32, sip, fence)
     if sub_rc != VK_SUCCESS {
+        // Fence was reset with no GPU submission; mark unsignaled so slot is reused next frame (audit M-9).
+        Anchor.lock()
+        let scs_err = cap_sc_slot(Anchor.base(), sc_handle)
+        if scs_err != 0u64 {
+            let cur_u: u32 = rd_u32(scs_err + CS_FENCE_UNSIGNALED_MASK)
+            wr_u32(scs_err + CS_FENCE_UNSIGNALED_MASK, cur_u | chosen_bit)
+        }
+        Anchor.unlock()
         return (false, VK_SUCCESS)
     }
 
@@ -1282,7 +1407,8 @@ pub fn cap_try_capture_and_present(
 
     // Zero-copy Protocol v2 mailbox publish + non-blocking eventfd wakeup.
     let next_seq: u64 = seq + 1u64
-    let overwrote: bool = mailbox_publish_slot(mb_ptr, chosen, next_seq, present_ns)
+    let prev_slot: u32 = mailbox_publish_slot_prev(mb_ptr, chosen, next_seq, present_ns)
+    let overwrote: bool = prev_slot != FORGE_MAILBOX_SLOT_INVALID
     let _ = CapIpc.eventfd_signal(event_fd)
 
     Anchor.lock()
@@ -1295,6 +1421,10 @@ pub fn cap_try_capture_and_present(
         if overwrote {
             wr_u64(scs3 + CS_OVERWRITTEN, rd_u64(scs3 + CS_OVERWRITTEN) + 1u64)
         }
+        let cur_dirty: u32 = rd_u32(scs3 + CS_EXP_SEM_DIRTY_MASK)
+        wr_u32(scs3 + CS_EXP_SEM_DIRTY_MASK, mailbox_update_dirty_mask(cur_dirty, chosen, prev_slot))
+        let cur_unsig: u32 = rd_u32(scs3 + CS_FENCE_UNSIGNALED_MASK)
+        wr_u32(scs3 + CS_FENCE_UNSIGNALED_MASK, cur_unsig & (0xFFFF_FFFFu32 ^ chosen_bit))
         wr_u32(scs3 + CS_PEER_CHECK_CNT, peer_cnt + 1u32)
     }
     Anchor.unlock()

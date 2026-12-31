@@ -3,13 +3,13 @@
 #define FORGE_NV_DRM_CORE_IFACE_H
 
 #include <linux/types.h>
+#include <linux/spinlock.h>
 #include "forge_nv_drm_uapi.h"
 
 struct drm_device;
 struct drm_file;
 struct drm_framebuffer;
 
-#define FORGE_NV_DRM_CCD1_CPU_MASK    0xFF00FF00ULL
 #define FORGE_NV_DRM_FENCE_SLAB_CAP   256U
 #define FORGE_NV_DRM_FENCE_INVALID    0xFFFFFFFFU
 #define FORGE_NV_DRM_SCANOUT_RING_CAP 8U
@@ -43,10 +43,20 @@ _Static_assert(sizeof(struct forge_nv_scanout_ring) == 576,
 
 /* Blood Ring-0 core entry points (../drm-core/build/forge_nv_drm_core.o_shipped). */
 /* Return codes: 0 = OK, -2 = ENOENT (unused/empty), -22 = EINVAL (range/regression). */
+/*
+ * Per-device Blood telemetry state (L-6). Embedded in struct nv_drm_device so
+ * every bound GPU has its own scanout ring and fence shadow slab.
+ */
+struct forge_nv_drm_dev_state {
+	spinlock_t lock;
+	u32 active_fence_slot;
+	struct forge_nv_scanout_ring ring;
+	struct forge_nv_fence_timeline_slab fence_slab;
+};
+
 extern s32 forge_nv_drm_eval_commit(u32 async_flip, u32 vrr, u32 width, u32 height,
 				    u32 refresh_mhz, u32 hdr_eotf,
 				    struct forge_nv_commit_plan *out);
-extern u32 forge_nv_drm_vblank_gate(u32 event, u32 cur_waiters, u32 async_active);
 extern u32 forge_nv_drm_fence_alloc(struct forge_nv_fence_timeline_slab *slab,
 				    u64 initial_point);
 extern s32 forge_nv_drm_fence_signal(struct forge_nv_fence_timeline_slab *slab,
@@ -62,26 +72,20 @@ extern s32 forge_nv_drm_scanout_latest(const struct forge_nv_scanout_ring *ring,
 				       struct forge_nv_scanout_snapshot *out);
 extern s32 forge_nv_drm_stats_snapshot(const struct forge_nv_scanout_ring *ring,
 				       struct forge_nv_flip_stats *out);
-extern void forge_nv_drm_note_vblank_suppressed(struct forge_nv_scanout_ring *ring);
-extern void forge_nv_drm_note_export(struct forge_nv_scanout_ring *ring);
 extern void forge_nv_drm_note_syncobj_fast(struct forge_nv_scanout_ring *ring);
 extern u64 forge_nv_drm_ccd1_cpu_mask(void);
 
-/* Required Blood trap hook. */
 void forge_nv_kernel_trap(s32 code);
 
-/* Kernel bridge helpers (forge_nv_drm_bridge.c). */
-void forge_nv_drm_bridge_note_vblank_suppressed(void);
-void forge_nv_drm_bridge_note_syncobj_fast(u64 timeline_point);
-u64 forge_nv_drm_bridge_record_flip(const struct drm_framebuffer *fb,
+void forge_nv_drm_bridge_init(struct forge_nv_drm_dev_state *st);
+void forge_nv_drm_bridge_note_syncobj_fast(struct forge_nv_drm_dev_state *st,
+					   u64 timeline_point);
+u64 forge_nv_drm_bridge_record_flip(struct forge_nv_drm_dev_state *st,
+				    const struct drm_framebuffer *fb,
 				    u32 hdr_eotf,
 				    u32 colorspace,
 				    u64 timeline_point,
 				    u32 is_async);
-void forge_nv_drm_bridge_set_async_state(u32 async_active);
-u32 forge_nv_drm_bridge_allow_vblank(u32 event, u32 cur_waiters);
-int forge_nv_drm_scanout_export_ioctl(struct drm_device *dev,
-				      void *data, struct drm_file *filep);
 int forge_nv_drm_flip_stats_ioctl(struct drm_device *dev,
 				  void *data, struct drm_file *filep);
 

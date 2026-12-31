@@ -1,3 +1,5 @@
+> **Superseded historical dump:** generated before the claims audit. See `bench/BENCH-TABLE.md` for audited comparisons against Stock and Tuned Stock with run-to-run spread (note the Stage 2A `171.54 FPS` / `+12.0%` row below mixes two sessions; the clean rerun median is `159.80 FPS` / `+4.4%` with `CAP_SYS_NICE`). `Resident Bytes` below refers to `/proc/modules` image size.
+
 # Forge RTX 5090 Final Benchmark Comparison
 
 ## 1. Core Workload Matrix (`aggregate.json` medians)

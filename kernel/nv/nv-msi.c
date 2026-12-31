@@ -122,26 +122,36 @@ void NV_API_CALL nv_init_msix(nv_state_t *nv)
     if (rc != NV_OK)
         goto failed;
 
-    /* Blood-native: pin MSI-X vectors 0..7 to CCD1 physical cores 8..15. */
-    if (nvl->num_intr > 0)
+    /*
+     * Opt-in (forge_affinity_cpus): spread MSI-X vectors round-robin over the
+     * online CPUs of the user's cpulist. Unset keeps upstream behavior (no
+     * affinity hints).
+     */
+    if (nvl->num_intr > 0 && forge_nv_affinity_cpus() != NULL)
     {
         u32 n_intr = (nvl->num_intr > NV_RM_MAX_MSIX_LINES) ? (u32)NV_RM_MAX_MSIX_LINES : (u32)nvl->num_intr;
-        u32 max_pin = (n_intr < 8U) ? n_intr : 8U;
         u32 pinned = 0U;
+        unsigned int n_cpus;
+        cpumask_var_t pin_mask;
 
-        for (i = 0; i < (int)max_pin; i++)
+        if (zalloc_cpumask_var(&pin_mask, GFP_KERNEL))
         {
-            u32 target_cpu = forge_nv_os_msix_target_cpu((u32)i);
-            if (target_cpu < nr_cpu_ids && cpu_online(target_cpu))
+            cpumask_and(pin_mask, forge_nv_affinity_cpus(), cpu_online_mask);
+            n_cpus = cpumask_weight(pin_mask);
+            for (i = 0; n_cpus > 0 && i < (int)n_intr; i++)
             {
-                if (irq_set_affinity_hint(nvl->msix_entries[i].vector,
+                unsigned int target_cpu = cpumask_nth((unsigned int)i % n_cpus, pin_mask);
+
+                if (target_cpu < nr_cpu_ids &&
+                    irq_set_affinity_hint(nvl->msix_entries[i].vector,
                                           cpumask_of(target_cpu)) == 0)
                 {
                     pinned++;
                 }
             }
+            free_cpumask_var(pin_mask);
         }
-        WRITE_ONCE(g_forge_nv_stats.msix_vectors_pinned, pinned);
+        atomic_set(&forge_nv_msix_vectors_pinned, (int)pinned);
     }
 
     nv->flags |= NV_FLAG_USES_MSIX;
@@ -176,17 +186,18 @@ void forge_nv_clear_msix_affinity(void *nvl_ptr)
     u32 max_pin;
     u32 i;
 
+    /* forge_affinity_cpus is read-only (0444): unset means no hints were set. */
+    if (forge_nv_affinity_cpus() == NULL)
+        return;
     if (!nvl || !nvl->msix_entries || nvl->num_intr <= 0)
         return;
 
     max_pin = (nvl->num_intr > NV_RM_MAX_MSIX_LINES) ? (u32)NV_RM_MAX_MSIX_LINES : (u32)nvl->num_intr;
-    if (max_pin > 8U)
-        max_pin = 8U;
     for (i = 0; i < max_pin; i++)
     {
         irq_set_affinity_hint(nvl->msix_entries[i].vector, NULL);
     }
-    WRITE_ONCE(g_forge_nv_stats.msix_vectors_pinned, 0U);
+    atomic_set(&forge_nv_msix_vectors_pinned, 0);
 }
 
 NvS32 NV_API_CALL nv_request_msix_irq(nv_linux_state_t *nvl)

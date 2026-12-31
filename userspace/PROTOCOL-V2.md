@@ -1,4 +1,4 @@
-# Forge Present Protocol v2 - Zero-Copy Atomic 1-Slot Mailbox
+# Forge Present Protocol v2: Low-Copy Mailbox Atomic 1-Slot Mailbox
 
 Wire specification shared byte-for-byte between producer (`vk-forge-present`) and consumer (`forge-nvenc`).
 All multi-byte integers are **little-endian**. All structs use natural `@repr(C)` alignment with zero implicit padding.

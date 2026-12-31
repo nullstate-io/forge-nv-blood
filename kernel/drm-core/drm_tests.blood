@@ -27,12 +27,8 @@ priv fn bench_eval_commit_sync() -> u32 {
 }
 
 @budget(max_heap_allocs: 0)
-priv fn bench_vblank_gate() -> u32 {
-    let g0 = vblank_gate(1u32, 0u32, 0u32)
-    let g1 = vblank_gate(1u32, 0u32, 1u32)
-    let g2 = vblank_gate(1u32, 2u32, 1u32)
-    let g3 = vblank_gate(1u32, 2u32, 0u32)
-    if g0 == 0u32 && g1 == 0u32 && g2 == 0u32 && g3 == 1u32 && ccd1_cpu_mask() == 0xFF00_FF00u64 {
+priv fn bench_ccd1_mask() -> u32 {
+    if ccd1_cpu_mask() == 0xFF00_FF00u64 {
         1u32
     } else {
         0u32
@@ -108,9 +104,6 @@ priv fn bench_scanout_ring_zero_alloc() -> u32 {
         return 0u32
     }
 
-    note_vblank_suppressed(mut ring)
-    note_vblank_suppressed(mut ring)
-    note_export(mut ring)
     note_syncobj_fast(mut ring)
     note_syncobj_fast(mut ring)
     note_syncobj_fast(mut ring)
@@ -119,8 +112,8 @@ priv fn bench_scanout_ring_zero_alloc() -> u32 {
     if stats_snapshot(ring, mut st) != DRM_CORE_OK { return 0u32 }
     if st.atomic_commits != 12u64
         || st.async_flips != 6u64
-        || st.vblank_suppressed != 2u64
-        || st.scanout_exports != 1u64
+        || st.vblank_suppressed != 0u64
+        || st.scanout_exports != 0u64
         || st.syncobj_fast_signals != 3u64
         || st.fence_slab_hits != 0u64
     {
@@ -129,10 +122,10 @@ priv fn bench_scanout_ring_zero_alloc() -> u32 {
     1u32
 }
 
-test "eval_commit and vblank_gate preserve 4K240 HDR10 VRR and suppress immediate wakes" {
+test "eval_commit matches upstream tearing and present interval; opt-in CCD1 mask is fixed" {
     assert bench_eval_commit_async() == 1u32
     assert bench_eval_commit_sync() == 1u32
-    assert bench_vblank_gate() == 1u32
+    assert bench_ccd1_mask() == 1u32
 }
 
 test "FenceTimelineSlab enforces 256-slot zero-alloc lifecycle and monotonicity" {

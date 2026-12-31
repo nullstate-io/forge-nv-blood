@@ -28,7 +28,6 @@
 #include "nv-reg.h"
 #include "nv-gpu-info.h"
 #include <linux/firmware.h>
-#include "forge_nv_os_core_iface.h"
 
 #define NV_BINARY_REGISTRY_FIRMWARE_DIR "nvidia/"
 
@@ -584,13 +583,6 @@ NV_STATUS NV_API_CALL os_registry_init(void)
 
     for (i = 0; (entry = &nv_parms[i])->name != NULL; i++)
     {
-        u32 key_id = forge_nv_os_regkey_id_by_name(entry->name);
-        if (key_id != FORGE_NV_REGKEY_UNKNOWN)
-        {
-            u32 def_val = forge_nv_os_regkey_default(key_id);
-            if (def_val != FORGE_NV_REGKEY_UNKNOWN)
-                *entry->data = def_val;
-        }
         rm_write_registry_dword(sp, NULL, entry->name, *entry->data);
     }
 

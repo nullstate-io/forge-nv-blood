@@ -1,0 +1,41 @@
+# forge-nv-blood: OPT-IN tuned module options (example only; nothing installs this file)
+#
+# By default forge-nv-blood's nvidia.ko applies no overrides of its own:
+# your NVreg_* options win, and NVIDIA's upstream defaults apply to anything
+# you leave unset. The values below are what the reference workstation
+# (RTX 5090 + Ryzen 9 9950X3D, single user) runs with. Read each note before
+# copying a line to /etc/modprobe.d/ and rebuilding your initramfs.
+#
+# Note: insmod ignores modprobe.d; safety/swap-stage2a.sh passes its own
+# explicit NVreg_* list on the insmod command line.
+
+# --- Security-relevant: leave at the upstream default (1) unless the machine
+# is single-user and trusted. 0 skips zeroing system memory handed to GPU
+# clients, so any process that can open /dev/nvidia* (0666 by default) may
+# read stale data from other processes or the kernel. NVIDIA documents 0 as
+# only for "single-user systems or similar trusted configurations".
+#options nvidia NVreg_InitializeSystemMemoryAllocations=0
+
+# --- PCIe relaxed ordering (upstream default 0). Known to corrupt data on
+# some platforms; enable only if your root complex is validated for it.
+#options nvidia NVreg_EnablePCIERelaxedOrderingMode=1
+
+# --- Let the driver resize BAR1 itself (upstream default 0). Firmware ReBAR
+# already gives the RTX 5090 a 32 GiB BAR1 on most boards.
+#options nvidia NVreg_EnableResizableBar=1
+
+# --- GSP firmware logs off (upstream default: on in debug builds only).
+#options nvidia NVreg_EnableGpuFirmwareLogs=0
+
+# --- Runtime D3 power management. 3 is already the upstream default (auto);
+# listed only because the old build forced it. 2 = fine-grained, 0 = off.
+#options nvidia NVreg_DynamicPowerManagement=3
+
+# (UsePageAttributeTable, also forced by the old build, is not a registry key
+# in 620.70.10, so it had no effect and is not listed.)
+
+# --- Opt-in CPU affinity for nvidia.ko kthreads and MSI-X IRQs (default:
+# unset = scheduler placement, as upstream). Value is a kernel cpulist. On a
+# 9950X3D this keeps driver work off the V-Cache CCD (CPUs 0-7,16-23).
+# Check your own topology with `lscpu -e` before copying.
+#options nvidia forge_affinity_cpus=8-15,24-31

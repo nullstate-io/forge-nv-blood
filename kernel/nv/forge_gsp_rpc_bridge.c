@@ -82,18 +82,22 @@ static int forge_gsp_rpc_proc_show(struct seq_file *s, void *v)
 	(void)forge_gsp_rpc_snapshot_stats(&g_forge_gsp_rpc_stats, &snap);
 	spin_unlock_irqrestore(&g_forge_gsp_rpc_lock, flags);
 
+	/*
+	 * Not published because the hooks cannot compute them:
+	 *  - wpr2_verified: the WPR meta hook runs when the CPU first fills the
+	 *    metadata, before the booter sets "verified".
+	 *  - bad_csum: MSGQ v2.0 has no wire checksum; the rx hook passes 1.
+	 *  - init_done_seen / gsp_state_tag: the hooks pass the NVDM type, not the
+	 *    RPC function, so GSP_INIT_DONE (0x1001) is never observed.
+	 */
 	seq_printf(s, "fsp_boot_ok %u\n", snap.fsp_boot_ok);
-	seq_printf(s, "wpr2_verified %u\n", snap.wpr2_verified);
 	seq_printf(s, "tx_cmds %llu\n", (unsigned long long)snap.tx_cmds);
 	seq_printf(s, "rx_msgs %llu\n", (unsigned long long)snap.rx_msgs);
 	seq_printf(s, "bad_mctp %llu\n", (unsigned long long)snap.bad_mctp);
-	seq_printf(s, "bad_csum %llu\n", (unsigned long long)snap.bad_csum);
-	seq_printf(s, "last_tx_fn 0x%x\n", snap.last_tx_fn);
-	seq_printf(s, "last_rx_fn 0x%x\n", snap.last_rx_fn);
+	seq_printf(s, "last_tx_nvdm_type 0x%x\n", snap.last_tx_fn);
+	seq_printf(s, "last_rx_nvdm_type 0x%x\n", snap.last_rx_fn);
 	seq_printf(s, "bytes_tx %llu\n", (unsigned long long)snap.bytes_tx);
 	seq_printf(s, "bytes_rx %llu\n", (unsigned long long)snap.bytes_rx);
-	seq_printf(s, "init_done_seen %u\n", snap.init_done_seen);
-	seq_printf(s, "gsp_state_tag %u\n", snap.gsp_state_tag);
 	seq_printf(s, "fsp_scratch0 0x%08x\n", snap.fsp_scratch0);
 	seq_printf(s, "fsp_scratch1 0x%08x\n", snap.fsp_scratch1);
 	seq_printf(s, "fsp_scratch2 0x%08x\n", snap.fsp_scratch2);

@@ -6,60 +6,247 @@ pub enum VerifyError {
     TlsReloc { line: str },
     ForbiddenUndef { sym: str },
     ObjtoolFailed { detail: str },
+    ForbiddenSection { line: str },
+    FrameTooLarge { func: str, bytes: u64, limit: u64 },
+    DynamicStack { line: str },
 }
 
 @derive(Copy)
 pub struct VerifySummary {
     pub undef_count: u64,
     pub insn_lines: u64,
+    pub max_frame: u64,
+}
+
+// Linux x86_64 CONFIG_FRAME_WARN default.
+pub const DEFAULT_MAX_FRAME: u64 = 1024
+
+// ---------------------------------------------------------------------------
+// Undefined-symbol allowlist (L-4): a forge_nv_* undefined symbol is allowed
+// only when this table names the C bridge(s) that define it for the module the
+// package links into, and the caller has confirmed each bridge defines it.
+// Paths are relative to the forge-nv-blood repo root.
+// ---------------------------------------------------------------------------
+
+priv fn is_nvidia_ko_pkg(pkg: str) -> bool {
+    pkg == "forge_nv_os_core"
+        || pkg == "forge_nv_vram_fifo"
+        || pkg == "forge_nv_gsp_rpc"
+        || pkg == "forge_nv_dead_stubs"
+        || pkg == "forge_nv_rm_stubs_2b"
+}
+
+pub fn bridge_files_for(pkg: str, sym: str) -> Vec<str> {
+    let out: Vec<str> = []
+    if pkg == "forge_nv_core" {
+        // Linked into nvidia-modeset.ko and forge_nv_probe.ko.
+        if sym == "forge_nv_kernel_trap" || sym == "forge_nv_mmio_r32" || sym == "forge_nv_dma_r32"
+            || sym == "forge_nv_dma_w32" || sym == "forge_nv_fence_mb" {
+            out.push("kernel/modeset/forge_nv_modeset_shim.c")
+            out.push("kernel/probe/forge_nv_probe_shim.c")
+        }
+    } else if pkg == "forge_nv_modeset_core" {
+        if sym == "forge_nv_kernel_trap" { out.push("kernel/modeset/forge_nv_modeset_shim.c") }
+    } else if pkg == "forge_nv_drm_core" {
+        if sym == "forge_nv_kernel_trap" { out.push("kernel/drm/forge_nv_drm_bridge.c") }
+    } else if is_nvidia_ko_pkg(pkg) {
+        if sym == "forge_nv_kernel_trap" { out.push("kernel/nv/nv.c") }
+    }
+    out
+}
+
+priv fn is_ident_byte(b: u8) -> bool {
+    (b >= 97u8 && b <= 122u8) || (b >= 65u8 && b <= 90u8) || (b >= 48u8 && b <= 57u8) || b == 95u8
+}
+
+// True when C source text contains a non-static, file-scope definition of sym:
+// a line starting in column 0 with "<type> sym(" that is not a prototype (";"),
+// not extern, not static, not a comment or preprocessor line.
+pub fn c_defines_symbol(text: str, sym: str) -> bool {
+    let pat = "$sym("
+    for line in text.lines() {
+        if line.is_empty() { continue }
+        let b0 = line.byte(0)
+        if b0 == 32u8 || b0 == 9u8 || b0 == 35u8 || b0 == 47u8 || b0 == 42u8 { continue } // space tab # / *
+        if line.starts_with("static ") || line.starts_with("extern ") || line.starts_with("typedef ") { continue }
+        let found = try line.find(pat)
+        let .Ok(idx) = found else { continue }
+        if idx == 0 { continue }
+        let prev = line.byte(idx - 1)
+        if is_ident_byte(prev) { continue }
+        if prev != 32u8 && prev != 42u8 && prev != 9u8 { continue }
+        if line.trim().ends_with(";") { continue }
+        return true
+    }
+    false
+}
+
+// Extract `name: "..."` from a package.blood manifest.
+pub fn parse_package_name(text: str) -> str {
+    for line in text.lines() {
+        let t = line.trim()
+        if !t.starts_with("name:") { continue }
+        let q = try t.find("\"")
+        let .Ok(qi) = q else { return "" }
+        let rest = t[(qi + 1)..t.len()].clone()
+        let q2 = try rest.find("\"")
+        let .Ok(qj) = q2 else { return "" }
+        return rest[0..qj].clone()
+    }
+    ""
+}
+
+// ---------------------------------------------------------------------------
+// objdump parsing helpers
+// ---------------------------------------------------------------------------
+
+priv fn hex_val(b: u8) -> i32 {
+    if b >= 48u8 && b <= 57u8 { return (b - 48u8).to_i32() }
+    if b >= 97u8 && b <= 102u8 { return (b - 87u8).to_i32() }
+    if b >= 65u8 && b <= 70u8 { return (b - 55u8).to_i32() }
+    -1i32
+}
+
+// Parse "0x1f" / "1f"; returns (ok, value).
+pub fn parse_hex(s: str) -> (bool, u64) {
+    let t = s.trim()
+    let start: u64 = 0
+    if t.starts_with("0x") || t.starts_with("0X") { start = 2 }
+    if start >= t.len() { return (false, 0u64) }
+    let v: u64 = 0
+    let i = start
+    while i < t.len() {
+        let h = hex_val(t.byte(i))
+        if h < 0i32 { return (false, 0u64) }
+        if v > 0x0fffffffffffffff { return (false, 0u64) }
+        v = v * 16 + h.to_u64()
+        i += 1
+    }
+    (true, v)
+}
+
+priv fn split_tabs(line: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let start: u64 = 0
+    let i: u64 = 0
+    while i < line.len() {
+        if line.byte(i) == 9u8 {
+            out.push(line[start..i].clone())
+            start = i + 1
+        }
+        i += 1
+    }
+    out.push(line[start..line.len()].clone())
+    out
+}
+
+priv fn split_ws(s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let i: u64 = 0
+    let n = s.len()
+    while i < n {
+        while i < n && (s.byte(i) == 32u8 || s.byte(i) == 9u8) { i += 1 }
+        if i >= n { break }
+        let st = i
+        while i < n && s.byte(i) != 32u8 && s.byte(i) != 9u8 { i += 1 }
+        out.push(s[st..i].clone())
+    }
+    out
+}
+
+priv fn is_insn_prefix(tok: str) -> bool {
+    tok == "lock" || tok == "rep" || tok == "repz" || tok == "repnz" || tok == "repe" || tok == "repne"
+        || tok == "notrack" || tok == "bnd" || tok == "data16" || tok == "addr32" || tok == "cs"
+        || tok == "ds" || tok == "ss" || tok == "es" || tok == "fs" || tok == "gs"
+        || tok.starts_with("rex") || tok.starts_with("{")
+}
+
+// Split the instruction text of an objdump line into (mnemonic, operands).
+pub fn split_insn(text: str) -> (str, str) {
+    let toks = split_ws(text)
+    let i: u64 = 0
+    while i < toks.len() && is_insn_prefix(toks[i]) { i += 1 }
+    if i >= toks.len() { return ("", "") }
+    let m = toks[i].clone()
+    let ops = if i + 1 < toks.len() { toks[i + 1].clone() } else { "" }
+    (m, ops)
+}
+
+// FP / x87 / MMX / SSE / AVX / AVX-512 / AMX mnemonic detection (AT&T syntax).
+pub fn is_fp_simd_mnemonic(m: str) -> bool {
+    if m.is_empty() { return false }
+    let b0 = m.byte(0)
+    // Every x87 mnemonic (fld, fstp, fnstcw, fldcw, fxsave, fxrstor, fwait, ...) starts with 'f';
+    // no integer mnemonic does.
+    if b0 == 102u8 { return true }
+    // AVX/AVX-512 (vmovdqu, vpxor, vzeroupper, ...) start with 'v'; verr/verw are integer.
+    if b0 == 118u8 { return !(m == "verr" || m == "verw") }
+    // AVX-512 mask ops (kmovw, kortestw, ...) start with 'k'.
+    if b0 == 107u8 { return true }
+    let exact: [str; 10] = ["emms", "wait", "ldmxcsr", "stmxcsr", "ldtilecfg", "sttilecfg", "tilerelease", "lddqu", "movd", "maskmovq"]
+    for e in exact {
+        if m == e { return true }
+    }
+    let prefixes: [str; 30] = [
+        "xsave", "xrstor", "tile", "cvt", "movss", "movsd", "movap", "movup", "movdq", "movhp",
+        "movlp", "movmsk", "movnt", "movsh", "movhl", "movlh", "sqrt", "rsqrt", "rcp", "comis",
+        "ucomis", "unpck", "shufp", "pshuf", "punpck", "pclmul", "aes", "sha1", "sha256", "blendp",
+    ]
+    for p in prefixes {
+        if m.starts_with(p) {
+            // movsl/movsq/movsw/movsb are integer string moves; movsd here is only the SSE form
+            // because AT&T prints the string form as movsl.
+            if p == "movnt" && m == "movnti" { return false }
+            return true
+        }
+    }
+    let sse_arith: [str; 26] = [
+        "addss", "addsd", "addps", "addpd", "subss", "subsd", "subps", "subpd", "mulss", "mulsd",
+        "mulps", "mulpd", "divss", "divsd", "divps", "divpd", "minss", "minsd", "maxss", "maxsd",
+        "andps", "andpd", "orps", "orpd", "xorps", "xorpd",
+    ]
+    for a in sse_arith {
+        if m == a { return true }
+    }
+    if m == "andnps" || m == "andnpd" || m == "pxor" || m == "por" || m == "pand" || m == "pandn" {
+        return true
+    }
+    false
+}
+
+// Register operands that imply FP/SIMD state.
+pub fn has_fp_simd_register(ops: str) -> bool {
+    if ops.contains("%xmm") || ops.contains("%ymm") || ops.contains("%zmm") || ops.contains("%tmm") || ops.contains("%st") {
+        return true
+    }
+    let pos: u64 = 0
+    while pos < ops.len() {
+        let found = try ops.find_from("%", pos)
+        let .Ok(idx) = found else { return false }
+        if idx + 2 < ops.len() {
+            let a = ops.byte(idx + 1)
+            let b = ops.byte(idx + 2)
+            // %mm0..%mm7
+            if a == 109u8 && b == 109u8 && idx + 3 < ops.len() {
+                let c = ops.byte(idx + 3)
+                if c >= 48u8 && c <= 55u8 { return true }
+            }
+            // %k0..%k7 (AVX-512 opmask)
+            if a == 107u8 && b >= 48u8 && b <= 55u8 { return true }
+        }
+        pos = idx + 1
+    }
+    false
 }
 
 priv fn contains_fp_or_simd_insn(line: str) -> bool {
-    let regs: [str; 12] = [
-        "%xmm",
-        "%ymm",
-        "%zmm",
-        "%mm0",
-        "%mm1",
-        "%mm2",
-        "%mm3",
-        "%mm4",
-        "%mm5",
-        "%mm6",
-        "%mm7",
-        "%st(",
-    ]
-    for r in regs {
-        if line.contains(r) { return true }
+    let fields = split_tabs(line)
+    if fields.len() < 3 {
+        return false
     }
-    let ops: [str; 23] = [
-        "movss",
-        "movsd",
-        "movaps",
-        "movups",
-        "movdqa",
-        "movdqu",
-        "pxor",
-        "xorps",
-        "xorpd",
-        "vzero",
-        "emms",
-        "fxsave",
-        "xsave",
-        "ldmxcsr",
-        "stmxcsr",
-        "fadd",
-        "fmul",
-        "fsub",
-        "fdiv",
-        "cvtsi",
-        "fild",
-        "fstp",
-        "fld",
-    ]
-    for op in ops {
-        if line.contains("\t$op") || line.contains(" $op") { return true }
-    }
+    let (m, _ops) = split_insn(fields[2])
+    if is_fp_simd_mnemonic(m) { return true }
+    if has_fp_simd_register(fields[2]) { return true }
     false
 }
 
@@ -81,6 +268,22 @@ priv fn has_neg_disp_before(line: str, idx: u64) -> bool {
     false
 }
 
+// Displacement before a "(" at idx: returns (present, negative, value).
+pub fn disp_before(line: str, idx: u64) -> (bool, bool, u64) {
+    let i = idx
+    while i > 0 {
+        let b = line.byte(i - 1)
+        let is_hex = (b >= 48u8 && b <= 57u8) || (b >= 97u8 && b <= 102u8) || (b >= 65u8 && b <= 70u8) || b == 120u8
+        if !is_hex { break }
+        i -= 1
+    }
+    if i == idx { return (false, false, 0u64) }
+    let (ok, v) = parse_hex(line[i..idx].clone())
+    if !ok { return (false, false, 0u64) }
+    let neg = i > 0 && line.byte(i - 1) == 45u8
+    (true, neg, v)
+}
+
 pub fn is_red_zone_access(line: str) -> bool {
     let pos: u64 = 0
     while pos < line.len() {
@@ -99,17 +302,56 @@ pub fn is_red_zone_access(line: str) -> bool {
     false
 }
 
-pub fn check_objdump(text: str) -> u64 fails { VerifyError } {
+// Largest negative displacement from %rbp on the line (0 when none).
+pub fn max_neg_rbp_disp(line: str) -> u64 {
+    let best: u64 = 0
+    let pos: u64 = 0
+    while pos < line.len() {
+        let found = try line.find_from("(%rbp", pos)
+        let .Ok(idx) = found else { return best }
+        let (present, neg, v) = disp_before(line, idx)
+        if present && neg && v > best { best = v }
+        pos = idx + 5
+    }
+    best
+}
+
+priv fn imm_to_rsp(ops: str) -> (bool, u64) {
+    // "$0x48,%rsp"
+    if !ops.starts_with("$") || !ops.ends_with(",%rsp") { return (false, 0u64) }
+    parse_hex(ops[1..(ops.len() - 5)].clone())
+}
+
+priv fn check_objdump(text: str) -> u64 fails { VerifyError } {
+    let (n, _f) = check_objdump_frames(text, DEFAULT_MAX_FRAME)?
+    n
+}
+
+// Per-function walk: FP/SIMD, red zone below %rsp, red zone below the frame via
+// %rbp (an access deeper than the pushes + sub allocated in the prologue),
+// dynamic stack adjustments, and a frame-size limit. Returns (insn_lines, max_frame).
+pub fn check_objdump_frames(text: str, max_frame: u64) -> (u64, u64) fails { VerifyError } {
     let insn_lines: u64 = 0
+    let biggest: u64 = 0
+    let func = ""
+    let fp_set = false
+    let prologue_open = false
+    let frame_bytes: u64 = 0
     for line in text.lines() {
         let trimmed = line.trim()
         if trimmed.is_empty() { continue }
-        if !trimmed.contains(":") { continue }
-        // Skip section/file headers
         if trimmed.contains("file format") || trimmed.starts_with("Disassembly of section") {
             continue
         }
-        // Only inspect instruction lines (containing a tab after address)
+        // Function header: "0000000000000010 <name>:"
+        if !line.starts_with(" ") && !line.contains("\t") && trimmed.ends_with(">:") {
+            func = trimmed.clone()
+            fp_set = false
+            prologue_open = true
+            frame_bytes = 0
+            continue
+        }
+        if !trimmed.contains(":") { continue }
         if !line.contains("\t") { continue }
         insn_lines += 1
         if contains_fp_or_simd_insn(line) {
@@ -118,8 +360,68 @@ pub fn check_objdump(text: str) -> u64 fails { VerifyError } {
         if is_red_zone_access(line) {
             fail .RedZoneAccess { line: trimmed }
         }
+        let fields = split_tabs(line)
+        if fields.len() < 3 { continue } // continuation of a long encoding
+        let (m, ops) = split_insn(fields[2])
+
+        // Dynamic stack: sub %reg,%rsp (alloca/VLA) or and $mask,%rsp (realignment).
+        if (m == "sub" || m == "subq") && ops.starts_with("%") && ops.ends_with(",%rsp") {
+            fail .DynamicStack { line: trimmed }
+        }
+        if (m == "and" || m == "andq") && ops.ends_with(",%rsp") {
+            fail .DynamicStack { line: trimmed }
+        }
+
+        if m == "mov" && ops == "%rsp,%rbp" {
+            fp_set = true
+            continue
+        }
+        let (is_sub_imm, sub_n) = if m == "sub" || m == "subq" { imm_to_rsp(ops) } else { (false, 0u64) }
+        if prologue_open {
+            if m == "push" || m == "pushq" {
+                if fp_set { frame_bytes += 8 }
+                continue
+            }
+            if is_sub_imm {
+                frame_bytes += sub_n
+                if frame_bytes > biggest { biggest = frame_bytes }
+                if frame_bytes > max_frame { fail .FrameTooLarge { func: func.clone(), bytes: frame_bytes, limit: max_frame } }
+                continue
+            }
+            if m == "nop" || m == "nopl" || m == "nopw" || m == "endbr64" { continue }
+            prologue_open = false
+            if frame_bytes > biggest { biggest = frame_bytes }
+        } else if is_sub_imm {
+            // Body adjustment (outgoing stack args): grows the usable frame.
+            frame_bytes += sub_n
+            if frame_bytes > biggest { biggest = frame_bytes }
+            if frame_bytes > max_frame { fail .FrameTooLarge { func: func.clone(), bytes: frame_bytes, limit: max_frame } }
+        }
+
+        let d = max_neg_rbp_disp(ops)
+        if d > 0 {
+            if !fp_set || d > frame_bytes {
+                fail .RedZoneAccess { line: trimmed }
+            }
+        }
     }
-    insn_lines
+    (insn_lines, biggest)
+}
+
+pub fn check_sections(text: str) fails { VerifyError } {
+    let names: [str; 7] = [".init_array", ".fini_array", ".preinit_array", ".ctors", ".dtors", ".tdata", ".tbss"]
+    for line in text.lines() {
+        let trimmed = line.trim()
+        if trimmed.is_empty() { continue }
+        for nm in names {
+            if trimmed.contains(" $nm ") || trimmed.contains("]$nm ") || trimmed.contains(" $nm\t") || trimmed.ends_with(" $nm") {
+                fail .ForbiddenSection { line: trimmed }
+            }
+            if trimmed.contains(".rela$nm") {
+                fail .ForbiddenSection { line: trimmed }
+            }
+        }
+    }
 }
 
 priv fn reloc_type_col(trimmed: str) -> str {
@@ -170,26 +472,43 @@ pub fn check_readelf_relocs(text: str) fails { VerifyError } {
     }
 }
 
+// Non-forge symbols every kernel object may import.
 pub fn is_allowed_undef(sym: str) -> bool {
     if sym.starts_with("__x86_indirect_thunk_") { return false }
     if sym == "__x86_return_thunk" { return true }
-    if sym.starts_with("forge_nv_") { return true }
     if sym == "memcpy" || sym == "memset" || sym == "memmove" { return true }
     false
 }
 
-pub fn check_nm_undef(text: str) -> u64 fails { VerifyError } {
+priv fn nm_symbol(trimmed: str) -> str {
+    if trimmed.starts_with("U ") {
+        trimmed[2..trimmed.len()].trim()
+    } else {
+        trimmed.clone()
+    }
+}
+
+// Undefined forge_nv_* symbols in `nm -u` output (callers resolve them against bridges).
+pub fn forge_undefs(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for line in text.lines() {
+        let trimmed = line.trim()
+        if trimmed.is_empty() { continue }
+        let sym = nm_symbol(trimmed)
+        if sym.starts_with("forge_nv_") { out.push(sym) }
+    }
+    out
+}
+
+pub fn check_nm_undef(text: str, allowed_forge: Set<str>) -> u64 fails { VerifyError } {
     let count: u64 = 0
     for line in text.lines() {
         let trimmed = line.trim()
         if trimmed.is_empty() { continue }
-        let sym = if trimmed.starts_with("U ") {
-            trimmed[2..trimmed.len()].trim()
-        } else {
-            trimmed.clone()
-        }
+        let sym = nm_symbol(trimmed)
         if sym.is_empty() { continue }
-        if !is_allowed_undef(sym) {
+        let ok = is_allowed_undef(sym) || (sym.starts_with("forge_nv_") && allowed_forge.contains(sym))
+        if !ok {
             fail .ForbiddenUndef { sym }
         }
         count += 1
@@ -197,9 +516,10 @@ pub fn check_nm_undef(text: str) -> u64 fails { VerifyError } {
     count
 }
 
-pub fn verify_kernel_object(objdump_text: str, reloc_text: str, nm_text: str) -> VerifySummary fails { VerifyError } {
-    let insn_lines = check_objdump(objdump_text)?
+pub fn verify_kernel_object(objdump_text: str, reloc_text: str, nm_text: str, sections_text: str, allowed_forge: Set<str>, max_frame: u64) -> VerifySummary fails { VerifyError } {
+    let (insn_lines, frame) = check_objdump_frames(objdump_text, max_frame)?
     check_readelf_relocs(reloc_text)?
-    let undef_count = check_nm_undef(nm_text)?
-    VerifySummary { undef_count, insn_lines }
+    check_sections(sections_text)?
+    let undef_count = check_nm_undef(nm_text, allowed_forge)?
+    VerifySummary { undef_count, insn_lines, max_frame: frame }
 }

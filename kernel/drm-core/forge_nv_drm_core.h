@@ -89,7 +89,6 @@ FORGE_DRM_STATIC_ASSERT(sizeof(struct forge_nv_scanout_ring) == 576, "ScanoutRin
 extern s32 forge_nv_drm_eval_commit(u32 async_flip, u32 vrr, u32 width, u32 height,
 				    u32 refresh_mhz, u32 hdr_eotf,
 				    struct forge_nv_commit_plan *out);
-extern u32 forge_nv_drm_vblank_gate(u32 event, u32 cur_waiters, u32 async_active);
 extern u32 forge_nv_drm_fence_alloc(struct forge_nv_fence_timeline_slab *slab,
 				    u64 initial_point);
 extern s32 forge_nv_drm_fence_signal(struct forge_nv_fence_timeline_slab *slab,
@@ -105,8 +104,6 @@ extern s32 forge_nv_drm_scanout_latest(const struct forge_nv_scanout_ring *ring,
 				       struct forge_nv_scanout_snapshot *out);
 extern s32 forge_nv_drm_stats_snapshot(const struct forge_nv_scanout_ring *ring,
 				       struct forge_nv_flip_stats *out);
-extern void forge_nv_drm_note_vblank_suppressed(struct forge_nv_scanout_ring *ring);
-extern void forge_nv_drm_note_export(struct forge_nv_scanout_ring *ring);
 extern void forge_nv_drm_note_syncobj_fast(struct forge_nv_scanout_ring *ring);
 extern u64 forge_nv_drm_ccd1_cpu_mask(void);
 

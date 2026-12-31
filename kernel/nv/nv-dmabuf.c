@@ -1872,7 +1872,7 @@ nv_dma_buf_export(
 
     if (status == NV_OK)
     {
-        forge_nv_os_note_dmabuf_export(&g_forge_nv_stats);
+        forge_nv_stats_note_dmabuf_export();
     }
 
     return status;

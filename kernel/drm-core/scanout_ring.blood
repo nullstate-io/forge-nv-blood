@@ -110,15 +110,9 @@ pub fn stats_snapshot(ring: ScanoutRing, mut out: FlipStats) -> i32 {
     DRM_CORE_OK
 }
 
-@overflow(wrap)
-pub fn note_vblank_suppressed(mut ring: ScanoutRing) {
-    ring.stats.vblank_suppressed = ring.stats.vblank_suppressed + 1u64
-}
-
-@overflow(wrap)
-pub fn note_export(mut ring: ScanoutRing) {
-    ring.stats.scanout_exports = ring.stats.scanout_exports + 1u64
-}
+// FlipStats.vblank_suppressed and .scanout_exports stay in the layout for the
+// FLIP_STATS ABI but are always 0: the vblank gate (H-2) and the scanout export
+// ioctl (H-1) were removed from the public build.
 
 @overflow(wrap)
 pub fn note_syncobj_fast(mut ring: ScanoutRing) {

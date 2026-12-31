@@ -321,7 +321,6 @@ rm -rf "$LINK_DIR"
 mkdir -p "$LINK_DIR"
 cp "$REPO_DIR/kernel/modeset/forge_nv_modeset_shim.c" "$LINK_DIR/"
 cp "$REPO_DIR/kernel/modeset/forge_nv_core.o_shipped" "$LINK_DIR/"
-cp "$REPO_DIR/kernel/modeset-core/forge_nv_modeset_core.o_shipped" "$LINK_DIR/"
 cp "$REPO_DIR/kernel/modeset/stock_nvidia.symvers" "$LINK_DIR/"
 cp "$PRUNED_OBJ" "$LINK_DIR/nv-modeset-kernel.o_shipped"
 
@@ -329,7 +328,7 @@ cat > "$LINK_DIR/Kbuild" << "KBUILD"
 NVSRC := /usr/src/nvidia-620.70.10
 
 obj-m := nvidia-modeset.o
-nvidia-modeset-y := forge_nv_modeset_shim.o forge_nv_core.o forge_nv_modeset_core.o nv-modeset-kernel.o
+nvidia-modeset-y := forge_nv_modeset_shim.o forge_nv_core.o nv-modeset-kernel.o
 
 ccflags-y += -I$(NVSRC)/nvidia-modeset -I$(NVSRC)/common/inc
 ccflags-y += -DNV_KERNEL_INTERFACE_LAYER -DNV_LINUX
@@ -337,10 +336,6 @@ ccflags-y += -DNV_VERSION_STRING=\"620.70.10\"
 ccflags-y += -UDEBUG -U_DEBUG -DNDEBUG -DNV_BUILD_MODULE_INSTANCES=0
 
 $(obj)/forge_nv_core.o: $(src)/forge_nv_core.o_shipped
-	cp $< $@
-	printf "savedcmd_%s := cp %s %s\n" $@ $< $@ > $(dir $@).$(notdir $@).cmd
-
-$(obj)/forge_nv_modeset_core.o: $(src)/forge_nv_modeset_core.o_shipped
 	cp $< $@
 	printf "savedcmd_%s := cp %s %s\n" $@ $< $@ > $(dir $@).$(notdir $@).cmd
 

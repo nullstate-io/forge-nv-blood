@@ -28,6 +28,37 @@ static uint32_t g_min_width = 0u;
 static uint32_t g_target_fps = 0u;
 static char g_sock_path[108];
 
+typedef struct {
+    uint64_t key;
+    uint64_t next_gipa;
+    uint64_t next_destroy;
+    uint64_t next_pdpa;
+} forge_inst_ovf_t;
+
+typedef struct {
+    uint64_t key;
+    uint64_t next_gdpa;
+    uint64_t next_destroy;
+    uint64_t next_create_sc;
+    uint64_t next_destroy_sc;
+    uint64_t next_present;
+} forge_dev_ovf_t;
+
+static forge_inst_ovf_t *g_inst_ovf = NULL;
+static size_t g_inst_ovf_cap = 0u;
+static uint32_t g_inst_ovf_oom = 0u;
+static uint64_t g_inst_fb_gipa = 0u;
+static uint64_t g_inst_fb_destroy = 0u;
+
+static forge_dev_ovf_t *g_dev_ovf = NULL;
+static size_t g_dev_ovf_cap = 0u;
+static uint32_t g_dev_ovf_oom = 0u;
+static uint64_t g_dev_fb_gdpa = 0u;
+static uint64_t g_dev_fb_destroy = 0u;
+static uint64_t g_dev_fb_create_sc = 0u;
+static uint64_t g_dev_fb_destroy_sc = 0u;
+static uint64_t g_dev_fb_present = 0u;
+
 __attribute__((constructor))
 static void forge_present_ctor(void) {
     const char *en = getenv("FORGE_PRESENT_CAPTURE");
@@ -91,7 +122,158 @@ uint64_t forge_present_clock_ns(void) {
 void forge_present_anchor_reset(void) {
     (void)pthread_mutex_lock(&g_forge_present_lock);
     memset(g_forge_present_state, 0, sizeof(g_forge_present_state));
+    free(g_inst_ovf);
+    g_inst_ovf = NULL;
+    g_inst_ovf_cap = 0u;
+    g_inst_ovf_oom = 0u;
+    g_inst_fb_gipa = 0u;
+    g_inst_fb_destroy = 0u;
+    free(g_dev_ovf);
+    g_dev_ovf = NULL;
+    g_dev_ovf_cap = 0u;
+    g_dev_ovf_oom = 0u;
+    g_dev_fb_gdpa = 0u;
+    g_dev_fb_destroy = 0u;
+    g_dev_fb_create_sc = 0u;
+    g_dev_fb_destroy_sc = 0u;
+    g_dev_fb_present = 0u;
     (void)pthread_mutex_unlock(&g_forge_present_lock);
+}
+
+/* Overflow dispatch tables (called under g_forge_present_lock when static 8-slot .bss table is full). */
+void forge_present_inst_ovf_put(uint64_t key, uint64_t next_gipa, uint64_t next_destroy, uint64_t next_pdpa) {
+    if (key == 0u) return;
+    size_t free_idx = g_inst_ovf_cap;
+    for (size_t i = 0; i < g_inst_ovf_cap; i++) {
+        if (g_inst_ovf[i].key == key) {
+            g_inst_ovf[i].next_gipa = next_gipa;
+            g_inst_ovf[i].next_destroy = next_destroy;
+            g_inst_ovf[i].next_pdpa = next_pdpa;
+            return;
+        }
+        if (free_idx == g_inst_ovf_cap && g_inst_ovf[i].key == 0u) {
+            free_idx = i;
+        }
+    }
+    if (free_idx == g_inst_ovf_cap) {
+        size_t new_cap = (g_inst_ovf_cap == 0u) ? 16u : (g_inst_ovf_cap * 2u);
+        forge_inst_ovf_t *grown = (forge_inst_ovf_t *)realloc(g_inst_ovf, new_cap * sizeof(forge_inst_ovf_t));
+        if (!grown) {
+            g_inst_ovf_oom = 1u;
+            g_inst_fb_gipa = next_gipa;
+            g_inst_fb_destroy = next_destroy;
+            return;
+        }
+        memset(grown + g_inst_ovf_cap, 0, (new_cap - g_inst_ovf_cap) * sizeof(forge_inst_ovf_t));
+        g_inst_ovf = grown;
+        free_idx = g_inst_ovf_cap;
+        g_inst_ovf_cap = new_cap;
+    }
+    g_inst_ovf[free_idx].key = key;
+    g_inst_ovf[free_idx].next_gipa = next_gipa;
+    g_inst_ovf[free_idx].next_destroy = next_destroy;
+    g_inst_ovf[free_idx].next_pdpa = next_pdpa;
+}
+
+uint64_t forge_present_inst_ovf_get_gipa(uint64_t key) {
+    if (key == 0u) return 0u;
+    for (size_t i = 0; i < g_inst_ovf_cap; i++) {
+        if (g_inst_ovf[i].key == key) {
+            return g_inst_ovf[i].next_gipa;
+        }
+    }
+    return g_inst_ovf_oom ? g_inst_fb_gipa : 0u;
+}
+
+uint64_t forge_present_inst_ovf_remove(uint64_t key) {
+    if (key == 0u) return 0u;
+    for (size_t i = 0; i < g_inst_ovf_cap; i++) {
+        if (g_inst_ovf[i].key == key) {
+            uint64_t nd = g_inst_ovf[i].next_destroy;
+            memset(&g_inst_ovf[i], 0, sizeof(forge_inst_ovf_t));
+            return nd;
+        }
+    }
+    return g_inst_ovf_oom ? g_inst_fb_destroy : 0u;
+}
+
+void forge_present_dev_ovf_put(uint64_t key, uint64_t next_gdpa, uint64_t next_destroy,
+                               uint64_t next_create_sc, uint64_t next_destroy_sc, uint64_t next_present) {
+    if (key == 0u) return;
+    size_t free_idx = g_dev_ovf_cap;
+    for (size_t i = 0; i < g_dev_ovf_cap; i++) {
+        if (g_dev_ovf[i].key == key) {
+            g_dev_ovf[i].next_gdpa = next_gdpa;
+            g_dev_ovf[i].next_destroy = next_destroy;
+            g_dev_ovf[i].next_create_sc = next_create_sc;
+            g_dev_ovf[i].next_destroy_sc = next_destroy_sc;
+            g_dev_ovf[i].next_present = next_present;
+            return;
+        }
+        if (free_idx == g_dev_ovf_cap && g_dev_ovf[i].key == 0u) {
+            free_idx = i;
+        }
+    }
+    if (free_idx == g_dev_ovf_cap) {
+        size_t new_cap = (g_dev_ovf_cap == 0u) ? 16u : (g_dev_ovf_cap * 2u);
+        forge_dev_ovf_t *grown = (forge_dev_ovf_t *)realloc(g_dev_ovf, new_cap * sizeof(forge_dev_ovf_t));
+        if (!grown) {
+            g_dev_ovf_oom = 1u;
+            g_dev_fb_gdpa = next_gdpa;
+            g_dev_fb_destroy = next_destroy;
+            g_dev_fb_create_sc = next_create_sc;
+            g_dev_fb_destroy_sc = next_destroy_sc;
+            g_dev_fb_present = next_present;
+            return;
+        }
+        memset(grown + g_dev_ovf_cap, 0, (new_cap - g_dev_ovf_cap) * sizeof(forge_dev_ovf_t));
+        g_dev_ovf = grown;
+        free_idx = g_dev_ovf_cap;
+        g_dev_ovf_cap = new_cap;
+    }
+    g_dev_ovf[free_idx].key = key;
+    g_dev_ovf[free_idx].next_gdpa = next_gdpa;
+    g_dev_ovf[free_idx].next_destroy = next_destroy;
+    g_dev_ovf[free_idx].next_create_sc = next_create_sc;
+    g_dev_ovf[free_idx].next_destroy_sc = next_destroy_sc;
+    g_dev_ovf[free_idx].next_present = next_present;
+}
+
+uint64_t forge_present_dev_ovf_get(uint64_t key, uint32_t field) {
+    if (key == 0u) return 0u;
+    for (size_t i = 0; i < g_dev_ovf_cap; i++) {
+        if (g_dev_ovf[i].key == key) {
+            switch (field) {
+                case 0u: return g_dev_ovf[i].next_gdpa;
+                case 1u: return g_dev_ovf[i].next_destroy;
+                case 2u: return g_dev_ovf[i].next_create_sc;
+                case 3u: return g_dev_ovf[i].next_destroy_sc;
+                case 4u: return g_dev_ovf[i].next_present;
+                default: return 0u;
+            }
+        }
+    }
+    if (!g_dev_ovf_oom) return 0u;
+    switch (field) {
+        case 0u: return g_dev_fb_gdpa;
+        case 1u: return g_dev_fb_destroy;
+        case 2u: return g_dev_fb_create_sc;
+        case 3u: return g_dev_fb_destroy_sc;
+        case 4u: return g_dev_fb_present;
+        default: return 0u;
+    }
+}
+
+uint64_t forge_present_dev_ovf_remove(uint64_t key) {
+    if (key == 0u) return 0u;
+    for (size_t i = 0; i < g_dev_ovf_cap; i++) {
+        if (g_dev_ovf[i].key == key) {
+            uint64_t nd = g_dev_ovf[i].next_destroy;
+            memset(&g_dev_ovf[i], 0, sizeof(forge_dev_ovf_t));
+            return nd;
+        }
+    }
+    return g_dev_ovf_oom ? g_dev_fb_destroy : 0u;
 }
 
 int32_t forge_present_ipc_connect(void) {
@@ -103,6 +285,14 @@ int32_t forge_present_ipc_connect(void) {
     size_t plen = strnlen(g_sock_path, sizeof(addr.sun_path) - 1u);
     memcpy(addr.sun_path, g_sock_path, plen);
     if (connect(fd, (struct sockaddr *)&addr, sizeof(addr)) != 0) {
+        close(fd);
+        return -1;
+    }
+    /* Verify server peer owns the same effective UID before passing frame FDs (audit M-10). */
+    struct ucred cred;
+    socklen_t clen = sizeof(cred);
+    if (getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &cred, &clen) != 0 ||
+        clen != sizeof(cred) || cred.uid != geteuid()) {
         close(fd);
         return -1;
     }

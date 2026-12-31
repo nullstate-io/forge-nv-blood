@@ -1,109 +1,93 @@
 # Forge RTX 5090 Benchmark Table (Stock vs Tuned Stock vs Stage 2A vs Final Stage 2B+3)
 
+Created by **Ian Miles** and **Antigravity**.
+
 Hardware: AMD Ryzen 9 9950X3D (CCD0 V-Cache `0-7,16-23`, CCD1 frequency `8-15,24-31`), 62 GiB DDR5, NVIDIA GeForce RTX 5090 (`GB202`, `10de:2b85`, 32 GiB BAR1, PCIe Gen 5 x16), ASUS PA32UCDM `3840x2160 @ 240.004 Hz` (`ColorSpace=1`, `ColorRange=1`), Ubuntu 24.04.5 LTS, kernel `7.0.0-44-generic`, driver ABI `620.70.10`.
 
-All primary gaming workloads report `n=3` medians across identical settings (`fps_limit=0`, `bench/mangohud-bench.conf`). Sources: `baseline/runs/final/FINAL-BENCH-TABLE.md`, `baseline/runs/final/aggregate.json`, `baseline/runs/final-zc*/`, `baseline/runs/final-moonlight/`, `baseline/runs/stage4-soak/`, and `baseline/runs/stage4-siege-final.json`.
+**Methodology and fairness note:** All benchmarks below ran on the Blood `0.0.26` build with tuned workstation settings (`600 W` power limit, CCD1 IRQ/kthread pinning), matching **Tuned Stock** rather than plain `500 W` unpinned **Stock**. Compare Final against **both** Stock and Tuned Stock; **Final vs Tuned Stock** is the fair driver-to-driver comparison. Every row uses the **same measuring tool on both sides**, reports `n=3` medians with `[min to max]` spread unless noted, and labels differences inside overlapping run-to-run ranges as **no measurable change**. Averages and 1%/0.1% lows reproduce exactly from raw MangoHud CSVs via `bench/frametimes.py`; `p99`/`p99.9` use linear interpolation (within ~`0.1 ms` of `metrics.json`).
 
-## 1. Local Gaming Matrix (`n=3` Medians, Side by Side)
+## 1. Local Gaming Matrix (`n=3` Medians `[min to max]`, MangoHud Unless Noted)
 
-| Workload | Stock Avg | Tuned Avg | Stage 2A Avg | Final Avg | Final 1% / 0.1% Low | Final p99 / p99.9 (ms) | Final GPU W | Delta Final vs Stock |
-|---|---:|---:|---:|---:|---:|---:|---:|---|
-| `e33_traversal` (UE5, Lumière terrace, clean) | `97.61` | `97.28` | `97.78` | **`98.45`** | `78.98` / `70.55` | `12.141` / `13.543` | `460.3` | **+0.9%** avg vs Stock (**+1.2%** vs Tuned) |
-| `cp2077_1080p_low` (CPU-bound tail) | `240.86` | `236.47` | `237.03` | **`242.71`** | `148.54` / `90.09` | `5.811` / `7.179` | `337.5` | **+0.8%** avg vs Stock (**+2.6%** vs Tuned); p99.9 `7.179` vs Stock `7.564` |
-| `cp2077_ian` (4K240 DLSS Auto) | `166.17` | `180.95` | `167.33` | **`166.44`** | `110.00` / `73.52` | `8.201` / `10.035` | `442.9` | **+0.2%** avg vs Stock (crowd variance bimodal across configs) |
-| `doom_tda_bench` (`m2_hebeth` raw JSON) | `94.85` (live) | N/A | `96.30` | **`99.61`** | **`76.82`** / **`70.94`** | **`12.548`** / **`13.541`** | N/A | **+5.0%** avg vs Stock live, **+3.4%** vs Stage 2A (`102.73` GPU / `259.91` CPU FPS) |
-| `vkcube_present_immediate` (synthetic) | `26,538.58` | `22,799.65` | `23,083.39` | **`25,911.61`** | **`16,288.25`** / **`6,262.05`** | `0.042` / **`0.087`** | `130.7` | **-2.4%** avg vs Stock (`vblank=N` on Stock), **+13.6%** vs Tuned |
-| `vkcube_present_fifo` (4K240 lock) | `240.01` | `240.01` | `240.01` | `240.01` | `207.36` / `158.35` | `4.316` / `5.760` | `48.7` | `0.0%` avg lock |
-| `cp2077_ian_stream` (Stage 2A Sunshine ref) | `153.13` | `153.21` | **`171.54`** | See §3 | See §3 | See §3 | `459.5` (2A) | Stage 2A **+12.0%** avg vs Stock Sunshine; Final measured on Blood zero-copy in §2 and §3 |
+| Workload | Stock (500 W, unpinned) | Tuned Stock (600 W, pinned) | Stage 2A (600 W, pinned) | Final (600 W, pinned) | Final vs Stock | Final vs Tuned Stock |
+| --- | ---: | ---: | ---: | ---: | --- | --- |
+| `doom_tda_bench` (`m2_hebeth` JSON avg) | `94.80` (`n=2`: `94.74, 94.85`) | not measured (JSON) | `96.30` `[94.44 to 96.79]` | **`99.61`** `[99.42 to 99.90]` | **+5.1%**, outside spread (500 W vs 600 W) | unknown (MangoHud: Tuned `+2.3%` over Stock) |
+| `doom_tda_bench` (JSON 1% / 0.1% low) | `71.41 / 64.86` (02:58 run) | not measured | `71.86 / 66.69` | `76.82 / 70.94` | `+7.6% / +9.4%` | unknown |
+| `cp2077_ian` (4K DLSS avg) | `166.17` `[165.26 to 179.68]` | `180.95` `[162.30 to 181.13]` | `167.33` `[160.47 to 177.76]` | `166.44` `[159.48 to 172.52]` | `+0.2%`, no measurable change | **`-8.0%`**, ranges overlap |
+| `cp2077_ian` (4K DLSS 0.1% low) | `83.01` `[71.87 to 93.70]` | `83.64` `[82.36 to 90.84]` | `82.62` `[66.04 to 88.80]` | **`73.52`** `[69.24 to 74.84]` | `-11.4%`, no measurable change | **`-12.1%` regression (no overlap)** |
+| `cp2077_1080p_low` (avg) | `240.86` `[240.45 to 242.67]` | `236.47` `[236.09 to 240.15]` | `237.03` `[236.13 to 238.75]` | `242.71` `[242.38 to 242.72]` | `+0.8%`, no measurable change | `+2.6%`, outside spread |
+| `cp2077_1080p_low` (0.1% low) | `83.42` `[81.21 to 85.68]` | `118.18` `[95.98 to 128.30]` | `108.58` `[91.25 to 118.15]` | `90.09` `[84.83 to 119.30]` | `+8.0%`, no measurable change | `-23.8%`, no measurable change (noisy) |
+| `e33_traversal` (UE5 avg) | `97.61` `[97.36 to 98.20]` | `97.28` `[97.09 to 99.44]` | `97.78` `[96.68 to 98.58]` | `98.45` `[97.37 to 98.92]` | `+0.9%`, no measurable change | `+1.2%`, no measurable change |
+| `vkcube_present_immediate` (synthetic avg) | `26,538.58` `[26,085.84 to 26,867.65]` | `22,799.65` `[19,027.31 to 23,162.39]` | `23,083.39` `[20,625.09 to 24,226.77]` | `25,911.61` `[25,880.77 to 25,973.76]` | **`-2.4%`**, outside spread | `+13.6%`, outside spread |
+| `vkcube_present_fifo` (4K240 avg / 0.1% low) | `240.01` / `177.81` `[164.22 to 178.85]` | `240.01` / `172.76` `[168.46 to 186.53]` | `240.01` / `176.74` `[166.84 to 186.75]` | `240.01` / `158.35` `[158.33 to 178.80]` | `-10.9%` 0.1% low, no measurable change | `-8.3%` 0.1% low, no measurable change |
 
-Note on `doom_tda_bench`: MangoHud `aggregate.json` reports `94.72` (Stock), `96.91` (Tuned), `95.84` (Stage 2A), and `N/A` (Final) because the MangoHud capture window included level load dips. The raw built-in `m2_hebeth` JSON (`n=3`) excludes load screens and records Final `99.61 FPS` (`1% 76.82`, `0.1% 70.94`, `p99 12.548 ms`, `p99.9 13.541 ms`, GPU `102.73 FPS`, CPU `259.91 FPS`) vs Stage 2A `96.30 FPS` (`1% 71.86`, `0.1% 66.69`, `p99 13.380 ms`, `p99.9 14.645 ms`, GPU `100.51 FPS`, CPU `256.16 FPS`).
+Notes on local rows:
+- **`doom_tda_bench`:** Earlier drafts compared Final built-in JSON (`99.61`) against Stock MangoHud (`94.72`, `+5.2%`), which mixes tools. MangoHud `n=3` values were Stock `94.72 [93.89 to 95.24]` (`499.4 W` `SW Power Cap`), Tuned Stock `96.91 [96.06 to 97.19]` (`+2.3%`, `549.8 W`), Stage 2A `95.84 [93.94 to 96.32]` (included a 2 s load dip), and Final `N/A`. Final JSON also logged `102.73` GPU FPS, `259.91` CPU FPS, `12.548 ms` p99, and `13.541 ms` p99.9.
+- **`vkcube_present_immediate`:** Synthetic microbenchmark (~`0.04 ms` frametimes). Stock ran `vblank=N` while Tuned Stock and Stage 2A ran `vblank=Y`. Final 1% low (`16,288.25 [15,699.41 to 18,275.04]`) overlaps Stock (`14,771.27 [12,229.66 to 16,095.60]`); 0.1% low (`6,262.05 [5,585.86 to 6,602.55]`) is above Stock (`5,095.03 [5,074.72 to 5,234.91]`, ~`0.16 ms` frametimes).
+- **`vkcube_present_mailbox`:** Unsupported on X11 (`620.70.10`) across all configurations.
 
-## 2. Final Stage 3 Blood Zero-Copy (`vk-forge-present` -> `forge-nvenc` -> `forge-stream`)
+## 2. Capture and Encode Overhead Test (No Moonlight Client, `final-zc*`)
 
-| Artifact / Profile | Runs | Avg FPS | 1% / 0.1% Low | p99 / p99.9 (ms) | GPU W / Util / Enc | Encode Avg / p99 (ms) | `p2b` Avg / p99 (ms) |
-|---|---:|---:|---:|---:|---:|---:|---:|
-| `final-zc` (`cp2077_ian`, 4K120 AV1 10-bit HDR, 80 Mbps) | `3` | **`167.07`** | `112.04` / `76.71` | `8.011` / `9.727` | `449.2 W` / `95%` / `10%` | **`2.614`** / `2.899` | **`6.229`** / `13.841` |
-| `final-zc-av1-240` (`cp2077_ian`, 4K240 AV1 10-bit HDR, 100 Mbps) | `1` | `155.19` | `107.75` / `71.11` | `8.441` / `9.708` | `423.7 W` / `89%` / `11%` | **`2.425`** / `2.900` | **`4.757`** / `9.197` |
-| `final-zc-hevc-120` (`cp2077_ian`, 4K120 HEVC Main 10, 80 Mbps) | `1` | `154.23` | `106.77` / `83.95` | `8.776` / `9.871` | `411.7 W` / `86%` / `17%` | `4.076` / `4.371` | `11.316` / `19.209` |
+These runs measure `vk-forge-present` (one GPU-side `vkCmdCopyImage` to exportable linear `OPAQUE_FD` VRAM images, no host RAM copies, `gpu_copy_enc_avg_ms = 0.000`) plus `forge-nvenc` with **no Moonlight client draining `/forge-stream-ring`** (for `final-zc`, `8,183` of `8,515` frames were dropped in the ring with one forced IDR each). Compare against `final/cp2077_ian` (`166.44 FPS` without capture), not against Stock streaming to a live client (`153.13`).
 
-All three runs operated in pure zero-copy VRAM mode (`gpu_copy_enc_avg_ms = 0.000`, `protocol_version = 2`, `out_bit_depth = 10`, `P1`, `multipass = disabled`, `spatial_aq = false`, `temporal_aq = false`). Range for `final-zc` (`n=3`): `164.61` to `172.49 FPS` (median `167.07`, **+9.1%** vs Stock Sunshine `153.13 FPS`).
+| Profile (`cp2077_ian`, 8-bit SDR input -> 10-bit stream) | `n` | MangoHud Avg FPS `[spread]` | 1% / 0.1% Low | p99 / p99.9 (ms) | Encode Avg / p99 (ms) | `p2b` Avg / p99 (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `final-zc` (4K120 AV1 10-bit, 80 Mbps, no client) | `3` | `167.07` `[164.61 to 172.49]` | `112.04` / `76.71` | `8.011` / `9.727` | `2.614` / `2.899` | `6.229` / `13.841` |
+| `final-zc-av1-240` (4K240 AV1 10-bit, 100 Mbps, no client) | `1` | `155.19` | `107.75` / `71.11` | `8.441` / `9.708` | `2.425` / `2.900` | `4.757` / `9.197` |
+| `final-zc-hevc-120` (4K120 HEVC Main 10, 80 Mbps, no client) | `1` | `154.23` | `106.77` / `83.95` | `8.776` / `9.871` | `4.076` / `4.371` | `11.316` / `19.209` |
 
-## 3. Live Helios <-> Forge Moonlight Telemetry (`final-moonlight` vs Earlier Baselines)
+## 3. Live Helios Moonlight Streaming (`cp2077_ian`, 4K120 AV1 80 Mbps)
 
-| Config / Mode | Game Avg FPS | Net FPS / Decode FPS | Net Drop % | Jitter Drop % | Net Lat (ms) | Decode (ms) | Queue Delay (ms) | Render (ms) | 10-bit HDR |
-|---|---:|---:|---:|---:|---:|---:|---:|---:|---|
-| Stock `620.70.10` (`cp2077_ian_stream`, 4K120 AV1 80 Mbps) | `153.13` | N/A | `0.33%` | `0.63%` | `1` | `5.74` | `6.86` | `0.18` | No (8-bit) |
-| Tuned Stock (`cp2077_ian_stream`, 4K120 AV1 80 Mbps) | `153.21` | N/A | `0.44%` | `1.53%` | `1` | `6.43` | `11.79` | `0.21` | No (8-bit) |
-| Stage 2A Blood (`cp2077_ian_stream`, 4K120 AV1 80 Mbps) | `171.54` | N/A | **`0.00%`** | `1.51%` | `1` | `3.36` | `9.90` | `0.23` | No (8-bit) |
-| Final `4K120 AV1 10-bit` (`cp2077_ian`, `MAX_FPS=120`, `n=3`) | **`163.58`** | `116.94` / `116.94` | **`0.00%`** | `2.53%` | `1` | **`2.66`** | `12.39` | `0.18` | **Yes (10-bit)** |
-| Final `4K120 AV1 10-bit` (`cp2077_ian`, `MAX_FPS=240`, `n=1`) | `118.64` | `118.12` / `118.12` | **`0.00%`** | `1.61%` | `1` | `2.91` | `7.46` | `0.19` | **Yes (10-bit)** |
-| Final `4K240 AV1 10-bit` (`vkcube` 500x500, 100 Mbps) | `240` lock | **`239.99`** / **`239.99`** | **`0.00%`** | `4.95%` | `1` | **`2.23`** | `5.30` | `0.12` | **Yes (10-bit)** |
-| Final `4K120 HEVC Main 10` (`vkcube` 500x500, 80 Mbps) | `120+` | **`120.02`** / **`120.02`** | **`0.00%`** | **`0.05%`** | `1` | **`2.39`** | **`0.55`** | `0.19` | **Yes (10-bit)** |
+Game FPS uses Cyberpunk 2077's built-in benchmark (`summary.json`, `n=3` medians) on every row so all configs use the same measuring tool. Client decode time is measured on the Helios Mac receiver and reflects bitstream and client load rather than the Forge driver alone.
 
-Game FPS range for `cp2077_ian_4k120_av1_120cap` (`n=3`): `161.69`, **`163.58`**, `165.15 FPS` (all runs `minFps 137.64` to `140.85`, `maxFps 206.39` to `209.49`). Running the same 4K120 AV1 path with `MAX_FPS=240` (`n=1`, `run-2`) recorded `118.64 FPS` (`min 81.31`, `max 165.69`) due to frame pacing / encoder contention against the mismatched cap.
+| Config / Mode | `n` | In-Game FPS (`summary.json`) | Pipeline & Path Active | Net Drop % / Jitter Drop % | Decode / Queue / Render (ms) |
+| --- | ---: | ---: | --- | ---: | ---: |
+| Stock `620.70.10` | `3` | `148.51` `[146.67 to 148.63]` | Sunshine NvFBC, 8-bit AV1 (`-9.7%` vs `164.40` unstreamed) | `0.33%` / `0.63%` | `5.74` / `6.86` / `0.18` |
+| Tuned Stock | `3` | `151.69` `[151.12 to 159.51]` | Sunshine NvFBC, 8-bit AV1 | `0.44%` / `1.53%` | `6.43` / `11.79` / `0.21` |
+| Stage 2A (rerun with Moonlight logs) | `3` | `157.88` `[143.79 to 157.94]` | Sunshine NvFBC, 8-bit AV1, `CAP_SYS_NICE` (MangoHud median `159.80`, `+4.4%` vs Stock) | `0.00%` / `1.51%` | `3.36` / `9.90` / `0.23` |
+| **Final (`MAX_FPS=120`)** | `3` | **`163.58`** `[161.69 to 165.15]` | Blood capture (~73% of session, ~236 s of ~322 s) + NvFBC fallback, 10-bit AV1 of 8-bit SDR source (`-0.3%` vs `164.08` unstreamed; **`+10.1%` vs Stock, `+7.8%` vs Tuned**) | `0.00%` / `2.53%` | `2.66` / `12.39` / `0.18` |
+| Final (`MAX_FPS=240`, stalled) | `1` | `118.64` | Bypass active `83 s` (`332` frames written, then ring stalled); mostly NvFBC fallback; cause not isolated | `0.00%` / `1.61%` | `2.91` / `7.46` / `0.19` |
+
+Notes on streaming sessions:
+- **Stage 2A correction:** The earlier `171.54 FPS` (`+12.0%`) figure came from mixing 18:19 MangoHud CSVs (`metrics.json`) with 20:07 rerun metadata and Moonlight logs. The table above reports the consistent 20:07 rerun (`157.88` in-game, `159.80` MangoHud), which also ran with `CAP_SYS_NICE` while Stock and Tuned Stock did not.
+- **4K240 AV1 and 4K120 HEVC Main 10 Moonlight sessions (excluded from Blood-path claims):** Both sessions ran `Screencasting with NvFBC` in `forge-sunshine-blood` (patched Sunshine NvFBC + CUDA P010 conversion, `0.00%` net drops, `2.23 ms` / `2.39 ms` decode) because the `500x500` `vkcube` producer did not match the 4K stream. The Blood capture path was not exercised in those two runs.
+- **10-bit SDR vs HDR10:** Live `nvenc*.json` shows `input_fmt: ARGB` (8-bit SDR from Xorg, `ms_hdr_enabled=0`). `forge-nvenc` forces HDR10 (BT.2020/PQ) signaling whenever output is 10-bit, so the stream carries 8-bit SDR content with HDR10 tags.
+- **`120`-cap NVENC counters (`nvenc-4k120-av1-120cap.json`):** `9,172` published, `24` overwritten, `7,464` skipped_pace, `9,148` encoded and written, `0` dropped in ring, `1` forced IDR, encode avg `2.850 ms`, p99 `3.081 ms`.
 
 ## 4. Two-Hour Live Soak Summary (`baseline/runs/stage4-soak/`)
 
-| Metric | Value | Threshold / Status |
-|---|---:|---|
-| Verdict / Duration / Samples | **`PASS`** / `7,197.82 s` (`2.0 h`) / `1,417` | `0` reasons, uninterrupted |
-| Phases (`split_min = 60.0`) | `4K120_10bit_HDR_AV1` -> `4K240_10bit_HDR_AV1` | `nvenc` phase 1: `9,597` frames (`avg 2.010 ms`, `p99 2.952 ms`); phase 2: `9,586` frames (`avg 2.019 ms`, `p99 2.943 ms`) |
-| Hour 1 vs Hour 2 FPS | `116.48` -> `115.86` (**-0.53%**) | Limit `-5.0%` (**PASS**) |
-| Hour 1 vs Hour 2 p99 frametime | `9.685 ms` -> `9.536 ms` (**-1.54%**) | Limit `+5.0%` (**PASS**) |
-| VRAM slope | `-533.44 MiB/hr` (`1,139` -> `8,580 MiB` active) | Limit `+10.0 MiB/hr` (**PASS**) |
-| `ref_slab_used` delta / peak | **`0`** (`34` -> `34`, peak `34`) | Limit `+4` (**PASS**) |
-| Kernel module RSS delta | **`0 B`** (`12,718,080` -> `12,718,080 B`) | Limit `+65,536 B` (**PASS**) |
-| `dmesg` warn / critical delta | **`0` / `0`** | Limit `0` (**PASS**) |
-| GPU temp / power / clock (median, max) | `58.83 C` (`64.2 max`) / `357.54 W` (`412.68 max`) / `2,902 MHz` (`2,962 max`) | Nominal |
-| NVENC `encode_avg` / `p2b_p99` (median) | `1.797 ms` (`p99 4.477 ms`) / `7.819 ms` (`p99 10.355 ms`) | `0` `stream_frames_dropped` both phases |
-| Ring drain client (`drain-stats.json`) | `592,815` frames drained (`37.98 GB`), `0` gaps, `0` read errors, `0` zero-payload frames | `e2e` lat p50 `6.973 ms`, p95 `8.128 ms`, p99 `9.553 ms` (note: `ok: false` flag because `seq_non_monotonic: 125` across encoder phase/session resets) |
+| Metric | Value | Notes / Status |
+| --- | ---: | --- |
+| Verdict / Duration / Samples | **PASS** / `7,197.82 s` (`2.0 h`) / `1,417` | `skip_moonlight: true` (local reader drained ring; no network client) |
+| Phases (`split_min = 60.0`) | 1 h `4K120` settings -> 1 h `4K240` settings | One phase switch at 60 min; 126 benchmark loops at ~`116 to 119 FPS` (`GPU util` median `68%`) |
+| Hour 1 vs Hour 2 FPS / p99 | `116.48` -> `115.86` (`-0.53%`) / `9.685` -> `9.536 ms` (`-1.54%`) | PASS (limits `-5.0%` / `+5.0%`) |
+| Static `/proc/modules` image | `12,718,080 B` -> `12,718,080 B` (`0 B` delta) | Static code/data size; does not measure runtime heap |
+| Blood fixed `ref_slab_used` | `34` -> `34` (peak `34`, `0` delta) | PASS (limit `+4`) |
+| **System-wide `kmalloc` slope** | **`+3.634 MiB/h`** (`208.6` -> `231.8 MiB`) | **System-wide growth (unattributed)** |
+| `dmesg` warn / critical delta | `0` / `0` | PASS (`0` Xids) |
+| GPU temp / power / clock (median, max) | `58.83 C` (`64.2`) / `357.54 W` (`412.68`) / `2,902 MHz` (`2,962`) | Lighter than ~`465 W` local benches |
+| NVENC `encode_avg` / `p2b_p99` (median) | `1.797 ms` (`p99 4.477 ms`) / `7.819 ms` | `ring.frames_dropped_slow=0` covers last of 126 sessions only |
+| Local drain (`drain-stats.json`) | `592,815` frames (`37.98 GB`), `0` gaps, `0` read errors | `seq_non_monotonic: 125` across 126 restarts set `ok: false` |
 
-## 5. Kernel Module Resident Bytes (`/proc/modules`)
+## 5. Kernel Module Image Size (`/proc/modules`)
 
-| Module | Stock `620.70.10` (B) | Stage 2A (B) | Final Stage 2B+3 (B) | Delta Final vs Stock |
-|---|---:|---:|---:|---:|
-| `nvidia` | `16,875,520` | `16,769,024` | **`8,970,240`** | **-7,905,280 B (-46.84%)** |
-| `nvidia_modeset` | `1,638,400` | `1,642,496` | **`1,499,136`** | **-139,264 B (-8.50%)** |
-| `nvidia_drm` | `167,936` | `180,224` | `180,224` | +12,288 B (+7.32%) |
-| `nvidia_uvm` | `2,068,480` | `2,068,480` | `2,068,480` | `0 B` (`0.00%`) |
-| **Total** | **`20,750,336`** | **`20,660,224`** | **`12,718,080`** | **-8,032,256 B (-38.71%)** |
+| Module | Stock `620.70.10` (B) | Stage 2A (B) | Final `0.0.26` (B) | Live `0.0.28` (B) | Final `0.0.26` vs Stock |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `nvidia` | `16,875,520` | `16,769,024` | `8,970,240` | `9,019,392` | `-46.84%` (`-7,905,280 B`) |
+| `nvidia_modeset` | `1,638,400` | `1,642,496` | `1,499,136` | `1,507,328` | `-8.50%` (`-139,264 B`) |
+| `nvidia_drm` | `167,936` | `180,224` | `180,224` | `180,224` | `+7.32%` (`+12,288 B`) |
+| `nvidia_uvm` (stock) | `2,068,480` | `2,068,480` | `2,068,480` | `2,068,480` | `0.00%` |
+| **Total** | **`20,750,336`** | **`20,660,224`** | **`12,718,080`** | **`12,775,424`** | **`-38.71%` (`-8,032,256 B`)** |
 
-Source for Final bytes: `baseline/runs/final/proc-modules.txt`. Source for Stock and Stage 2A bytes: `DESIGN.md` Live Stage 2A table.
+Source for Final `0.0.26`: `baseline/runs/final/proc-modules.txt`. Source for Stock and Stage 2A: `DESIGN.md` table (no raw stock `/proc/modules` capture is committed). Almost all of the reduction comes from pruning NVIDIA's open RM C sources (`432,365` of `545,775` pruned lines are `59` generated `g_bindata` files).
 
-## 6. Blood vs C Line Counts (Excluding `build/`, `open-gpu-kernel-modules/`, `*.mod.c`, `conftest/`)
+## 6. Blood vs C Line Counts (`git ls-files` at `7f8ea2e`)
 
-| Component | Blood Files | Blood LOC | C/H Files | C/H LOC |
-|---|---:|---:|---:|---:|
-| `kernel/core` | `11` | `1,212` | `0` | `0` |
-| `kernel/drm` | `0` | `0` | `47` | `18,855` |
-| `kernel/drm-cli` | `3` | `569` | `0` | `0` |
-| `kernel/drm-core` | `6` | `646` | `1` | `113` |
-| `kernel/gsp-rpc` | `7` | `2,022` | `1` | `143` |
-| `kernel/modeset` | `0` | `0` | `1` | `1,294` |
-| `kernel/modeset-core` | `5` | `937` | `1` | `153` |
-| `kernel/nv` | `0` | `0` | `33` | `29,567` |
-| `kernel/nv-core` | `6` | `513` | `1` | `117` |
-| `kernel/nv-stubs` | `5` | `2,018` | `0` | `0` |
-| `kernel/probe` | `0` | `0` | `2` | `271` |
-| `kernel/probe-cli` | `3` | `320` | `0` | `0` |
-| `kernel/vram-fifo` | `6` | `2,343` | `1` | `172` |
-| `userspace/forge-nvenc` | `8` | `3,382` | `1` | `195` |
-| `userspace/forge-stream` | `3` | `827` | `2` | `259` |
-| `userspace/vk-forge-present` | `6` | `3,172` | `1` | `267` |
-| **Total** | **`69`** | **`17,961`** | **`92`** | **`51,406`** |
+Excluding `build/`, `open-gpu-kernel-modules/`, `*.mod.c`, `conftest/`, and `tools/blood-kbuild/`: **`17,961` Blood LOC (`69` files)** vs **`51,406` C/H LOC (`92` files)**, of which ~`48,400` LOC are NVIDIA's MIT/Dual-MIT-GPL `kernel-open` interface files under `kernel/nv/` and `kernel/drm/`. Compiled Blood `.text` across `nvidia.ko`, `nvidia-modeset.ko`, and `nvidia-drm.ko` is `33,636 B` out of `4,838,658 B` (`0.70%`; `0.41%` without dead-code stubs). Over 99% of runtime kernel behavior is NVIDIA's source-built open C.
 
-## 7. Stage 4 Siege Gate Snapshot (`baseline/runs/stage4-siege-final.json`)
+## 7. Stage 4 Siege Snapshot (`baseline/runs/stage4-siege-final.json`)
 
-- **Toolchain:** `blood 0.0.26 (#9278c48e, store vintage #33f2e756)`.
-- **Packages:** `13/13 PASS`, `0 FAIL`, `0 MISSING`.
-- **Clean-room / ELF / LDD:** `0` `.o_binary` refs, `0` tracked binaries or non-MIT/GPL C files under `kernel/`, `0` `guess:` tags in `kernel/gsp-rpc/*.blood` and `kernel/vram-fifo/*.blood`, `16/16` ELF audits PASS, `3/3` userspace binaries link strictly against `libc.so.6`.
-- **Hygiene:** `0` em dashes across docs/README files, `0` tracked-file security pattern hits across `464` files.
-- **Single failing gate (`fail_gate_count = 1`):** `security_git_history` flagged `2` historical commits (`08630f017efe` and `c9bbbc2b597d`) containing a hardcoded local path pattern in older committed files.
-
-## 8. Honest Footnotes
-
-1. **Sample sizes:** Local gaming rows and `final-zc` (`167.07 FPS`) and `final-moonlight` `4K120 AV1 MAX_FPS=120` (`163.58 FPS`) are `n=3` medians. `final-zc-av1-240` (`155.19 FPS`), `final-zc-hevc-120` (`154.23 FPS`), `cp2077_ian` with `MAX_FPS=240` (`118.64 FPS`), and the two `vkcube` Moonlight runs (`239.99 FPS` 4K240 AV1, `120.02 FPS` HEVC Main 10) are `n=1` probes.
-2. **Stream cap interaction:** The `final-moonlight` `cp2077_ian` `MAX_FPS=240` probe dropped to `118.64 FPS` vs `163.58 FPS` at `MAX_FPS=120` under the same `4K120 AV1` stream settings; matching `MAX_FPS` to stream target FPS avoided that drop.
-3. **Soak drain flag:** `baseline/runs/stage4-soak/drain-stats.json` records `ok: false` solely because `seq_non_monotonic: 125` counted sequence resets across session/phase transitions; `seq_gaps`, `zero_payload_frames`, `read_errors`, and `stream_frames_dropped` were all `0`.
-4. **`security_git_history`:** Tracked working tree files have `0` hits; the `2` historical commits in `git log` remain flagged pending history rewrite if publishing publicly.
-5. **Signed firmware boundary:** Forge runs NVIDIA's signed GSP firmware as hardware root of trust. Stage 2B replaces the GSP-RPC/VRAM/FIFO layers in Blood and trims resident `nvidia.ko` by `46.84%` (`-38.71%` total across the 4 modules).
+- **Overall:** **`FAIL`** (`9 PASS, 1 FAIL, 3 INFO`).
+- **PASS (9):** `blood_toolchain`, `blood_packages` (`13/13`), `no_obinary_refs` (`0`), `no_tracked_binaries_or_rm_core`, `no_guess_tags_gsp_vram` (`0`), `elf_static_audit` (`16/16`), `userspace_ldd_audit` (`3/3`, `libc.so.6` only), `security_tracked_files` (`0` across `464` files), `hygiene_em_dashes_docs` (`0` across 8 checked public docs).
+- **FAIL (1):** `security_git_history` (2 older pre-sanitization commits `c9bbbc2b597d` and `08630f017efe` contain a non-secret macOS home-directory path; `0` secrets).
+- **INFO (3):** `tracked_linux_glue_c`, `kernel_config_honesty`, `suspend_capability_probe`.
+- **Clean build & CRCs:** `scripts/verify-clean-build.sh` `39/39 PASS`; `scripts/verify-symvers-crc.py` `102/102 PASS`.

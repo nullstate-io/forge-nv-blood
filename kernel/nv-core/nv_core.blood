@@ -145,6 +145,7 @@ pub fn dev_state_step(cur: u32, ev: u32) -> u32 {
     dev_state_tag(nxt)
 }
 
+@overflow(wrap)
 pub fn ioctl_classify(cmd_nr: u32, rm_ctrl_cmd: u32, mut stats: NvOsStats) -> u32 {
     stats.ioctl_total = stats.ioctl_total + 1u64
     if cmd_nr == NV_ESC_RM_CONTROL {
@@ -166,10 +167,12 @@ pub fn ioctl_classify(cmd_nr: u32, rm_ctrl_cmd: u32, mut stats: NvOsStats) -> u3
     IOCTL_CLASS_OTHER
 }
 
+@overflow(wrap)
 pub fn note_dmabuf_export(mut stats: NvOsStats) {
     stats.dmabuf_exports = stats.dmabuf_exports + 1u64
 }
 
+@overflow(wrap)
 pub fn note_irq(mut stats: NvOsStats) {
     stats.irq_total = stats.irq_total + 1u64
 }

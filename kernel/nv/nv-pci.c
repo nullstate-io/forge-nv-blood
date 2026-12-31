@@ -29,6 +29,7 @@
 #include "nv-reg.h"
 #include "nv-tegra-clk.h"
 #include "nvstatuscodes.h"
+#include "forge_nv_os_core_iface.h"
 
 #define NV_TDISP_AER_DVSEC0_OFFSET          0x0af8U
 #define NV_TDISP_AER_TDI_STATE_SHIFT        30U
@@ -1104,6 +1105,54 @@ nv_tdisp_probe_dma_mapping_readiness
 #endif
 }
 
+/*
+ * forge-nv-blood ships an RM built with every non-GB202 firmware archive and
+ * HAL pruned (kernel/nv-stubs/stage2b), so any other GPU would fail deep in
+ * RM init. Refuse it at probe with a clear message instead. The chip is read
+ * from NV_PMC_BOOT_42 (decoded by Blood forge_nv_os_boot42_decode), not from
+ * a PCI device-ID list.
+ */
+static NvBool
+forge_nv_pci_is_gb202(struct pci_dev *pci_dev, nv_state_t *nv)
+{
+    void __iomem *regs;
+    u32 boot0, boot42;
+    u32 rev_major = 0, rev_minor = 0;
+
+    if (nv->regs == NULL || nv->regs->cpu_address == 0 ||
+        nv->regs->size < (FORGE_NV_PMC_BOOT_42 + sizeof(u32)))
+    {
+        nv_printf(NV_DBG_ERRORS,
+            "NVRM: forge-nv-blood: no usable BAR0 on %04x:%02x:%02x.%x, refusing device\n",
+            NV_PCI_DOMAIN_NUMBER(pci_dev), NV_PCI_BUS_NUMBER(pci_dev),
+            NV_PCI_SLOT_NUMBER(pci_dev), PCI_FUNC(pci_dev->devfn));
+        return NV_FALSE;
+    }
+
+    regs = ioremap(nv->regs->cpu_address, FORGE_NV_PMC_BOOT_42 + sizeof(u32));
+    if (regs == NULL)
+    {
+        nv_printf(NV_DBG_ERRORS, "NVRM: forge-nv-blood: BAR0 ioremap failed, refusing device\n");
+        return NV_FALSE;
+    }
+    boot0 = readl(regs + FORGE_NV_PMC_BOOT_0);
+    boot42 = readl(regs + FORGE_NV_PMC_BOOT_42);
+    iounmap(regs);
+
+    if (forge_nv_os_boot42_decode(boot0, boot42, &rev_major, &rev_minor) != 1U)
+    {
+        nv_printf(NV_DBG_ERRORS,
+            "NVRM: forge-nv-blood supports only GB202 GPUs (GeForce RTX 5090 class).\n"
+            "NVRM: Refusing %04x:%02x:%02x.%x (PCI ID 0x%04x, PMC_BOOT_42 0x%08x).\n"
+            "NVRM: Use the stock NVIDIA driver for this GPU.\n",
+            NV_PCI_DOMAIN_NUMBER(pci_dev), NV_PCI_BUS_NUMBER(pci_dev),
+            NV_PCI_SLOT_NUMBER(pci_dev), PCI_FUNC(pci_dev->devfn),
+            pci_dev->device, boot42);
+        return NV_FALSE;
+    }
+    return NV_TRUE;
+}
+
 /* find nvidia devices and set initial state */
 static int
 nv_pci_probe_body
@@ -1300,6 +1349,9 @@ nv_pci_probe_body
     {
         goto err_not_supported;
     }
+
+    if (!forge_nv_pci_is_gb202(pci_dev, nv))
+        goto err_not_supported;
 
     if ((rm_is_supported_device(sp, nv)) != NV_OK)
         goto err_not_supported;

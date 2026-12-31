@@ -8,7 +8,7 @@ GPU-free orchestration harness (`stdlib` Python 3) for measuring Stock `620.70.1
 - The preflight refusal rules (10 s `nvidia-smi` util < 5% and VRAM < 2048 MiB, no running Steam client, X `:0` socket, inactive `forge-sunshine` unless streaming, `bench/.approved` marker, display >= 239 Hz).
 
 ## Display Prerequisite
-`bench.py run` **never** changes the display mode. Forge must already be running at 4K240 (`HDMI-0`, `YCbCr422`, `MaxOneHardwareHead`, persisted via `/home/ian/.config/forge/display-mode.sh`). Preflight fails below `239 Hz` with the hint to run `~/.config/forge/display-mode.sh`. Every run records `RefreshRate3`, `CurrentColorSpace`, and `CurrentColorRange` in `run-meta.json` and `aggregate.json`.
+`bench.py run` **never** changes the display mode. Forge must already be running at 4K240 (`HDMI-0`, `YCbCr422`, `MaxOneHardwareHead`, persisted via `~/.config/forge/display-mode.sh`). Preflight fails below `239 Hz` with the hint to run `~/.config/forge/display-mode.sh`. Every run records `RefreshRate3`, `CurrentColorSpace`, and `CurrentColorRange` in `run-meta.json` and `aggregate.json`.
 
 ## Profiles & What Each Tests
 | Profile | Duration (1+3 runs) | Tests | Status |

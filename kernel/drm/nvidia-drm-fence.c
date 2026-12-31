@@ -1912,7 +1912,7 @@ int nv_drm_semsurf_export_to_syncobj_point_ioctl(struct drm_device *dev,
 
     /* Replace the syncobj timeline point with our fence */
     drm_syncobj_add_point(syncobj, chain, fence, p->syncobj_point);
-    forge_nv_drm_bridge_note_syncobj_fast(p->syncobj_point);
+    forge_nv_drm_bridge_note_syncobj_fast(&nv_dev->forge, p->syncobj_point);
 
     ret = 0;
 
@@ -1987,7 +1987,7 @@ int nv_drm_syncobj_get_syncfd_ioctl(struct drm_device *dev,
     }
 
     p->fd = fd;
-    forge_nv_drm_bridge_note_syncobj_fast(p->syncobj_point);
+    forge_nv_drm_bridge_note_syncobj_fast(&nv_dev->forge, p->syncobj_point);
     ret = 0;
 
 fence_found:

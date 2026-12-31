@@ -1,151 +1,114 @@
 # forge-nv-blood
 
-A custom, streamlined NVIDIA RTX 5090 (Blackwell `GB202`) Linux driver and 10-bit HDR streaming stack built by **Ian Miles** and **Antigravity**, replacing large portions of the stock Linux driver wrapper and streaming pipeline with memory-safe [Blood](https://github.com/blood-lang/blood) code (`0.0.26`) and building the core kernel objects directly from upstream source with zero prebuilt `.o_binary` blobs.
+An experimental Linux GPU driver build and Vulkan-to-NVENC capture/streaming stack for a single NVIDIA GeForce RTX 5090 (Blackwell `GB202`), built by **Ian Miles** and **Antigravity**.
 
-## What This Achieves in Plain English
+`forge-nv-blood` compiles NVIDIA's open-source `620.70.10` RM and NVKMS core from upstream source with non-GB202 code pruned, pairs it with small Ring-0 [Blood](https://github.com/blood-lang/blood) modules (observer hooks, opt-in policies, refcount slab, and dead-code stubs), and adds a pure-Blood userspace Vulkan capture layer, direct Blackwell NVENC encoder, and shared-memory bitstream ring. It preserves strict `620.70.10` kernel and userspace ABI compatibility (`102/102` symbol CRCs match stock `620.70.10`).
 
-Graphics drivers ship with huge amounts of legacy code meant to support dozens of GPU generations, datacenter switches, server fabrics, and embedded chips. On a single RTX 5090 desktop, most of that machinery sits in memory unused. **forge-nv-blood** strips the stack down to what a single Blackwell desktop GPU actually uses and rewrites key kernel subsystems, the Vulkan frame-capture layer, the direct NVENC encoder, and the shared-memory bitstream ring in Blood.
+## What Holds Up
 
-The result is smaller, steadier, and dramatically better for HDR game streaming:
+* **Same `620.70.10` stock ABI:** `scripts/verify-symvers-crc.py` passes `102/102` cross-module symbol CRCs (`nvidia_get_rm_ops=0x076341e1`, `79/79` `nvUvmInterface*`, `14/14` `nvidia_p2p_*`, `8/8` `nvKmsKapi*`). Stock `nvidia-uvm.ko` binds unchanged, and CUDA 13.5, Vulkan 1.4, and Proton/DXVK/VKD3D-Proton run without userspace changes.
+* **38.7% smaller loaded kernel module image:** Total static image size in `/proc/modules` across `nvidia`, `nvidia_modeset`, `nvidia_drm`, and `nvidia_uvm` dropped from **20,750,336 B (19.79 MiB)** on stock `620.70.10` (`DESIGN.md` table; no raw stock `/proc/modules` capture is committed) to **12,718,080 B (12.13 MiB)** on the Blood `0.0.26` benchmark build (**`-38.7%`**, `-8,032,256 B`; live Blood `0.0.28` build is **12,775,424 B**, `-38.4%`). Almost all of that reduction comes from pruning NVIDIA's open RM C sources: `nv-kernel` `.text` shrank from `14,301,710 B` to `6,582,290 B` (`-54%`), and of the `545,775` pruned lines across `207` files, `432,365` lines (`79.2%`) are `59` generated `g_bindata_*.c` firmware data files for other GPU families, with the rest from NVSwitch, `libspdm`, Tegra, SLI, and zero-byte GC units.
+* **DOOM: The Dark Ages gain vs 500 W Stock (with tool and power caveats):** Using DOOM's built-in `m2_hebeth` benchmark JSON on both sides, Final averaged **`99.61 FPS`** (`[99.42 to 99.90]`, `n=3`) vs Stock **`94.80 FPS`** (`94.74, 94.85`, `n=2`), a **`+5.1%`** gain outside run-to-run spread (1% low `71.41` to `76.82`, 0.1% low `64.86` to `70.94`). Earlier summaries quoted `+5.2%` by comparing Final built-in JSON (`99.61`) against Stock MangoHud (`94.72`), which mixes tools. Stock ran capped at `500 W` while Final ran at `600 W`, and Tuned Stock was not measured with DOOM's built-in JSON (MangoHud showed Tuned Stock already gained `+2.3%` over Stock from the `600 W` cap alone).
+* **Blood capture cuts streaming's in-game FPS cost from ~10% to under 1%:** In Cyberpunk 2077's built-in 4K benchmark (`summary.json`, `n=3` medians) while streaming 4K120 AV1 (80 Mbps) to Moonlight, Final (`FORGE_PRESENT_MAX_FPS=120`) held **`163.58 FPS`** (`[161.69 to 165.15]`, vs `164.08` unstreamed, `-0.3%` cost) compared to Stock **`148.51 FPS`** (`[146.67 to 148.63]`, vs `164.40` unstreamed, `-9.7%` cost) and Tuned Stock **`151.69 FPS`** (`[151.12 to 159.51]`). That is **`+10.1%` vs Stock** and **`+7.8%` vs Tuned Stock**, outside spread on both comparisons. Caveat: the Blood capture bypass was active for about `73%` of that session (~`236 s` of ~`322 s`), with patched Sunshine falling back to NvFBC between benchmark loops.
+* **Clean 2-hour local soak (with `kmalloc` growth noted):** `baseline/runs/stage4-soak/summary.json` passed `7,197.82 s` (`1,417` samples) draining `592,815` frames (`37.98 GB`) locally (`skip_moonlight: true`) across 126 benchmark loops with `0` `dmesg` warning/critical delta, `0` Xids, `0` growth in Blood's fixed `ref_slab` (`34` to `34`), and `-0.53%` Hour 1 to Hour 2 FPS drift (`116.48` to `115.86`). System-wide `kmalloc` active memory grew **`+3.634 MiB/h`** (`208.6 MiB` to `231.8 MiB`, not attributed to a specific subsystem).
 
-* **Nearly 39% less kernel module memory:** Total resident kernel memory across `nvidia`, `nvidia_modeset`, `nvidia_drm`, and `nvidia_uvm` dropped from **20,750,336 B (19.79 MiB)** on stock `620.70.10` to **12,718,080 B (12.13 MiB)**, a reduction of **8,032,256 B (-38.7%)**. `nvidia.ko` alone shrank by **46.8%** (`16.88 MB` to `8.97 MB`).
-* **Faster and smoother games:** Compared to stock `620.70.10`, **DOOM: The Dark Ages** rose from `94.72` to **99.61 avg FPS (+5.2%)**, with 1% lows jumping from `69.95` to **76.82 FPS (+9.8%)** and 0.1% lows from `65.08` to **70.94 FPS (+9.0%)**. **Cyberpunk 2077** (`1080p` Low, CPU-bound) nudged up to **242.71 avg FPS (+0.8%)** with 0.1% lows up **+8.0%** (`83.42` to `90.09`). **Expedition 33** reached **98.45 avg FPS (+0.9%)** with slightly tighter `p99` frame times (`12.141 ms` vs `12.203 ms`). On `vkcube` immediate mode, 1% lows improved **+10.3%** (`14,771.27` to `16,288.25`) and 0.1% lows **+22.9%** (`5,095.03` to `6,262.05`).
-* **Real 10-bit HDR streaming with zero network drops:** Stock X11 Sunshine drops 10-bit HDR back to 8-bit SDR and suffered `0.33%` network drops and `5.74 ms` client decode latency at 4K120 AV1. The new direct Blood capture and encode pipeline delivers true **10-bit HDR AV1 and HEVC Main 10** over Moonlight with **0.00% network drops** and **`2.23 ms` to `2.91 ms` decode time** at 4K120 and 4K240.
-* **Built from source, rock solid under load:** The final Stage 2B build uses zero prebuilt `.o_binary` files and passed a continuous **2-hour soak test** with zero kernel memory leak, zero slab leak, zero `dmesg` warnings, and essentially flat frame pacing from hour one to hour two.
+## Regressions and Open Issues
 
-## Final Benchmark Summary (`n=3` medians)
+* **Cyberpunk 2077 4K (`cp2077_ian`) regression vs Tuned Stock:** Because Final ran with the same `600 W` limit and CCD1 pinning as Tuned Stock, **Final vs Tuned Stock** is the fair local comparison. On `cp2077_ian`, Final is **`-8.0%`** slower on average (`166.44` vs `180.95`, overlapping ranges) and **`-12.1%`** lower on 0.1% lows (`73.52 [69.24 to 74.84]` vs `83.64 [82.36 to 90.84]`, **no overlap**). Against Stock (`83.01 [71.87 to 93.70]`), Final's 0.1% low is `-11.4%` inside Stock's wide range.
+* **Other local games show no measurable change vs Tuned Stock:** `e33_traversal` ranges overlap completely across Stock, Tuned Stock, and Final. `cp2077_1080p_low` avg is `+2.6%` above Tuned Stock outside spread, but its 0.1% low is `-23.8%` below Tuned Stock with high run-to-run noise (`84.83` to `119.30`).
+* **Kernel `kmalloc` growth during soak:** System-wide `kmalloc` rose `+3.634 MiB/h` during the 2-hour soak (unattributed; `/proc/modules` size is static code/data and does not measure heap allocations).
+* **`"Flip event timeout on head 0"` resolved after removing the candidate gates (0 occurrences across 2 clean reloads and a CP2077 gameplay smoke):** Observed in `dmesg` on 3 of 3 loads of the forge-built modules (0 of 3 stock loads), along with one unattributed Xid 109 (`CTX SWITCH TIMEOUT`) and `"Idling display engine timed out"`. Bisection between pruned NVKMS, the modeset shim, and `nvidia.ko` is open.
+* **Inactive co-resident AI services:** On Forge, `llama-server` (`llama.cpp`), `ComfyUI`, `kino-upscaler`, and `media-api` were inactive during Stage 4 smoke checks, so those workloads were not exercised on the Final driver.
+* **`security_git_history` gate (`FAIL`):** `baseline/runs/stage4-siege-final.json` reports `overall: FAIL` (`9 PASS, 1 FAIL, 3 INFO`) because 2 older pre-sanitization commits (`c9bbbc2b597d`, `08630f017efe`) contain a local macOS directory path string (`0` secrets or tailnet hits in tracked files or history).
+* **No native 10-bit HDR capture:** All live `nvenc*.json` captures have `input_fmt: ARGB` (8-bit SDR rendered on Xorg, `ms_hdr_enabled=0`). `forge-nvenc` currently sets HDR10 (BT.2020/PQ) signaling whenever output bit depth is 10-bit, producing an 8-bit SDR picture inside an HDR10-tagged 10-bit stream. Appearance on an HDR display has not been verified.
+* **4K240 AV1 and 4K120 HEVC Moonlight probes did not use the Blood capture path:** Sunshine logs confirm `Screencasting with NvFBC` for both sessions because the `500x500` `vkcube` producer did not match the 4K stream. Those runs tested patched Sunshine's NvFBC + CUDA P010 path only.
 
-Reference machine: Ubuntu 24.04.5 LTS, Linux `7.0.0-44-generic` (`preempt=full`), AMD Ryzen 9 9950X3D, 62 GiB DDR5, RTX 5090 (`GB202`, 32 GiB GDDR7, 32 GiB BAR1, PCIe Gen 5 x16), ASUS PA32UCDM `3840x2160 @ 240.004 Hz` (`ColorSpace=1`). Raw records live in `baseline/runs/final/FINAL-BENCH-TABLE.md` and `baseline/runs/final/aggregate.json`.
+## What Blood Actually Does vs NVIDIA's Open C
 
-| Workload | Stock `620.70.10` | Tuned Stock | Stage 2A | Final Stage 2B | 1% / 0.1% Low (Final) | p99 / p99.9 ms (Final) | GPU W (Final) |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `vkcube_present_immediate` | 26,538.58 | 22,799.65 | 23,083.39 | **25,911.61** | **16,288.25** / **6,262.05** | 0.042 / **0.087** | 130.7 |
-| `vkcube_present_fifo` (4K240) | 240.01 | 240.01 | 240.01 | **240.01** | 207.36 / 158.35 | 4.316 / 5.760 | **48.7** |
-| `cp2077_ian` (4K240 DLSS) | 166.17 | 180.95 | 167.33 | **166.44** | 110.00 / 73.52 | 8.201 / 10.035 | 442.9 |
-| `cp2077_1080p_low` (CPU-bound) | 240.86 | 236.47 | 237.03 | **242.71** | 148.54 / **90.09** | 5.811 / **7.179** | 337.5 |
-| `e33_traversal` (UE5) | 97.61 | 97.28 | 97.78 | **98.45** | **78.98** / 70.55 | **12.141** / **13.543** | 460.3 |
-| `doom_tda_bench` (`m2_hebeth` JSON) | 94.72 | 96.91 | 96.30 | **99.61** | **76.82** / **70.94** | **12.548** / **13.541** | N/A |
-| `cp2077_ian_stream` (8-bit X11) | 153.13 | 153.21 | 171.54 | see below | 113.02 / 80.44 (2A) | 8.032 / 9.178 (2A) | 459.5 (2A) |
+`forge-nv-blood` does **not** replace NVIDIA's Resource Manager, GSP RPC engine, VRAM allocator, GMMU, channels, or modeset core in Blood. Over 99% of runtime kernel behavior comes from NVIDIA's open-source `620.70.10` C code compiled from source with pruning.
 
-Note on `doom_tda_bench`: the `final` and `stage2a` rows use DOOM's built-in `m2_hebeth` benchmark JSON (`final`: `99.61` avg, `102.73` GPU avg FPS, `259.91` CPU avg FPS; `stage2a`: `96.30` avg, `100.51` GPU avg FPS, `256.16` CPU avg FPS), while `stock` and `tuned-stock` in `FINAL-BENCH-TABLE.md` reflect the core workload matrix (`94.72` / `96.91`).
+* **Kernel `.text` share (audited on `7f8ea2e`):** Blood objects contribute `33,636 B` of `.text` out of `4,838,658 B` across `nvidia.ko`, `nvidia-modeset.ko`, and `nvidia-drm.ko` (**`0.70%`**); excluding dead-code stubs (`kernel/nv-stubs`), Blood is `20,041 B` (**`0.41%`**).
+* **Kernel Blood responsibilities:** Observer/telemetry hooks (ioctl classification, IRQ counters, GSP RPC TX/RX counters, TSG/channel alloc counters, DRM scanout/fence shadow tracking), opt-in policies (PCI-resource BAR1 mmap validation, GB202 `BOOT42` probe check, opt-in CPU affinity masks, NVKMS ioctl size validation, `nvkms_ref_ptr` refcount slab), and dead-code stubs for pruned multi-GPU/SoC/SPDM paths.
+* **Userspace Blood responsibilities:** `vk-forge-present` (`libVkLayer_forge_present.so`, `125,304 B` on `0.0.28`), `forge-nvenc` (`240,600 B` on `0.0.28`), `forge-stream` (`libforge_stream_bridge.so`), `kernel/drm-cli`, `kernel/probe-cli`, and `tools/blood-kbuild`. All 3 streaming userspace binaries/SOs link against `libc.so.6` only.
+* **Tracked source line counts** (excluding `build/`, `open-gpu-kernel-modules/`, `*.mod.c`, `conftest/`, `tools/blood-kbuild/`): `17,961` Blood LOC (`69` files) vs `51,406` C/H LOC (`92` files, of which ~`48,400` LOC are NVIDIA's MIT/Dual-MIT-GPL `kernel-open` interface files copied and modified under `kernel/nv/` and `kernel/drm/`).
 
-### Kernel Module Resident Bytes (`/proc/modules`)
+## Benchmarks (Stock vs Tuned Stock vs Final)
 
-| Module | Stock `620.70.10` (B) | Stage 2A (B) | Final Stage 2B (B) | Delta vs Stock |
-| --- | ---: | ---: | ---: | ---: |
-| `nvidia.ko` | 16,875,520 | 16,769,024 | **8,970,240** | **-46.8%** (`-7,905,280 B`) |
-| `nvidia-modeset.ko` | 1,638,400 | 1,642,496 | **1,499,136** | **-8.5%** (`-139,264 B`) |
-| `nvidia-drm.ko` | 167,936 | 180,224 | **180,224** | `+7.3%` (`+12,288 B`) |
-| `nvidia-uvm.ko` (stock) | 2,068,480 | 2,068,480 | **2,068,480** | `0%` |
-| **Total** | **20,750,336** | **20,660,224** | **12,718,080** | **-38.7%** (`-8,032,256 B`) |
+Reference machine: Ubuntu 24.04.5 LTS, Linux `7.0.0-44-generic` (`preempt=full`), AMD Ryzen 9 9950X3D, 62 GiB DDR5, RTX 5090 (`GB202`, 32 GiB GDDR7, 32 GiB BAR1, PCIe Gen 5 x16), ASUS PA32UCDM `3840x2160 @ 240.004 Hz` (`ColorSpace=1`).
 
-## Zero-`.o_binary` Stage 2B Architecture
+Benchmarks below ran on the Blood `0.0.26` build with tuned workstation settings (`600 W` power cap, CCD1 IRQ/kthread pinning). Plain Stock ran at `500 W` unpinned; Tuned Stock ran the stock `620.70.10` driver with the same `600 W` cap and CCD1 pinning. **Final vs Tuned Stock is the fair driver comparison.** Medians are `n=3` with `[min to max]` spread unless noted. Same tool on both sides of every row.
 
-Stage 2B eliminates both prebuilt binary objects (`nv-kernel.o_binary` and `nv-modeset-kernel.o_binary`). Upstream `NVIDIA/open-gpu-kernel-modules` tag `620.70.10` (peeled commit `794d19b17afe4a1fedd59e5ef358ffb2dec826bf`) is fetched on demand into `/tmp/ogkm-620.70.10` by `scripts/fetch-ogkm-620.sh`, then compiled and linked with the Blood Ring-0 modules built via `tools/blood-kbuild/`. Nothing from `open-gpu-kernel-modules` is vendored inside this repo.
+### Local Workloads (MangoHud unless noted)
 
-See **[`docs/BUILD-FROM-SOURCE.md`](docs/BUILD-FROM-SOURCE.md)** for full step-by-step reproduction instructions, build flags, source layout, and `scripts/stage2b-symbol-diff.py` ABI verification.
+| Workload | Stock (500 W, unpinned) | Tuned Stock (600 W, pinned) | Final (600 W, pinned) | Final vs Stock | Final vs Tuned Stock |
+| --- | ---: | ---: | ---: | --- | --- |
+| `doom_tda_bench` (built-in JSON avg) | `94.80` (`n=2`: `94.74, 94.85`) | not measured (JSON) | **`99.61`** `[99.42 to 99.90]` | **+5.1%**, outside spread (500 W vs 600 W) | unknown (MangoHud: Tuned `+2.3%` over Stock) |
+| `doom_tda_bench` (JSON 1% / 0.1% low) | `71.41 / 64.86` (02:58 run) | not measured | `76.82 / 70.94` | `+7.6% / +9.4%` | unknown |
+| `cp2077_ian` (4K DLSS avg) | `166.17` `[165.26 to 179.68]` | `180.95` `[162.30 to 181.13]` | `166.44` `[159.48 to 172.52]` | `+0.2%`, no measurable change | **`-8.0%`**, ranges overlap |
+| `cp2077_ian` (4K DLSS 0.1% low) | `83.01` `[71.87 to 93.70]` | `83.64` `[82.36 to 90.84]` | **`73.52`** `[69.24 to 74.84]` | `-11.4%`, no measurable change | **`-12.1%` regression (no overlap)** |
+| `cp2077_1080p_low` (avg) | `240.86` `[240.45 to 242.67]` | `236.47` `[236.09 to 240.15]` | `242.71` `[242.38 to 242.72]` | `+0.8%`, no measurable change | `+2.6%`, outside spread |
+| `cp2077_1080p_low` (0.1% low) | `83.42` `[81.21 to 85.68]` | `118.18` `[95.98 to 128.30]` | `90.09` `[84.83 to 119.30]` | `+8.0%`, no measurable change | `-23.8%`, no measurable change (noisy) |
+| `e33_traversal` (UE5 avg) | `97.61` `[97.36 to 98.20]` | `97.28` `[97.09 to 99.44]` | `98.45` `[97.37 to 98.92]` | `+0.9%`, no measurable change | `+1.2%`, no measurable change |
+| `vkcube_present_immediate` (synthetic avg) | `26,538.58` `[26,085.84 to 26,867.65]` | `22,799.65` `[19,027.31 to 23,162.39]` | `25,911.61` `[25,880.77 to 25,973.76]` | **`-2.4%`**, outside spread | `+13.6%`, outside spread |
+| `vkcube_present_fifo` (4K240 avg / 0.1% low) | `240.01` / `177.81` `[164.22 to 178.85]` | `240.01` / `172.76` `[168.46 to 186.53]` | `240.01` / `158.35` `[158.33 to 178.80]` | `-10.9%` 0.1% low, no measurable change | `-8.3%` 0.1% low, no measurable change |
 
-### Key Components and Blood vs C Footprint
+### Streaming (`cp2077_ian`, 4K120 AV1 80 Mbps to Moonlight on Helios)
 
-Measured across tracked sources excluding `build/`, `open-gpu-kernel-modules/`, `*.mod.c`, and `conftest/` (`baseline/runs/final/FINAL-BENCH-TABLE.md`):
+Measured with Cyberpunk 2077's built-in benchmark (`summary.json`, `n=3` medians) on every row:
 
-| Layer | Component | Blood Files / LOC | C & Header Files / LOC | Role |
-| --- | --- | ---: | ---: | --- |
-| Ring-0 | `kernel/core` | 11 / 1,212 | 0 / 0 | Shared Blood core types and utilities |
-| Ring-0 | `kernel/nv-core` | 6 / 513 | 1 / 117 | Blood OS core object linked into `nvidia.ko` |
-| Ring-0 | `kernel/nv-stubs` | 5 / 2,018 | 0 / 0 | Dead-ballast stubs replacing unused multi-GPU/server code |
-| Ring-0 | `kernel/gsp-rpc` | 7 / 2,022 | 1 / 143 | WPR2, libos, and GSP RPC ring |
-| Ring-0 | `kernel/vram-fifo` | 6 / 2,343 | 1 / 172 | Buddy VRAM allocator, 5-level GMMU, TSG/channel/GPFIFO |
-| Ring-0 | `kernel/modeset-core` | 5 / 937 | 1 / 153 | Blood modeset state and validators |
-| Ring-0 | `kernel/drm-core` | 6 / 646 | 1 / 113 | Zero-alloc `ScanoutRing`, `FenceTimelineSlab`, `vblank_gate` |
-| Ring-0 | `kernel/nv`, `kernel/modeset`, `kernel/drm`, `kernel/probe` | 0 / 0 | 83 / 49,987 | Thin Linux kernel interface glue and GPL bridges |
-| Userspace | `userspace/vk-forge-present` | 6 / 3,172 | 1 / 267 | Zero-alloc Vulkan implicit layer (Protocol v2 producer) |
-| Userspace | `userspace/forge-nvenc` | 8 / 3,382 | 1 / 195 | Direct Blackwell NVENC 10-bit HDR AV1/HEVC encoder |
-| Userspace | `userspace/forge-stream` | 3 / 827 | 2 / 259 | Lock-free 16 MiB SPSC shared-memory bitstream ring |
-| CLI | `kernel/drm-cli`, `kernel/probe-cli` | 6 / 889 | 0 / 0 | Pure-Blood UAPI inspection and verification CLIs |
-| **Total** | | **69 / 17,961 (25.9%)** | **92 / 51,406 (74.1%)** | **69,367 total LOC** |
+| Config | Game FPS (in-game `summary.json`) | Pipeline | Notes |
+| --- | ---: | --- | --- |
+| Stock `620.70.10` | `148.51` `[146.67 to 148.63]` | Sunshine NvFBC, 8-bit AV1 | Unstreamed: `164.40` (`-9.7%` cost); client `0.33%` net drops, `5.74 ms` decode |
+| Tuned Stock | `151.69` `[151.12 to 159.51]` | Sunshine NvFBC, 8-bit AV1 | Client `0.44%` net drops, `6.43 ms` decode |
+| Stage 2A (rerun with Moonlight logs) | `157.88` `[143.79 to 157.94]` | Sunshine NvFBC, 8-bit AV1, `CAP_SYS_NICE` | MangoHud rerun median `159.80` (`+4.4%` vs Stock); prior `171.54` mixed two sessions |
+| **Final (`FORGE_PRESENT_MAX_FPS=120`)** | **`163.58`** `[161.69 to 165.15]` | Blood capture (~73% of session) + NvFBC fallback, 10-bit AV1 of SDR source | Unstreamed: `164.08` (`-0.3%` cost); **`+10.1%` vs Stock, `+7.8%` vs Tuned** (outside spread); client `0.00%` net drops, `2.66 ms` decode (whole-session average) |
 
-All userspace binaries and shared objects link against `libc.so.6` only (`stage4-siege-final.json`: 3 binaries/SOs checked, 0 FAIL). All 102 cross-module kernel symbol CRCs match stock `620.70.10` (`nvidia_get_rm_ops=0x076341e1`, `79/79` `nvUvmInterface*`, `14/14` `nvidia_p2p_*`, `8/8` `nvKmsKapi*`) via `scripts/verify-symvers-crc.py`.
+Note on capture path: `vk-forge-present` performs **one GPU-side `vkCmdCopyImage`** per frame into one of three exportable linear VRAM images (`OPAQUE_FD` into CUDA, not DMA-BUF), with no copies through host RAM and none at the encoder (`gpu_copy_enc_avg_ms=0`). Client decode time is measured on the Mac receiver and reflects bitstream and client load rather than the Forge kernel driver alone.
 
-## Protocol v2 Mailbox, HDR10 Sunshine, and Pacing Lesson
+### Kernel Module Image Size (`/proc/modules`)
 
-The Stage 3 capture stack bypasses X11 NvFBC and Sunshine's 8-bit SDR converter:
+| Module | Stock `620.70.10` (B) | Stage 2A (B) | Final `0.0.26` (B) | Live `0.0.28` (B) | Final `0.0.26` vs Stock |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `nvidia.ko` | `16,875,520` | `16,769,024` | `8,970,240` | `9,019,392` | `-46.8%` (`-7,905,280 B`) |
+| `nvidia-modeset.ko` | `1,638,400` | `1,642,496` | `1,499,136` | `1,507,328` | `-8.5%` (`-139,264 B`) |
+| `nvidia-drm.ko` | `167,936` | `180,224` | `180,224` | `180,224` | `+7.3%` (`+12,288 B`) |
+| `nvidia-uvm.ko` (stock) | `2,068,480` | `2,068,480` | `2,068,480` | `2,068,480` | `0%` |
+| **Total** | **`20,750,336`** | **`20,660,224`** | **`12,718,080`** | **`12,775,424`** | **`-38.7%` (`-8,032,256 B`)** |
 
-1. **Protocol v2 Atomic 1-Slot Mailbox (`userspace/PROTOCOL-V2.md`):** `vk-forge-present` exports linear VRAM swapchain images and binary semaphores over `AF_UNIX SOCK_SEQPACKET` with `SCM_RIGHTS` (`0600` socket perms, `SO_PEERCRED` UID enforcement), shares a `4,096`-byte `memfd` atomic mailbox, and wakes `forge-nvenc` via `eventfd`. Because there is only one mailbox slot, stale frames are overwritten cleanly instead of building a queue backlog.
-2. **Direct Blackwell NVENC (`userspace/forge-nvenc/`):** Imports opaque FDs directly into CUDA and encodes 10-bit HDR AV1 or HEVC Main 10 (`P1`, zero B-frames, intra refresh disabled/configured per mode), writing packets into `/forge-stream-ring`.
-3. **`forge-sunshine-blood` (`userspace/sunshine-patch/`):** Minimal patch on Sunshine `v2026.914.233613` installed separately at `/usr/local/bin/forge-sunshine-blood` with native Blackwell `sm_120` CUDA 13.1 support, reading the 10-bit HDR ring without touching stock `/usr/bin/sunshine`.
+`/proc/modules` reports static module image size (code and data), not runtime kernel heap allocations.
 
-### Critical Tuning Lesson: `FORGE_PRESENT_MAX_FPS=120`
+## Audit Fixes Shipping in This Update
 
-When streaming Cyberpunk 2077 at `4K120` 10-bit HDR AV1 (`80 Mbps`), leaving the producer uncapped (240 Hz cap) flooded the `16 MiB` shared-memory ring faster than the 120 Hz stream could drain it, triggering a forced-IDR storm. Capping producer output to match the stream rate with `FORGE_PRESENT_MAX_FPS=120` eliminated drops completely:
+A code and claims audit (2027-01-01) identified security, portability, and telemetry defects in the `7f8ea2e` build. The following fixes ship in this update:
 
-| `FORGE_PRESENT_MAX_FPS` | Encoded Frames | Written to Ring | Dropped in Ring | Forced IDRs | Encode Avg / p99 ms | Moonlight Decode Avg | Jitter Drop % | Net Drop % |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| Uncapped (`240` cap) | 6,960 | 332 | 6,628 | 6,627 | `1.943` / `2.871` | `2.91 ms` | `1.61%` | **`0.00%`** |
-| **`120` (`FORGE_PRESENT_MAX_FPS=120`)** | **9,148** | **9,148** | **0** | **1** | `2.850` / `3.081` | **`2.66 ms`** | `2.53%` | **`0.00%`** |
+1. **User `NVreg_*` module parameters win:** Removed the silent registry override loop so `kernel/nv/os-registry.c` has zero diff against stock `620.70.10`. Upstream defaults apply when unset (including `InitializeSystemMemoryAllocations=1`, zeroing system memory handed to GPU clients, and `EnablePCIERelaxedOrderingMode=0`). Opt-in workstation tuning lives in [`tune/forge-tuned.modprobe.conf.example`](tune/forge-tuned.modprobe.conf.example).
+2. **Scanout-export ioctl `0x30` removed:** Removed `DRM_IOCTL_NVIDIA_FORGE_SCANOUT_EXPORT` (`0x30`, now reserved) from `nvidia-drm` and `kernel/drm-cli` because any render-node process could read or write the live framebuffer without DRM master consent. Read-only `FLIP_STATS` (`0x31`) remains.
+3. **DRM vblank gate removed and per-device state added:** Restored `nv_drm_crtc_enable_vblank` to upstream (removing the async-flip denial that could unbalance DRM vblank refcounts) and moved scanout ring and fence slab state into `struct nv_drm_device`.
+4. **`kernel/modeset-core` unlinked and telemetry cleaned up:** Removed hard-coded monitor constants and synthetic `ms_*` procfs fields; `/proc/driver/forge-nv-modeset` reports real counters (`set_mode_ok`, `flip_ok`, opens, ioctls, ref slab). Under `/proc/driver/forge-nv/`: `stats` uses per-CPU (`local_irq_save`) counters plus atomic gauges (`ioctl_total`, `rm_control_calls`, `trigger_fifo_0x20800308_calls`, `rm_alloc_calls`, `rm_free_calls`, `bar1_mmaps`, `bar1_rejected`, `dmabuf_exports`, `irq_total`, `msix_vectors_pinned`, `kthreads_pinned`); `gsp_rpc` drops uncomputable fields and publishes `fsp_boot_ok`, `tx_cmds`, `rx_msgs`, `bad_mctp`, `last_tx_nvdm_type`, `last_rx_nvdm_type`, `bytes_tx`, `bytes_rx`, `fsp_scratch0..3`; `vram_fifo` publishes `tsg_allocs`, `ch_allocs`, and `trigger_fifo_calls`.
+5. **All 17 upstream `nvidia-modeset` parameters restored:** Restored upstream names, types, permissions, and defaults (including `disable_vrr_memclk_switch=false` and `config_file`). Narrowed `forge_nv_ms_validate_ioctl_cmd` to size checks only.
+6. **Runtime BAR1, GB202 probe guard, opt-in CPU pinning, and trap/MSI-X hardening:** BAR1 base and size are read from `pci_resource_start`/`len` at runtime; `nv-pci.c` enforces GB202 via `forge_nv_os_boot42_decode`; CPU pinning is opt-in and default off (`nvidia`: `forge_affinity_cpus=<cpulist>`; `nvidia-modeset` and `nvidia-drm`: `forge_ccd1_affinity=1`); `forge_nv_kernel_trap` in `nvidia.ko` uses `WARN_ONCE` + `pr_err_ratelimited` with `--trap-mode return` (`0` `ud2`); MSI-X affinity hints are cleared on `nv_start_device` failure.
+7. **Safety, smoke, and `blood-kbuild` fixes:** Updated `safety/rollback.sh` to unload custom `nvidia*` modules and verify stock reload; updated `scripts/stage4-runtime-smoke.sh` to run kernel log checks with privileges, fail closed, and separate driver checks from host services; upgraded the default toolchain to **Blood `0.0.28`** with tightened ELF, bridge-symbol, frame-size, and attribute verification in `tools/blood-kbuild/`.
 
-### Live Moonlight 10-Bit HDR Verification (Helios M5 Ultra Client)
+## Verification and Gates
 
-Parsed logs live in `baseline/runs/final-moonlight/parsed-*.json` and `nvenc-*.json`:
-
-| Stream Mode | Capture Source | Bit Depth / HDR | Net Drop % | Jitter Drop % | Net Latency | Decode Avg | Queue Delay | Render Avg |
-| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| `4K120` AV1 80 Mbps (`240` cap) | `3840x2160` game | 10-bit / HDR10 | **0.00%** | 1.61% | 1 ms | 2.91 ms | 7.46 ms | 0.19 ms |
-| `4K120` AV1 80 Mbps (`120` cap) | `3840x2160` game | 10-bit / HDR10 | **0.00%** | 2.53% | 1 ms | 2.66 ms | 12.39 ms | 0.18 ms |
-| `4K120` HEVC Main 10 80 Mbps | `500x500` `vkcube` | 10-bit / HDR10 | **0.00%** | **0.05%** | 1 ms | **2.39 ms** | **0.55 ms** | 0.19 ms |
-| `4K240` AV1 100 Mbps | `500x500` `vkcube` | 10-bit / HDR10 | **0.00%** | 4.95% | 1 ms | **2.23 ms** | 5.30 ms | **0.12 ms** |
-
-Note: the HEVC Main 10 and 4K240 AV1 captures streamed `3840x2160` at 120 Hz and 240 Hz respectively to Moonlight while encoding a `500x500` `vkcube` source surface (`0.501 ms` and `0.698 ms` NVENC encode averages). The two 4K120 AV1 runs encoded full `3840x2160` Cyberpunk 2077 frames (`1.943 ms` and `2.850 ms` encode averages).
-
-## 2-Hour Soak Test (`PASS`)
-
-Results from `baseline/runs/stage4-soak/summary.json` (1 hour `4K120_10bit_HDR_AV1` followed by 1 hour `4K240_10bit_HDR_AV1`, `skip_moonlight: true`):
-
-* **Duration / Samples:** `7,197.82 s` (~2.00 h), `1,417` samples (`5.0 s` interval), `0` interruptions.
-* **Kernel RSS Delta:** `12,718,080 B` start, `12,718,080 B` end (**`0 B` delta**, threshold `<= 65,536 B`).
-* **Ref Slab Delta:** `34` start, `34` end, peak `34` (**`0` delta**, threshold `<= 4`).
-* **`dmesg` Delta:** **`0` warnings, `0` critical errors** (`sudo-dmesg`).
-* **Thermal / Power:** GPU temp median `58.83 C` (max `64.20 C`), power median `357.54 W` (max `412.68 W`), clock median `2,902 MHz`.
-* **NVENC Latency:** encode avg median `1.797 ms` (mean `1.879 ms`, p99 `4.477 ms`); present-to-bitstream p99 median `7.819 ms`.
-* **Hour 1 vs Hour 2 Stability:** `116.48 FPS` vs `115.86 FPS` (**`-0.53%`**), `p99` `9.685 ms` vs `9.536 ms` (**`-1.54%`**).
-
-## Verification and Audit Gates
-
-* **Clean-build verification (`scripts/verify-clean-build.sh`):** **39/39 checks PASS**.
-* **Stage 4 Siege audit (`scripts/stage4-siege-audit.sh`, `baseline/runs/stage4-siege-final.json`):** **9/9 live and tracked gates PASS**:
-  * `blood_toolchain`: PASS (`blood 0.0.26 (#9278c48e, store vintage #33f2e756)`)
-  * `blood_packages`: PASS (`13/13` check/lint/test)
-  * `no_obinary_refs`: PASS (`0` uncommented `.o_binary` references in `kernel/` Makefiles/Kbuilds)
-  * `no_tracked_binaries_or_rm_core`: PASS (`0` tracked binaries or non-MIT/GPL C files under `kernel/`)
-  * `no_guess_tags_gsp_vram`: PASS (`0` remaining `guess:` tags in `kernel/gsp-rpc/*.blood` and `kernel/vram-fifo/*.blood`)
-  * `elf_static_audit`: PASS (`16` artifacts checked, `0` FAIL)
-  * `userspace_ldd_audit`: PASS (`3` binaries/SOs checked, `libc.so.6` only)
-  * `security_tracked_files`: PASS (`0` pattern hits across `464` tracked files)
-  * `hygiene_em_dashes_docs`: PASS (`0` em dashes across 8 docs/README files)
-
-## Honest Caveats
-
-* **Signed firmware boundary:** NVIDIA's signed GSP and microcode firmware blobs remain Blackwell's hardware root of trust and are not bypassed.
-* **Stock `nvidia-uvm.ko`:** CUDA Unified Virtual Memory stays on the stock `nvidia-uvm.ko` (`2,068,480 B`) bound cleanly against Blood `nvidia.ko` with exact `79/79` `nvUvmInterface*` CRCs.
-* **Kernel debug options off:** On the host kernel (`7.0.0-44-generic`), `CONFIG_KASAN=n`, `CONFIG_LOCKDEP` is absent, `CONFIG_PROVE_LOCKING=n`, and `CONFIG_DEBUG_ATOMIC_SLEEP=n`. `sleep.target` is masked, so suspend/resume (`S3`/s2idle) was not tested.
-* **Git history note:** `security_tracked_files` is clean (`0` hits in all `464` tracked HEAD files), while `security_git_history` still reports `2` legacy hits in earlier commits from before cleanup.
-* **Hardware coupling & test scope:** Several benchmark runs (`vkcube_present_mailbox` counter, `doom_tda_bench` raw `final` matrix row) are marked `N/A` in `FINAL-BENCH-TABLE.md`. The `4K120` HEVC and `4K240` AV1 Moonlight probes captured a `500x500` `vkcube` surface rather than a full 4K game.
+* **Clean-build script (`scripts/verify-clean-build.sh`):** `39/39 PASS`.
+* **Symbol CRC check (`scripts/verify-symvers-crc.py`):** `102/102 PASS`.
+* **Stage 4 Siege audit (`baseline/runs/stage4-siege-final.json`):** `overall: FAIL` (`9 PASS, 1 FAIL, 3 INFO`):
+  * **PASS (9):** `blood_toolchain`, `blood_packages` (`13/13`), `no_obinary_refs` (`0` in `kernel/` Makefiles/Kbuilds), `no_tracked_binaries_or_rm_core`, `no_guess_tags_gsp_vram` (`0`), `elf_static_audit` (`16/16`), `userspace_ldd_audit` (`3/3` `libc.so.6` only), `security_tracked_files` (`0` hits across `464` tracked files), `hygiene_em_dashes_docs` (`0` across the 8 checked public docs).
+  * **FAIL (1):** `security_git_history` (2 older pre-sanitization commits contain a local macOS directory path; `0` secrets).
+  * **INFO (3):** `tracked_linux_glue_c`, `kernel_config_honesty` (`CONFIG_KASAN=n`, no `CONFIG_LOCKDEP`, `CONFIG_DEBUG_ATOMIC_SLEEP=n`), `suspend_capability_probe` (`sleep.target=masked`, suspend untested).
 
 ## Repository Layout
 
-* `kernel/`: Blood Ring-0 packages (`core`, `nv-core`, `nv-stubs`, `gsp-rpc`, `vram-fifo`, `modeset-core`, `drm-core`), thin Linux glue (`nv`, `modeset`, `drm`, `probe`), and pure-Blood CLIs (`drm-cli`, `probe-cli`).
-* `userspace/`: `vk-forge-present` (Vulkan layer), `forge-nvenc` (direct NVENC), `forge-stream` (16 MiB SPSC ring), `sunshine-patch` (`forge-sunshine-blood`), and `PROTOCOL-V2.md`.
-* `tools/blood-kbuild/`: Pure-Blood `0.0.26` Ring-0 LLVM IR lowering and fail-closed ELF/`objtool` verifier.
-* `scripts/`: `fetch-ogkm-620.sh`, `build-nv-src2b.sh`, `build-modeset-src2b.sh`, `stage2b-symbol-diff.py`, `verify-symvers-crc.py`, `verify-clean-build.sh`, `stage4-siege-audit.sh`.
-* `docs/`: [`BUILD-FROM-SOURCE.md`](docs/BUILD-FROM-SOURCE.md), `DESIGN.md`, `BASELINE.md`, and stage reports.
-* `baseline/runs/`: Raw JSON/CSV benchmark, soak, Moonlight, and siege evidence.
+* `kernel/`: Blood Ring-0 packages (`core`, `nv-core`, `nv-stubs`, `gsp-rpc`, `vram-fifo`, `drm-core`, plus unlinked reference `modeset-core`), NVIDIA MIT/Dual-MIT-GPL Linux interface glue and Forge bridges (`nv`, `modeset`, `drm`, `probe`), and Blood CLIs (`drm-cli`, `probe-cli`).
+* `userspace/`: `vk-forge-present` (Vulkan capture layer), `forge-nvenc` (direct NVENC), `forge-stream` (16 MiB SPSC ring), `sunshine-patch` (`forge-sunshine-blood`), and `PROTOCOL-V2.md`.
+* `tools/blood-kbuild/`: Blood `0.0.28` Ring-0 LLVM IR lowering and fail-closed ELF/`objtool` verifier.
+* `scripts/`: `fetch-ogkm-620.sh`, `build-nv-src2b.sh`, `build-modeset-src2b.sh`, `stage2b-symbol-diff.py`, `verify-symvers-crc.py`, `verify-clean-build.sh`, `stage4-siege-audit.sh`, `stage4-runtime-smoke.sh`.
+* `docs/`: [`BUILD-FROM-SOURCE.md`](docs/BUILD-FROM-SOURCE.md), [`FORGE-NV-BLOOD-REPORT.md`](docs/FORGE-NV-BLOOD-REPORT.md), [`STAGE4-SIEGE-AUDIT.md`](docs/STAGE4-SIEGE-AUDIT.md), plus [`DESIGN.md`](DESIGN.md), [`BASELINE.md`](BASELINE.md), and [`bench/BENCH-TABLE.md`](bench/BENCH-TABLE.md).
+* `baseline/runs/`: Committed benchmark summaries, soak JSON, and Siege JSON (full raw CSVs and Moonlight logs are not all tracked in git and are available on request).
 
 ## License and Credits
 
 Created by **Ian Miles** and **Antigravity**.
 
-Original Forge Blood code, shims, tools, benchmarks, and documentation are licensed under the **MIT License** (see [`LICENSE`](LICENSE)). Third-party kernel interface glue files (`kernel/nv/` and `kernel/drm/` derived from NVIDIA `open-gpu-kernel-modules` `620.70.10`), original GPL-2.0 Linux bridge files (`forge_gsp_rpc_bridge.c`, `forge_vram_fifo_bridge.c`), and patches are governed by their respective licenses as documented in [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).
-
-## Blood Toolchain (`0.0.28`)
-
-The repository builds, verifies (`verify-clean-build.sh` 39/39, `verify-symvers-crc.py` 102/102, `stage4-siege-audit.sh` 16/16 ELF and 9/9 live/tracked gates), and runs live on Blood `0.0.28` (`tools/blood-kbuild` handles cross-shard `available_externally` inlining copies and forward declarations without relaxing Ring-0 TLS checks). The `0.0.26` toolchain stays installed side-by-side for rollback, and all Stage 0 to Stage 4 benchmark tables retain their original `0.0.26` provenance.
+Original Forge Blood code, shims, tools, benchmarks, and documentation are licensed under the **MIT License** (see [`LICENSE`](LICENSE)). Third-party kernel interface files (`kernel/nv/` and `kernel/drm/` derived from NVIDIA `open-gpu-kernel-modules` `620.70.10`), GPL-2.0 Linux bridges (`forge_gsp_rpc_bridge.c`, `forge_vram_fifo_bridge.c`), and the GPL-3.0 Sunshine patch are governed by their respective licenses as listed in [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).

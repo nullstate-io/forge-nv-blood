@@ -2044,9 +2044,6 @@ static const struct drm_ioctl_desc nv_drm_ioctls[] = {
     DRM_IOCTL_DEF_DRV(NVIDIA_REVOKE_PERMISSIONS,
                       nv_drm_revoke_permission_ioctl,
                       DRM_UNLOCKED|DRM_MASTER),
-    DRM_IOCTL_DEF_DRV(NVIDIA_FORGE_SCANOUT_EXPORT,
-                      forge_nv_drm_scanout_export_ioctl,
-                      DRM_RENDER_ALLOW|DRM_UNLOCKED),
     DRM_IOCTL_DEF_DRV(NVIDIA_FORGE_FLIP_STATS,
                       forge_nv_drm_flip_stats_ioctl,
                       DRM_RENDER_ALLOW|DRM_UNLOCKED),
@@ -2203,6 +2200,7 @@ void nv_drm_register_drm_device(const struct NvKmsKapiGpuInfo *gpu_info)
     nv_dev->gpu_mig_device = gpu_info->migDevice;
 
     mutex_init(&nv_dev->lock);
+    forge_nv_drm_bridge_init(&nv_dev->forge);
 
     /* Allocate DRM device */
 

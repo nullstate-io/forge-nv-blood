@@ -1,6 +1,6 @@
 # `kernel/drm-cli`
 
-Pure-Blood userspace CLI for inspecting `nvidia-drm` Forge ioctl telemetry and validating zero-copy scanout DMA-BUF exports, emitting machine-readable JSON.
+Pure-Blood userspace CLI for inspecting `nvidia-drm` Forge flip-stats ioctl telemetry (`DRM_IOCTL_NVIDIA_FORGE_FLIP_STATS`, `0x31`), emitting machine-readable JSON. The scanout DMA-BUF export ioctl (`0x30`) was removed from the public driver (audit H-1), so the `export` section always reports `skipped: true, removed: true`.
 
 ## Usage
 
@@ -9,13 +9,13 @@ drm-cli [DEVICE_PATH] [--no-export]
 ```
 
 - `DEVICE_PATH`: DRM render/card node (defaults to `DEFAULT_DEV_PATH` in `main.blood`).
-- `--no-export`: query flip stats only (`ioctl_flip_stats`) without calling `ioctl_scanout_export`.
+- `--no-export`: accepted for compatibility with older scripts; has no effect (export ioctl is removed).
 
 ## Files
 
-- `main.blood`: read-only device open (`open`), `ioctl` wrappers (`ioctl_flip_stats`, `ioctl_scanout_export`), `lseek`/`fstat` verification, FourCC decoder, errno names, and JSON formatter.
+- `main.blood`: read-only device open (`open`), `ioctl` wrapper (`ioctl_flip_stats`), FourCC decoder, errno names, and JSON formatter.
 - `drm_cli_tests.blood`: unit tests for argument parsing, formatting, and helpers.
-- `package.blood`: Blood package manifest (`0.0.26`).
+- `package.blood`: Blood package manifest (builds on Blood `0.0.28`).
 
 ## Build & Verify
 

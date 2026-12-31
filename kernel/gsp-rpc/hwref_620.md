@@ -1,6 +1,6 @@
 # GB202 & GSP-RPC Hardware / Wire Reference (`620.70.10`)
 
-Verified against NVIDIA `open-gpu-kernel-modules` tag/version `620.70.10` (`version.mk:1`: `NVIDIA_VERSION = 620.70.10`). Clean-room specification: constants, bitfields, offsets, and struct layouts only (no vendored headers or C code).
+Verified against NVIDIA `open-gpu-kernel-modules` tag/version `620.70.10` (`version.mk:1`: `NVIDIA_VERSION = 620.70.10`). Blood observer/reference specification: constants, bitfields, offsets, and struct layouts only (no vendored headers or C code).
 
 ---
 
@@ -66,7 +66,7 @@ Note: `gsp_boot.blood` currently has no FSP boot-complete polling step or `0x00A
 
 ### 3.2 `msgqTxHeader` (32 bytes; no separate `msgqRxHeader`)
 
-`msgq_priv.h:82-91` — both TX and RX sides share the `msgqTxHeader` format (RX holds `volatile const msgqTxHeader *pTheirTxHdr`, `msgq_priv.h:97`):
+`msgq_priv.h:82-91`: both TX and RX sides share the `msgqTxHeader` format (RX holds `volatile const msgqTxHeader *pTheirTxHdr`, `msgq_priv.h:97`):
 
 | Offset | Size | Field |
 |---|---|---|
@@ -146,7 +146,7 @@ Source: `src/nvidia/inc/kernel/vgpu/rpc_global_enums.h`.
 | `EVENT_NUM_EVENTS` | `0x102E` | 302 | sentinel |
 
 **Discrepancies vs `kernel/gsp-rpc/rpc_wire.blood`:**
-- `GSP_RPC_AUTH_MAGIC` (`0x4753505243503031`), `GSP_RPC_CHECKSUM_SALT` (`0x9E3779B1`), and `GSP_MSG_HDR_BYTES = 40` are clean-room placeholders; wire `620.70.10` uses `MCTP_MAGIC = 0x4D435450`, `NV_VGPU_MSG_SIGNATURE_VALID = 0x43505256`, no checksum, and `24`/`40`-byte `GSP_MSG_QUEUE_ELEMENT` + `32`-byte `rpc_message_header_v03_00`.
+- `GSP_RPC_AUTH_MAGIC` (`0x4753505243503031`), `GSP_RPC_CHECKSUM_SALT` (`0x9E3779B1`), and `GSP_MSG_HDR_BYTES = 40` are Blood observer/reference placeholders; wire `620.70.10` uses `MCTP_MAGIC = 0x4D435450`, `NV_VGPU_MSG_SIGNATURE_VALID = 0x43505256`, no checksum, and `24`/`40`-byte `GSP_MSG_QUEUE_ELEMENT` + `32`-byte `rpc_message_header_v03_00`.
 - Logical opcodes `1..9` in `rpc_wire.blood:15-23` do **not** match `NV_VGPU_MSG_FUNCTION_*` / `NV_VGPU_MSG_EVENT_*` above.
 
 ---
@@ -161,7 +161,7 @@ Source: `src/nvidia/inc/kernel/vgpu/rpc_global_enums.h`.
 | `NV_HUBMMU_PRI_MMU_WPR2_ADDR_LO` | `0x88A824` (`0x880000 + 0xA824`) | `VAL` = `31:4`, `ALIGNMENT` = `0xC` (12) | `blackwell/gb100/dev_hubmmu_base.h:91-93`, `kernel_gsp_gb100.c:437` |
 | `NV_HUBMMU_PRI_MMU_WPR2_ADDR_HI` | `0x88A828` (`0x880000 + 0xA828`) | `VAL` = `31:4`, `ALIGNMENT` = `0xC` (12) | `blackwell/gb100/dev_hubmmu_base.h:94-96`, `kern_bus_gb100.c:263-269` |
 | `NV_WPR_BLOCK_GRANULARITY` | `0x20000` (128 KiB) | `end = (hi_val << 12) + 0x20000` | `kern_bus_gb100.c:37,269` |
-| Legacy `NV_PFB_PRI_MMU_WPR2_ADDR_LO/HI` | `0x1FA824` / `0x1FA828` | Turing–Hopper only | `hopper/gh100/dev_fb.h:43-52`, `turing/tu102/dev_fb.h:39-42` |
+| Legacy `NV_PFB_PRI_MMU_WPR2_ADDR_LO/HI` | `0x1FA824` / `0x1FA828` | Turing to Hopper only | `hopper/gh100/dev_fb.h:43-52`, `turing/tu102/dev_fb.h:39-42` |
 
 **Discrepancy vs `kernel/gsp-rpc/gsp_boot.blood` & `wpr2.blood`:**
 - `gsp_boot.blood:14-15` uses legacy `0x1FA824` / `0x1FA828` instead of Blackwell `0x88A824` / `0x88A828`.

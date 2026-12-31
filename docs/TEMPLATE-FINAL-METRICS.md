@@ -12,7 +12,7 @@ Hardware platform: AMD Ryzen 9 9950X3D (CCD0 V-Cache `0-7,16-23`, CCD1 frequency
 - **Final stack verdict:** `[TBD: PASS / FAIL]`
 - **2-hour continuous soak verdict:** `[TBD: PASS / FAIL]` (`[TBD: sample_count]` samples, `[TBD: duration_s]` s)
 - **Peak concurrent streaming FPS (`cp2077_ian_stream`):** `[TBD: final avg FPS]` (`[TBD: delta vs stock]`% vs stock, `[TBD: delta vs stage2a]`% vs Stage 2A)
-- **Zero-copy 4K 10-bit HDR AV1 mailbox encode:** `[TBD: encode_avg_ms]` ms avg, `[TBD: p2b_p50_ms]` ms p50, `[TBD: p2b_p99_ms]` ms p99
+- **Blood-capture 4K 10-bit HDR10-tagged (8-bit ARGB input) AV1 mailbox encode:** `[TBD: encode_avg_ms]` ms avg, `[TBD: p2b_p50_ms]` ms p50, `[TBD: p2b_p99_ms]` ms p99
 - **Resident kernel footprint (`nvidia.ko`):** `[TBD: final bytes]` B (`[TBD: delta vs stock]` B vs stock `16,875,520` B)
 - **Blood versus C source:** `[TBD: blood LOC]` Blood LOC across `[TBD: blood files]` files vs `[TBD: c LOC]` C/H LOC
 

@@ -38,8 +38,84 @@
 #include "forge_nv_os_core_iface.h"
 #include "forge_vram_fifo_bridge.h"
 
-/* Blood-native Ring-0 telemetry counters (80-byte @repr(C) NvOsStats). */
-struct forge_nv_os_stats g_forge_nv_stats;
+#include <linux/moduleparam.h>
+
+/*
+ * Blood-native Ring-0 telemetry counters (80-byte @repr(C) NvOsStats), one
+ * copy per CPU; see forge_nv_os_core_iface.h for the update rules.
+ */
+DEFINE_PER_CPU(struct forge_nv_os_stats, forge_nv_pcpu_stats);
+atomic_t forge_nv_msix_vectors_pinned = ATOMIC_INIT(0);
+atomic_t forge_nv_kthreads_pinned = ATOMIC_INIT(0);
+
+void forge_nv_stats_sum(struct forge_nv_os_stats *out)
+{
+    unsigned int cpu;
+
+    memset(out, 0, sizeof(*out));
+    for_each_possible_cpu(cpu)
+    {
+        const struct forge_nv_os_stats *c = per_cpu_ptr(&forge_nv_pcpu_stats, cpu);
+
+        out->ioctl_total += READ_ONCE(c->ioctl_total);
+        out->rm_control_calls += READ_ONCE(c->rm_control_calls);
+        out->trigger_fifo_0x20800308_calls += READ_ONCE(c->trigger_fifo_0x20800308_calls);
+        out->rm_alloc_calls += READ_ONCE(c->rm_alloc_calls);
+        out->rm_free_calls += READ_ONCE(c->rm_free_calls);
+        out->bar1_mmaps += READ_ONCE(c->bar1_mmaps);
+        out->bar1_rejected += READ_ONCE(c->bar1_rejected);
+        out->dmabuf_exports += READ_ONCE(c->dmabuf_exports);
+        out->irq_total += READ_ONCE(c->irq_total);
+    }
+    out->msix_vectors_pinned = (u32)atomic_read(&forge_nv_msix_vectors_pinned);
+    out->ccd1_kthreads_pinned = (u32)atomic_read(&forge_nv_kthreads_pinned);
+}
+
+/*
+ * Opt-in CPU affinity for nvidia.ko kthreads and MSI-X vectors. Unset (the
+ * default) keeps upstream behavior. Example: forge_affinity_cpus=8-15,24-31
+ */
+static char *forge_affinity_cpus;
+module_param(forge_affinity_cpus, charp, 0444);
+MODULE_PARM_DESC(forge_affinity_cpus,
+    "Opt-in cpulist for nvidia kthreads and MSI-X IRQ affinity (default: unset, no pinning)");
+
+static struct cpumask forge_nv_affinity_mask;
+static bool forge_nv_affinity_on;
+
+const struct cpumask *forge_nv_affinity_cpus(void)
+{
+    return forge_nv_affinity_on ? &forge_nv_affinity_mask : NULL;
+}
+
+static void forge_nv_affinity_init(void)
+{
+    forge_nv_affinity_on = false;
+    cpumask_clear(&forge_nv_affinity_mask);
+
+    if (forge_affinity_cpus == NULL || forge_affinity_cpus[0] == '\0')
+        return;
+
+    if (cpulist_parse(forge_affinity_cpus, &forge_nv_affinity_mask) != 0)
+    {
+        pr_warn("NVRM: forge_affinity_cpus=\"%s\" is not a valid cpulist; affinity pinning disabled\n",
+                forge_affinity_cpus);
+        cpumask_clear(&forge_nv_affinity_mask);
+        return;
+    }
+
+    cpumask_and(&forge_nv_affinity_mask, &forge_nv_affinity_mask, cpu_possible_mask);
+    if (cpumask_empty(&forge_nv_affinity_mask))
+    {
+        pr_warn("NVRM: forge_affinity_cpus=\"%s\" names no possible CPU; affinity pinning disabled\n",
+                forge_affinity_cpus);
+        return;
+    }
+
+    forge_nv_affinity_on = true;
+    pr_info("NVRM: forge_affinity_cpus: pinning nvidia kthreads and MSI-X IRQs to %*pbl\n",
+            cpumask_pr_args(&forge_nv_affinity_mask));
+}
 #include "nv-pci-table.h"
 #include "nv-chardev-numbers.h"
 
@@ -939,6 +1015,8 @@ static int __init nvidia_init_module(void)
 
     nv_memdbg_init();
 
+    forge_nv_affinity_init();
+
     rc = nv_procfs_init();
     if (rc < 0)
     {
@@ -1752,9 +1830,13 @@ failed:
     else if (nv->flags & NV_FLAG_USES_MSIX)
     {
         nv->flags &= ~NV_FLAG_USES_MSIX;
+        /* nv_init_msix() may have set affinity hints; clear before disabling. */
+        forge_nv_clear_msix_affinity(nvl);
         pci_disable_msix(nvl->pci_dev);
         NV_KFREE(nvl->irq_count, nvl->num_intr*sizeof(nv_irq_count_info_t));
+        nvl->irq_count = NULL;
         NV_KFREE(nvl->msix_entries, nvl->num_intr*sizeof(struct msix_entry));
+        nvl->msix_entries = NULL;
     }
 
     if (nvl->msix_bh_mutex)
@@ -3012,6 +3094,7 @@ unlock:
         default:
         {
             u32 rm_ctrl_cmd = 0U;
+            u32 rm_hclass = 0U;
 
             if ((u32)arg_cmd == FORGE_NV_ESC_RM_CONTROL &&
                 arg_copy != NULL && arg_size >= 12U)
@@ -3021,21 +3104,32 @@ unlock:
                     forge_vram_fifo_hook_trigger_fifo();
             }
             else if ((u32)arg_cmd == FORGE_NV_ESC_RM_ALLOC &&
-                     arg_copy != NULL && arg_size >= 16U)
+                     arg_copy != NULL &&
+                     (arg_size == FORGE_NVOS21_PARAMETERS_SIZE ||
+                      arg_size == FORGE_NVOS64_PARAMETERS_SIZE))
             {
-                u32 rm_hclass = 0U;
                 /* NVOS21_PARAMETERS and NVOS64_PARAMETERS both hold hClass at offset 12. */
                 memcpy(&rm_hclass, (const u8 *)arg_copy + 12, sizeof(rm_hclass));
-                forge_vram_fifo_hook_rm_alloc(rm_hclass);
             }
-            else if ((u32)arg_cmd == FORGE_NV_ESC_RM_FREE)
-            {
-                /* NVOS00_PARAMETERS carries no hClass; wired for future handle tracking. */
-                forge_vram_fifo_hook_rm_free(0U);
-            }
-            (void)forge_nv_os_ioctl_classify((u32)arg_cmd, rm_ctrl_cmd,
-                                             &g_forge_nv_stats);
+            (void)forge_nv_stats_ioctl_classify((u32)arg_cmd, rm_ctrl_cmd);
             rmStatus = rm_ioctl(sp, nv, &nvlfp->nvfp, arg_cmd, arg_copy, arg_size);
+
+            /*
+             * Count channel and TSG allocations only once RM reports success
+             * (rm_ioctl OK and the NVOS21/NVOS64 status field == NV_OK).
+             * RM_FREE carries no class, so frees cannot be attributed and no
+             * "active" count is kept.
+             */
+            if (rm_hclass != 0U && rmStatus == NV_OK)
+            {
+                u32 alloc_status = ~0U;
+                u32 status_off = (arg_size == FORGE_NVOS64_PARAMETERS_SIZE) ?
+                                 FORGE_NVOS64_STATUS_OFFSET : FORGE_NVOS21_STATUS_OFFSET;
+
+                memcpy(&alloc_status, (const u8 *)arg_copy + status_off, sizeof(alloc_status));
+                if (alloc_status == NV_OK)
+                    forge_vram_fifo_hook_rm_alloc(rm_hclass);
+            }
         }
             status = ((rmStatus == NV_OK) ? 0 : -EINVAL);
             break;
@@ -3118,7 +3212,7 @@ nvidia_isr(
     NvU64 currentTime = 0;
     NvBool found_irq = NV_FALSE;
 
-    forge_nv_os_note_irq(&g_forge_nv_stats);
+    forge_nv_stats_note_irq();
     rm_gpu_handle_mmu_faults(nvl->sp[NV_DEV_STACK_ISR], nv, &rm_serviceable_fault_cnt);
     rm_fault_handling_needed = (rm_serviceable_fault_cnt != 0);
 
@@ -6832,9 +6926,16 @@ void NV_API_CALL nv_trigger_gpu_flr(nv_state_t *nv)
 module_init(nvidia_init_module);
 module_exit(nvidia_exit_module);
 
+/*
+ * Called by Blood code on a failed arithmetic or bounds check. It may run in
+ * the ISR or under a spinlock, so it must never BUG() or sleep: log once with
+ * a backtrace, then rate-limit. The nvidia.ko Blood objects are lowered with
+ * blood-kbuild --trap-mode return (no llvm.trap/ud2 emitted after this call),
+ * and the ISR/ioctl counters are @overflow(wrap).
+ */
 void forge_nv_kernel_trap(s32 code);
 void forge_nv_kernel_trap(s32 code)
 {
-    pr_err("forge_nv: Blood kernel trap code=%d\n", code);
-    BUG();
+    WARN_ONCE(1, "forge_nv: Blood kernel trap code=%d\n", code);
+    pr_err_ratelimited("forge_nv: Blood kernel trap code=%d\n", code);
 }

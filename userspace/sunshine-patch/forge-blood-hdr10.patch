@@ -3,7 +3,7 @@ new file mode 100644
 index 0000000..489b3a7
 --- /dev/null
 +++ b/src/forge_stream_hook.hpp
-@@ -0,0 +1,312 @@
+@@ -0,0 +1,316 @@
 +/**
 + * @file src/forge_stream_hook.hpp
 + * @brief Optional runtime dlopen hook for forge-nv-blood zero-copy stream bridge.
@@ -95,7 +95,11 @@ index 0000000..489b3a7
 +        return;
 +      }
 +
++#if defined(__GLIBC__)
++      const char *so_path = ::secure_getenv("FORGE_STREAM_BRIDGE_SO");
++#else
 +      const char *so_path = std::getenv("FORGE_STREAM_BRIDGE_SO");
++#endif
 +      if (!so_path || !so_path[0]) {
 +        so_path = DEFAULT_SO_PATH;
 +      }
@@ -490,7 +494,7 @@ diff --git a/src/platform/linux/misc.cpp b/src/platform/linux/misc.cpp
 index ca32309..5c53c48 100644
 --- a/src/platform/linux/misc.cpp
 +++ b/src/platform/linux/misc.cpp
-@@ -540,9 +540,50 @@ namespace platf {
+@@ -540,9 +540,51 @@ namespace platf {
      }
  
      if (!success) {
@@ -522,8 +526,9 @@ index ca32309..5c53c48 100644
 +          if (cap_t caps = cap_get_proc()) {
 +            cap_value_t c = CAP_SYS_NICE;
 +            cap_set_flag(caps, CAP_EFFECTIVE, 1, &c, CAP_CLEAR);
++            cap_set_flag(caps, CAP_PERMITTED, 1, &c, CAP_CLEAR);
 +            if (cap_set_proc(caps) != 0) {
-+              BOOST_LOG(debug) << "Failed to clear CAP_SYS_NICE effective flag: "sv << strerror(errno);
++              BOOST_LOG(debug) << "Failed to drop CAP_SYS_NICE flags: "sv << strerror(errno);
 +            }
 +            cap_free(caps);
 +          }
@@ -542,21 +547,6 @@ index ca32309..5c53c48 100644
        } else {
          BOOST_LOG(debug) << "setpriority success for nice "sv << linux_nice;
        }
-@@ -1545,7 +1586,13 @@ namespace platf {
-     }
- 
-     cap_set_flag(caps, CAP_EFFECTIVE, caps_to_drop.size(), caps_to_drop.data(), CAP_CLEAR);
--    cap_set_flag(caps, CAP_PERMITTED, caps_to_drop.size(), caps_to_drop.data(), CAP_CLEAR);
-+    if (all_caps) {
-+      // Keep CAP_SYS_NICE permitted-only so adjust_thread_priority() can apply nice -10/-15 without warnings.
-+      const cap_value_t admin_only[] = {CAP_SYS_ADMIN};
-+      cap_set_flag(caps, CAP_PERMITTED, 1, admin_only, CAP_CLEAR);
-+    } else {
-+      cap_set_flag(caps, CAP_PERMITTED, caps_to_drop.size(), caps_to_drop.data(), CAP_CLEAR);
-+    }
- 
-     if (cap_set_proc(caps) != 0) {
-       BOOST_LOG(error) << "[misc] drop_elevated_privileges failed to prune capabilities: "sv << std::strerror(errno);
 diff --git a/src/video.cpp b/src/video.cpp
 index 843a19a..621e0ff 100644
 --- a/src/video.cpp

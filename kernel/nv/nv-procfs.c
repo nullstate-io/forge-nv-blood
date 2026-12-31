@@ -61,17 +61,21 @@ static struct proc_dir_entry *proc_forge_nv;
 
 static int forge_nv_stats_show(struct seq_file *s, void *v)
 {
-    seq_printf(s, "ioctl_total %llu\n", (unsigned long long)READ_ONCE(g_forge_nv_stats.ioctl_total));
-    seq_printf(s, "rm_control_calls %llu\n", (unsigned long long)READ_ONCE(g_forge_nv_stats.rm_control_calls));
-    seq_printf(s, "trigger_fifo_0x20800308_calls %llu\n", (unsigned long long)READ_ONCE(g_forge_nv_stats.trigger_fifo_0x20800308_calls));
-    seq_printf(s, "rm_alloc_calls %llu\n", (unsigned long long)READ_ONCE(g_forge_nv_stats.rm_alloc_calls));
-    seq_printf(s, "rm_free_calls %llu\n", (unsigned long long)READ_ONCE(g_forge_nv_stats.rm_free_calls));
-    seq_printf(s, "bar1_mmaps %llu\n", (unsigned long long)READ_ONCE(g_forge_nv_stats.bar1_mmaps));
-    seq_printf(s, "bar1_rejected %llu\n", (unsigned long long)READ_ONCE(g_forge_nv_stats.bar1_rejected));
-    seq_printf(s, "dmabuf_exports %llu\n", (unsigned long long)READ_ONCE(g_forge_nv_stats.dmabuf_exports));
-    seq_printf(s, "irq_total %llu\n", (unsigned long long)READ_ONCE(g_forge_nv_stats.irq_total));
-    seq_printf(s, "msix_vectors_pinned %u\n", READ_ONCE(g_forge_nv_stats.msix_vectors_pinned));
-    seq_printf(s, "ccd1_kthreads_pinned %u\n", READ_ONCE(g_forge_nv_stats.ccd1_kthreads_pinned));
+    struct forge_nv_os_stats st;
+
+    forge_nv_stats_sum(&st);
+    seq_printf(s, "ioctl_total %llu\n", (unsigned long long)st.ioctl_total);
+    seq_printf(s, "rm_control_calls %llu\n", (unsigned long long)st.rm_control_calls);
+    seq_printf(s, "trigger_fifo_0x20800308_calls %llu\n", (unsigned long long)st.trigger_fifo_0x20800308_calls);
+    seq_printf(s, "rm_alloc_calls %llu\n", (unsigned long long)st.rm_alloc_calls);
+    seq_printf(s, "rm_free_calls %llu\n", (unsigned long long)st.rm_free_calls);
+    seq_printf(s, "bar1_mmaps %llu\n", (unsigned long long)st.bar1_mmaps);
+    seq_printf(s, "bar1_rejected %llu\n", (unsigned long long)st.bar1_rejected);
+    seq_printf(s, "dmabuf_exports %llu\n", (unsigned long long)st.dmabuf_exports);
+    seq_printf(s, "irq_total %llu\n", (unsigned long long)st.irq_total);
+    /* Gauges; 0 unless forge_affinity_cpus is set. */
+    seq_printf(s, "msix_vectors_pinned %u\n", st.msix_vectors_pinned);
+    seq_printf(s, "kthreads_pinned %u\n", st.ccd1_kthreads_pinned);
     return 0;
 }
 #endif

@@ -1817,14 +1817,11 @@ static int nv_drm_plane_atomic_check(struct drm_plane *plane,
                         plan.min_present_interval;
                     plane_requested_config->config.tearing =
                         plan.tearing ? NV_TRUE : NV_FALSE;
-                    forge_nv_drm_bridge_set_async_state(
-                        plan.suppress_vblank_wake);
                 } else {
                     plane_requested_config->config.minPresentInterval =
                         is_async ? 0 : 1;
                     plane_requested_config->config.tearing =
                         is_async ? NV_TRUE : NV_FALSE;
-                    forge_nv_drm_bridge_set_async_state(is_async);
                 }
             }
         }
@@ -2636,15 +2633,8 @@ static int nv_drm_crtc_enable_vblank(struct drm_crtc *crtc)
 {
     struct nv_drm_crtc *nv_crtc = to_nv_crtc(crtc);
     struct nv_drm_device *nv_dev = to_nv_device(nv_crtc->base.dev);
-    struct drm_vblank_crtc *vblank = drm_crtc_vblank_crtc(crtc);
-    u32 waiters = vblank ? (u32)atomic_read(&vblank->refcount) : 0U;
 
     if (!nv_drm_vblank_module_param) {
-        forge_nv_drm_bridge_note_vblank_suppressed();
-        return -ENODEV;
-    }
-
-    if (!forge_nv_drm_bridge_allow_vblank(1U, waiters)) {
         return -ENODEV;
     }
 

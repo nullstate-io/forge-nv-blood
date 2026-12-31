@@ -1,0 +1,251 @@
+namespace blood_kbuild
+
+test "undef allowlist: forge_nv_* only when allowed, bridge table per package" {
+    let ok_set: Set<str> = Set.new()
+    ok_set.insert("forge_nv_kernel_trap")
+    let n = check_nm_undef("                 U __x86_return_thunk\n                 U forge_nv_kernel_trap\n", ok_set)?
+    assert n == 2
+    let empty: Set<str> = Set.new()
+    assert (try check_nm_undef("                 U forge_nv_kernel_trap\n", empty)).is_err()
+    let other: Set<str> = Set.new()
+    other.insert("forge_nv_kernel_trap")
+    assert (try check_nm_undef("                 U forge_nv_evil_hook\n", other)).is_err()
+
+    let u = forge_undefs("                 U __x86_return_thunk\n                 U forge_nv_dma_r32\n                 U forge_nv_kernel_trap\n")
+    assert u.len() == 2
+    assert u[0] == "forge_nv_dma_r32"
+
+    assert bridge_files_for("forge_nv_core", "forge_nv_dma_r32").len() == 2
+    assert bridge_files_for("forge_nv_os_core", "forge_nv_kernel_trap")[0] == "kernel/nv/nv.c"
+    assert bridge_files_for("forge_nv_drm_core", "forge_nv_kernel_trap")[0] == "kernel/drm/forge_nv_drm_bridge.c"
+    assert bridge_files_for("forge_nv_os_core", "forge_nv_dma_r32").is_empty()
+    assert bridge_files_for("unknown_pkg", "forge_nv_kernel_trap").is_empty()
+}
+
+test "c_defines_symbol accepts definitions and rejects prototypes, static, comments" {
+    let c = """
+#include <linux/kernel.h>
+u32 forge_nv_mmio_r32(u32 offset);
+static void forge_nv_hidden(void) { }
+// void forge_nv_commented(void) { }
+extern void forge_nv_ext(void);
+u32 forge_nv_dma_r32(u32 word_idx) { (void)word_idx; return 0U; }
+void forge_nv_kernel_trap(s32 code)
+{
+}
+    void forge_nv_indented(void) { }
+void *forge_nv_ptr(void)
+"""
+    assert c_defines_symbol(c, "forge_nv_dma_r32")
+    assert c_defines_symbol(c, "forge_nv_kernel_trap")
+    assert c_defines_symbol(c, "forge_nv_ptr")
+    assert !c_defines_symbol(c, "forge_nv_mmio_r32")
+    assert !c_defines_symbol(c, "forge_nv_hidden")
+    assert !c_defines_symbol(c, "forge_nv_commented")
+    assert !c_defines_symbol(c, "forge_nv_ext")
+    assert !c_defines_symbol(c, "forge_nv_indented")
+    assert !c_defines_symbol(c, "forge_nv_kernel")
+    assert !c_defines_symbol(c, "kernel_trap")
+}
+
+test "parse_package_name reads the manifest name" {
+    let m = "Package {\n    name: \"forge_nv_core\"\n    version: \"0.1.0\"\n}\n"
+    assert parse_package_name(m) == "forge_nv_core"
+    assert parse_package_name("Package {\n}\n") == ""
+}
+
+test "FP/SIMD detection covers x87 control, fxsave/fxrstor, AVX, AVX-512, MMX and register use" {
+    let bad: [str; 16] = [
+        "   0:\td9 7d fe\tfnstcw -0x2(%rbp)\n",
+        "   0:\td9 6d fe\tfldcw  -0x2(%rbp)\n",
+        "   0:\t0f ae 08\tfxrstor (%rax)\n",
+        "   0:\t0f ae 00\tfxsave (%rax)\n",
+        "   0:\t48 0f ae 20\txsaveopt64 (%rax)\n",
+        "   0:\tc5 fe 6f 06\tvmovdqu (%rsi),%ymm0\n",
+        "   0:\tc5 f8 77\tvzeroupper\n",
+        "   0:\tc5 f8 90 c8\tkmovw  %k0,%ecx\n",
+        "   0:\t66 0f ef c0\tpxor   %xmm0,%xmm0\n",
+        "   0:\t66 48 0f 6e c0\tmovq   %rax,%xmm0\n",
+        "   0:\t0f 6f c1\tmovq   %mm1,%mm0\n",
+        "   0:\t0f 77\temms\n",
+        "   0:\t9b\twait\n",
+        "   0:\t0f ae 10\tldmxcsr (%rax)\n",
+        "   0:\tf3 0f 2a c0\tcvtsi2ss %eax,%xmm0\n",
+        "   0:\t62 f1 7c 48 10 06\tvmovups (%rsi),%zmm0{%k1}\n",
+    ]
+    for b in bad {
+        assert (try check_objdump(b)).is_err()
+    }
+    let good = """
+0000000000000000 <f>:
+   0:\t55\tpush   %rbp
+   1:\t48 89 e5\tmov    %rsp,%rbp
+   4:\t48 a5\tmovsq  %ds:(%rsi),%es:(%rdi)
+   6:\t48 0f be c0\tmovsbq %al,%rax
+   a:\t48 89 c7\tmov    %rax,%rdi
+   d:\t0f c3 07\tmovnti %eax,(%rdi)
+  10:\t5d\tpop    %rbp
+  11:\te9 00 00 00 00\tjmp    16 <fadd_helper>
+"""
+    let n = check_objdump(good)?
+    assert n == 8
+}
+
+test "red zone: negative %rsp and %rbp below the allocated frame are rejected, in-frame accesses pass" {
+    // Positive cases (must be rejected).
+    assert (try check_objdump("   0:\t48 89 44 24 f8\tmov %rax,-0x8(%rsp)\n")).is_err()
+    let below_frame = """
+0000000000000000 <f>:
+   0:\t55\tpush   %rbp
+   1:\t48 89 e5\tmov    %rsp,%rbp
+   4:\t53\tpush   %rbx
+   5:\t48 83 ec 08\tsub    $0x8,%rsp
+   9:\t48 89 45 e8\tmov    %rax,-0x18(%rbp)
+"""
+    assert (try check_objdump(below_frame)).is_err()
+    let no_frame = """
+0000000000000000 <g>:
+   0:\t48 89 45 f8\tmov    %rax,-0x8(%rbp)
+"""
+    assert (try check_objdump(no_frame)).is_err()
+
+    // Negative cases (must pass): pushes + sub cover the access; lea epilogue; positive offsets.
+    let in_frame = """
+0000000000000000 <f>:
+   0:\t55\tpush   %rbp
+   1:\t48 89 e5\tmov    %rsp,%rbp
+   4:\t41 57\tpush   %r15
+   6:\t53\tpush   %rbx
+   7:\t48 83 ec 10\tsub    $0x10,%rsp
+   b:\t48 89 45 e0\tmov    %rax,-0x20(%rbp)
+   f:\t48 8b 45 10\tmov    0x10(%rbp),%rax
+  13:\t48 8d 65 f0\tlea    -0x10(%rbp),%rsp
+  17:\t5b\tpop    %rbx
+0000000000000020 <h>:
+  20:\t55\tpush   %rbp
+  21:\t48 89 e5\tmov    %rsp,%rbp
+  24:\t50\tpush   %rax
+  25:\t89 7d f8\tmov    %edi,-0x8(%rbp)
+"""
+    let n = check_objdump(in_frame)?
+    assert n == 13
+}
+
+test "frame-size guard and dynamic stack adjustments" {
+    let big = """
+0000000000000000 <f>:
+   0:\t55\tpush   %rbp
+   1:\t48 89 e5\tmov    %rsp,%rbp
+   4:\t48 81 ec 08 04 00 00\tsub    $0x408,%rsp
+"""
+    assert (try check_objdump_frames(big, 1024)).is_err()
+    let (_n, frame) = check_objdump_frames(big, 2048)?
+    assert frame == 0x408
+    assert (try check_objdump("   0:\t48 29 c4\tsub    %rax,%rsp\n")).is_err()
+    assert (try check_objdump("   0:\t48 83 e4 e0\tand    $0xffffffffffffffe0,%rsp\n")).is_err()
+}
+
+test "sections: init_array, ctors and TLS sections are rejected" {
+    let clean = "  [ 1] .text             PROGBITS        0000000000000000 000040 000010 00  AX  0   0 16\n  [ 2] .rela.text        RELA            0000000000000000 000100 000018 18   I  9   1  8\n"
+    check_sections(clean)?
+    assert (try check_sections("  [ 5] .init_array       INIT_ARRAY      0000000000000000 000080 000008 08  WA  0   0  8\n")).is_err()
+    assert (try check_sections("  [ 6] .rela.init_array  RELA            0000000000000000 000200 000018 18   I  9   5  8\n")).is_err()
+    assert (try check_sections("  [ 7] .ctors            PROGBITS        0000000000000000 000080 000008 00  WA  0   0  8\n")).is_err()
+    assert (try check_sections("  [ 8] .tbss             NOBITS          0000000000000000 000080 000008 00 WAT  0   0  8\n")).is_err()
+}
+
+test "lower rejects llvm.global_ctors and init_array sections" {
+    let ctors = """
+@llvm.global_ctors = appending global [1 x { i32, ptr, ptr }] [{ i32, ptr, ptr } { i32 65535, ptr @ctor, ptr null }]
+define hidden ccc void @forge_nv_x() align 64 #0 {
+  ret void
+}
+"""
+    assert (try lower_ir_bundle([ctors], [])).is_err()
+    let sect = """
+@init_fn = internal global ptr @forge_nv_x, section ".init_array", align 8
+define hidden ccc void @forge_nv_x() align 64 #0 {
+  ret void
+}
+"""
+    assert (try lower_ir_bundle([sect], [])).is_err()
+}
+
+test "normalize_define_align keeps parameter align, rewrites function align, fails closed on unknown groups" {
+    let user = """
+define hidden ccc void @forge_nv_p(ptr align 64 %p, ptr align 32 %q) align 64 #1 {
+  ret void
+}
+"""
+    let res = lower_ir_bundle([user], [])?
+    assert res.ir.contains("@forge_nv_p(ptr align 64 %p, ptr align 32 %q) align 16 #0 {")
+
+    let g3 = """
+define hidden ccc void @forge_nv_g() #3 {
+  ret void
+}
+"""
+    assert (try lower_ir_bundle([g3], [])).is_err()
+    let call3 = """
+define hidden ccc void @forge_nv_h() #0 {
+  call void @forge_nv_g() #7
+  ret void
+}
+"""
+    assert (try lower_ir_bundle([call3], [])).is_err()
+    let decl3 = """
+declare void @forge_nv_g() #4
+define hidden ccc void @forge_nv_h() #0 {
+  ret void
+}
+"""
+    assert (try lower_ir_bundle([decl3], [])).is_err()
+    assert (try check_attr_groups("define void @x() #0 {")).is_ok()
+    assert (try check_attr_groups("  %v = add i32 1, 2")).is_ok()
+    assert define_params_end("define void @x(ptr align 8 %a) align 16 #0 {")? == 30
+}
+
+test "define_return_type handles scalars, aggregates and void" {
+    assert define_return_type("define internal fastcc noundef i64 @f(i64 %a) #0 {") == "i64"
+    assert define_return_type("define hidden ccc void @f() #0 {") == "void"
+    assert define_return_type("define internal fastcc { i64, i8 } @f() #0 {") == "{ i64, i8 }"
+    assert define_return_type("define internal ptr @f() #0 {") == "ptr"
+    assert define_return_type("define internal fastcc [2 x i32] @f() #0 {") == "[2 x i32]"
+}
+
+test "trap mode: ud2 by default, return-zero when requested" {
+    let user = """
+define hidden ccc i32 @forge_nv_t(i32 %a) align 64 #0 {
+entry:
+  %c = icmp eq i32 %a, 0
+  br i1 %c, label %bad, label %ok
+bad:
+  tail call void @__blood_trap_integer_overflow(ptr null)
+  unreachable
+ok:
+  ret i32 %a
+}
+define hidden ccc void @forge_nv_v() align 64 #0 {
+  call void @__blood_trap_bounds_check(ptr null)
+  unreachable
+}
+define hidden ccc ptr @forge_nv_n(ptr %p) align 64 #0 {
+  %pn = icmp eq ptr %p, null
+  br i1 %pn, label %pok_trap, label %pok
+pok_trap:
+  call void @llvm.trap()
+  unreachable
+pok:
+  ret ptr %p
+}
+"""
+    let d = lower_ir_bundle([user.clone()], [])?
+    assert d.ir.contains("call void @forge_nv_kernel_trap(i32 2)\n  call void @llvm.trap() #2\n  unreachable")
+    let r = lower_ir_bundle_mode([user], [], true)?
+    assert r.traps_rewritten == 3
+    assert r.ir.contains("call void @forge_nv_kernel_trap(i32 2)\n  ret i32 zeroinitializer\nok:")
+    assert r.ir.contains("call void @forge_nv_kernel_trap(i32 4)\n  ret void\n}")
+    assert r.ir.contains("call void @forge_nv_kernel_trap(i32 7)\n  ret ptr zeroinitializer\npok:")
+    assert !r.ir.contains("call void @llvm.trap()")
+    assert d.ir.contains("pok_trap:\n  call void @llvm.trap()\n  unreachable")
+}

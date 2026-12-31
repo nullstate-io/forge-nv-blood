@@ -48,27 +48,9 @@ pub fn core_ccd1_cpu_mask() -> u64 { ccd1_cpu_mask() }
 @c_fn("forge_nv_core_msix_target_cpu", signal_safe: true)
 pub fn core_msix_target_cpu(vector_idx: u32) -> u32 { msix_target_cpu(vector_idx) }
 
-@c_fn("forge_nv_ms_max_bpc", signal_safe: true)
-pub fn core_ms_max_bpc() -> u32 { ms_max_bpc() }
-
-@c_fn("forge_nv_ms_hdmi_deepcolor", signal_safe: true)
-pub fn core_ms_hdmi_deepcolor() -> u32 { ms_hdmi_deepcolor() }
-
-@c_fn("forge_nv_ms_disable_vrr_memclk_switch", signal_safe: true)
-pub fn core_ms_disable_vrr_memclk_switch() -> u32 { ms_disable_vrr_memclk_switch() }
-
-@c_fn("forge_nv_ms_opportunistic_flip_sync", signal_safe: true)
-pub fn core_ms_opportunistic_flip_sync() -> u32 { ms_opportunistic_flip_sync() }
-
-@c_fn("forge_nv_ms_opportunistic_display_sync", signal_safe: true)
-pub fn core_ms_opportunistic_display_sync() -> u32 { ms_opportunistic_display_sync() }
-
-@c_fn("forge_nv_ms_enable_overlay_layers", signal_safe: true)
-pub fn core_ms_enable_overlay_layers() -> u32 { ms_enable_overlay_layers() }
-
 @c_fn("forge_nv_ms_validate_ioctl_cmd", signal_safe: true)
-pub fn core_ms_validate_ioctl_cmd(cmd: u32, size: u32, power_tag: u32) -> i32 {
-    ms_validate_ioctl_cmd(cmd, size, power_tag)
+pub fn core_ms_validate_ioctl_cmd(cmd: u32, size: u32) -> i32 {
+    ms_validate_ioctl_cmd(cmd, size)
 }
 
 @c_fn("forge_nv_ms_power_transition", signal_safe: true)
@@ -115,20 +97,8 @@ priv shareable extern service CoreSym {
     fn ccd1_cpu_mask() -> std.ffi.CFn<fn() -> u64>
     @c_symbol("forge_nv_core_msix_target_cpu")
     fn msix_target_cpu() -> std.ffi.CFn<fn(u32) -> u32>
-    @c_symbol("forge_nv_ms_max_bpc")
-    fn ms_max_bpc() -> std.ffi.CFn<fn() -> u32>
-    @c_symbol("forge_nv_ms_hdmi_deepcolor")
-    fn ms_hdmi_deepcolor() -> std.ffi.CFn<fn() -> u32>
-    @c_symbol("forge_nv_ms_disable_vrr_memclk_switch")
-    fn ms_disable_vrr_memclk_switch() -> std.ffi.CFn<fn() -> u32>
-    @c_symbol("forge_nv_ms_opportunistic_flip_sync")
-    fn ms_opportunistic_flip_sync() -> std.ffi.CFn<fn() -> u32>
-    @c_symbol("forge_nv_ms_opportunistic_display_sync")
-    fn ms_opportunistic_display_sync() -> std.ffi.CFn<fn() -> u32>
-    @c_symbol("forge_nv_ms_enable_overlay_layers")
-    fn ms_enable_overlay_layers() -> std.ffi.CFn<fn() -> u32>
     @c_symbol("forge_nv_ms_validate_ioctl_cmd")
-    fn ms_validate_ioctl_cmd() -> std.ffi.CFn<fn(u32, u32, u32) -> i32>
+    fn ms_validate_ioctl_cmd() -> std.ffi.CFn<fn(u32, u32) -> i32>
     @c_symbol("forge_nv_ms_power_transition")
     fn ms_power_transition() -> std.ffi.CFn<fn(u32, u32) -> u32>
     @c_symbol("forge_nv_ms_ref_slab_alloc")
@@ -151,12 +121,6 @@ pub fn main() -> u8 {
         let _f5 = CoreSym.timeline_selftest()
         let _f6 = CoreSym.ccd1_cpu_mask()
         let _f7 = CoreSym.msix_target_cpu()
-        let _f8 = CoreSym.ms_max_bpc()
-        let _f9 = CoreSym.ms_hdmi_deepcolor()
-        let _f10 = CoreSym.ms_disable_vrr_memclk_switch()
-        let _f11 = CoreSym.ms_opportunistic_flip_sync()
-        let _f12 = CoreSym.ms_opportunistic_display_sync()
-        let _f13 = CoreSym.ms_enable_overlay_layers()
         let _f14 = CoreSym.ms_validate_ioctl_cmd()
         let _f15 = CoreSym.ms_power_transition()
         let _f16 = CoreSym.ms_ref_slab_alloc()

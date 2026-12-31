@@ -17,7 +17,7 @@ For streaming profiles, verify `bench/.moonlight_paired` exists and `forge-sunsh
 
 ## 1. Two-Hour Continuous Soak (Split 4K120 / 4K240 10-Bit HDR AV1)
 
-Terminal A: start the zero-copy listener feeding the shared-memory ring and live JSON stats:
+Terminal A: start the Blood-capture listener feeding the shared-memory ring and live JSON stats:
 
 ```bash
 ./userspace/forge-nvenc/build/forge-nvenc \
@@ -48,7 +48,7 @@ python3 bench/soak-2h.py \
   --out-dir baseline/runs/stage4-soak
 ```
 
-At minute 60, switch the Moonlight client stream to 4K240 10-bit HDR AV1 (100 Mbps). Inspect `baseline/runs/stage4-soak/summary.json` for `verdict == "PASS"`, VRAM slope, `ref_slab_used` delta, kernel RSS delta, `dmesg` warning/Xid delta, and hour-1 vs hour-2 FPS/p99 change.
+At minute 60, switch the Moonlight client stream to 4K240 10-bit HDR10-tagged (8-bit ARGB input) AV1 (100 Mbps). Inspect `baseline/runs/stage4-soak/summary.json` for `verdict == "PASS"`, VRAM slope, `ref_slab_used` delta, kernel RSS delta, `dmesg` warning/Xid delta, and hour-1 vs hour-2 FPS/p99 change.
 
 ## 2. Final `n=3` Benchmark Suite (`--label final`)
 

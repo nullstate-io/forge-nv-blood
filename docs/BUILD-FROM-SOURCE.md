@@ -1,16 +1,22 @@
-# Building the Core Objects From Source (Stage 2B, Zero `.o_binary`)
+# Building the Core Objects From Source (Stage 2B, Zero `.o_binary` Refs)
 
-This repository does not vendor NVIDIA source files, generated firmware bindata C files, shader binaries, or prebuilt `.o_binary` objects. Instead, Stage 2B reproduces `nv-kernel.o` and `nv-modeset-kernel.o` directly from the pinned upstream `NVIDIA/open-gpu-kernel-modules` release tag (`620.70.10`).
+Created by **Ian Miles** and **Antigravity**.
+
+This repository fetches NVIDIA's open-source RM core (`src/nvidia`) and NVKMS core (`src/nvidia-modeset`) at build time from the pinned upstream `NVIDIA/open-gpu-kernel-modules` release tag (`620.70.10`), rather than using the precompiled `nv-kernel.o_binary` and `nv-modeset-kernel.o_binary` objects shipped in `nvidia-dkms-open`. Generated firmware bindata files, display shader binaries, and prebuilt `.o_binary` files are not checked into this repo.
+
+The Linux kernel interface layer in `kernel/nv/` (27 files) and `kernel/drm/` (20 files) is NVIDIA's MIT / Dual MIT/GPL-2.0 `kernel-open` code, copied and modified alongside 3 original Forge bridge files and `kernel/modeset/forge_nv_modeset_shim.c` (see [`../THIRD_PARTY_NOTICES.md`](../THIRD_PARTY_NOTICES.md)).
 
 ## Prerequisites
 
 - Linux x86_64 host with:
-  - `git`, `make`, `gcc`, `g++`, `ld` (GNU binutils, supporting `--force-group-allocation`), `objcopy`, `nm`, `readelf`
+  - `git`, `make`, `gcc`, `g++`, `ld` (GNU binutils supporting `--force-group-allocation`), `objcopy`, `nm`, `readelf`
+  - `clang-18` and kernel headers (`objtool`) for `tools/blood-kbuild`
   - `xz` (for compressing display shaders in `src/nvidia-modeset`)
-  - `python3` (stdlib only, for `scripts/stage2b-symbol-diff.py`)
+  - `python3` (stdlib only, for `scripts/stage2b-symbol-diff.py` and `scripts/verify-symvers-crc.py`)
+  - Blood `0.0.28` toolchain (`$HOME/.blood/toolchains/v0.0.28/blood` or `BLOOD_BIN`)
 - Network access on first run to shallow-clone `NVIDIA/open-gpu-kernel-modules` at tag `620.70.10`.
 
-Reference toolchain tested: GCC 13.3.0 and GNU ld 2.42.
+Reference C toolchain tested: GCC 13.3.0 and GNU ld 2.42.
 
 ## 1. Fetch Upstream OGKM 620.70.10
 
@@ -30,9 +36,11 @@ Defaults and overrides:
 
 If `OGKM_DIR` already exists, the script verifies `HEAD` and the tag ref before returning success, and refuses to overwrite a mismatched checkout.
 
-## 2. Build `nv-kernel.o` and `nv-modeset-kernel.o`
+## 2. Build Unpruned Baseline or Pruned Single-GPU GB202 Objects
 
-Build both OS-agnostic relocatable objects directly without invoking `kernel-open/`:
+### Unpruned Upstream Baseline Build
+
+Build both OS-agnostic relocatable objects directly from `OGKM_DIR` without invoking `kernel-open/`:
 
 ```bash
 OGKM_DIR="${OGKM_DIR:-/tmp/ogkm-620.70.10}"
@@ -41,43 +49,47 @@ make -C "$OGKM_DIR/src/nvidia" -j"$(nproc)"
 make -C "$OGKM_DIR/src/nvidia-modeset" -j"$(nproc)"
 ```
 
-Add `NV_VERBOSE=1` to inspect exact compiler, `xz`, `ld`, and `objcopy` invocations.
-
 Outputs:
 
 - `$OGKM_DIR/src/nvidia/_out/Linux_x86_64/nv-kernel.o`
 - `$OGKM_DIR/src/nvidia-modeset/_out/Linux_x86_64/nv-modeset-kernel.o`
 
-On a 32-core x86_64 host, the cold baseline build completes in roughly 7 seconds for `nv-kernel.o` (1,121 C translation units, including 62 `libspdm` files) and roughly 2 seconds for `nv-modeset-kernel.o` (185 C + 40 C++ translation units + 5 `.xz` shader blobs).
+On a 32-core x86_64 host, the cold unpruned build takes roughly 7 seconds for `nv-kernel.o` (`1,121` C translation units, including `62` `libspdm` files) and roughly 2 seconds for `nv-modeset-kernel.o` (`185` C + `40` C++ translation units + `5` `.xz` shader blobs).
+
+### Pruned Single-GPU GB202 Build (`scripts/build-nv-src2b.sh`, `scripts/build-modeset-src2b.sh`)
+
+The Stage 2B build scripts compile `nv-kernel.o_shipped` and `nv-modeset-kernel.o_shipped` from `OGKM_DIR` while pruning non-GB202 sources and applying the weak observer hook patch (`ogkm-620-hooks.patch`):
+
+- `scripts/build-nv-src2b.sh`: drops `207` files (`545,775` lines) from the RM build: `59` generated `g_bindata_*.c` firmware data files (`432,365` lines), `71` `nvswitch` files (`83,586` lines), `49` `libspdm` files (`23,667` lines), `26` zero-byte GC files (`5,751` lines), `1` `sli` file (`306` lines), and `1` `tegra` file (`100` lines). Keeps the 5 GB202 `g_bindata` files and shrinks `nv-kernel` `.text` from `14,301,710 B` to `6,582,290 B` (`-54%`).
+- `scripts/build-modeset-src2b.sh`: prunes non-`gb20x` display shader archives (`turing`, `ampere`, `hopper`, `blackwell`, keeping `gb20x_shaders.xz` for `BLACKWELL_B` `0xCE97`) and unused multi-GPU/stereo paths. Note: `kernel/modeset-core` is no longer linked into `nvidia-modeset.ko` (unlinked post-audit).
 
 ### Notable Build Mechanics
 
 - `src/nvidia/Makefile`:
   - Compiles freestanding kernel-model x86_64 code with `-ffunction-sections -fdata-sections -mcmodel=kernel -mno-red-zone -fno-stack-protector -fno-jump-tables -mindirect-branch=thunk-extern -mindirect-branch-register -fcf-protection=full`.
   - Links relocatably with `ld --gc-sections -T nv-kernel.ld -r @exports_link_command.txt`.
-  - Runs `objcopy --localize-symbol=memset --localize-symbol=memcpy --remove-section=.note.gnu.property` so local memory helpers do not collide with kernel symbols.
+  - Runs `objcopy --localize-symbol=memset --localize-symbol=memcpy --remove-section=.note.gnu.property`.
 - `src/nvidia-modeset/Makefile`:
-  - Uses the same kernel-model flags plus `-mfunction-return=thunk-extern` (producing a `__x86_return_thunk` reference satisfied by the Linux kernel).
-  - Compresses each `src/shaders/g_<arch>_shaders` blob with `xz -ce -C none`, wraps it into a relocatable ELF object, and renames `.data` to read-only `.rodata` via `objcopy`.
-  - Links relocatably with `ld -T nvkms.ld --gc-sections --force-group-allocation @exports_link_command.txt -r`.
+  - Uses the same kernel-model flags plus `-mfunction-return=thunk-extern` (note: upstream line 128 sets `-fomit-frame-pointer`, producing ~1,804 `objtool` frame-pointer warnings inside `nv-modeset-kernel.o` during module linking; all Forge objects produce `0` `objtool` warnings).
+  - Compresses each `src/shaders/g_<arch>_shaders` blob with `xz -ce -C none`, wraps it into a relocatable ELF object, and renames `.data` to `.rodata` via `objcopy`.
 
 ## 3. Source Layout Overview
 
 ### GSP and Firmware Bindata (`src/nvidia/`)
 
-- `src/nvidia/src/kernel/gpu/gsp/`: core GSP boot, firmware loading, message queue, hang dump, and trace code (`kernel_gsp.c`, `kernel_gsp_booter.c`, `kernel_gsp_fwsec.c`, `message_queue_cpu.c`, `kernel_gsp_hang_debug_dump.c`, `kernel_gsp_trace_rats.c`).
-- `src/nvidia/src/kernel/gpu/gsp/arch/`: per-generation subdirectories (`turing`, `ampere`, `hopper`, `ada`, `blackwell`, `rubin`). GB202 HAL code lives in `arch/blackwell/kernel_gsp_gb202.c` and `arch/blackwell/g_kernel_gsp_hang_debug_dump_gb202.c`.
-- `src/nvidia/generated/g_bindata_*.c`: 64 generated firmware/certificate source files totaling 26,741,272 bytes of C source (compiled mostly into `.rodata`). Only 7 files (6,051,828 bytes of source) carry the `GB202` suffix.
+- `src/nvidia/src/kernel/gpu/gsp/`: core GSP boot, firmware loading, message queue, hang dump, and trace code (`kernel_gsp.c`, `kernel_gsp_booter.c`, `kernel_gsp_fwsec.c`, `message_queue_cpu.c`).
+- `src/nvidia/src/kernel/gpu/gsp/arch/blackwell/`: GB202 HAL code (`kernel_gsp_gb202.c`).
+- `src/nvidia/generated/g_bindata_*.c`: 64 generated firmware/certificate data files totaling `26,741,272` bytes of C source (`59` pruned in Stage 2B, `5` GB202 files kept).
 
 ### Display Core and Shaders (`src/nvidia-modeset/`)
 
-- `src/nvidia-modeset/src/`: OS-agnostic NVKMS implementation covering EVO display pipelines (`nvkms-evo*.c`), mode validation (`nvkms-modepool.c`, `nvkms-modeset.c`), HDMI/VRR/flip/cursor (`nvkms-hdmi.c`, `nvkms-vrr.c`, `nvkms-flip.c`, `nvkms-hw-flip.c`, `nvkms-cursor*.c`), RM glue (`nvkms-rm.c`, `nvkms-rmapi-dgpu.c`), and headsurface 3D (`nvkms-headsurface*.c`).
-- `src/nvidia-modeset/src/dp/`: C++ DisplayPort library wrappers (`nvdp-*.cpp`).
-- `src/nvidia-modeset/src/shaders/`: raw shader binaries (`g_<arch>_shaders`), per-arch metadata headers (`g_<arch>_shader_info.h`), `g_nvidia-headsurface-shader-info.h`, and `g_shader_names.h` for `turing`, `ampere`, `hopper`, `blackwell`, and `gb20x`. Compressed `.xz` totals 86,796 bytes across all five architectures, of which `gb20x_shaders.xz` is 19,100 bytes.
+- `src/nvidia-modeset/src/`: OS-agnostic NVKMS implementation (`nvkms-evo*.c`, `nvkms-modepool.c`, `nvkms-modeset.c`, `nvkms-hdmi.c`, `nvkms-vrr.c`, `nvkms-flip.c`, `nvkms-hw-flip.c`, `nvkms-rm.c`, `nvkms-headsurface*.c`).
+- `src/nvidia-modeset/src/dp/`: C++ DisplayPort wrappers (`nvdp-*.cpp`).
+- `src/nvidia-modeset/src/shaders/`: raw shader binaries (`86,796` bytes compressed across 5 architectures; `gb20x_shaders.xz` is `19,100` bytes).
 
 ## 4. Verify ABI Parity Against Stock or Baseline Builds
 
-Use `scripts/stage2b-symbol-diff.py` (stdlib Python 3) to compare any two `nv-kernel.o` or `nv-modeset-kernel.o` builds (stock `.o_binary` vs baseline source-built vs pruned source-built). The script reports file size, ELF section sizes (`.text`, `.rodata`, `.data`, `.bss`), defined/undefined symbol counts, and exact boundary deltas against `kernel/nv/` and `kernel/modeset/` object files.
+Use `scripts/stage2b-symbol-diff.py` to compare any two `nv-kernel.o` or `nv-modeset-kernel.o` builds and `scripts/verify-symvers-crc.py` to verify all 102 cross-module symbol CRCs against stock `620.70.10`.
 
 ```bash
 OGKM_DIR="${OGKM_DIR:-/tmp/ogkm-620.70.10}"
@@ -90,36 +102,19 @@ STOCK_DIR="${STOCK_DIR:-/usr/src/nvidia-620.70.10}"
   --json /tmp/stage2b-baseline-symdiff.json
 ```
 
-Pass `--strict` to return exit code `2` if any boundary symbol imported by `kernel/nv/` or `kernel/modeset/` disappears or if any new unresolved external symbol appears.
+Pass `--strict` to return exit code `2` if any boundary symbol imported by `kernel/nv/` or `kernel/modeset/` disappears or if any new unresolved external symbol appears. Note: `verify-clean-build.sh` checks that the pinned source tag builds and passes verification gates; it is not a bit-for-bit reproducible hash check.
 
-### Baseline Reference Results (Stock GCC 10.3.0 vs Source GCC 13.3.0)
+### Unpruned Reference Results (Stock GCC 10.3.0 vs Source GCC 13.3.0)
 
 - `nv-kernel.o`:
-  - File bytes: 19,571,872 -> 19,646,504 (`+74,632`, `+0.38%`)
-  - `.text`: 4,260,293 -> 4,235,861 (`-24,432`, `-0.57%`)
-  - `.rodata`: 10,041,417 -> 10,042,525 (`+1,108`, `+0.01%`)
-  - `.data`: 68,350 -> 68,350 (`+0`)
-  - `.bss`: 37,328 -> 37,328 (`+0`)
-  - Defined globals: 11,691 -> 11,712 (`+23` / `-2`, compiler inlining differences only)
-  - Undefined symbols: 438 -> 438 (`0` diff; 425 satisfied by `kernel/nv/`, 13 kernel `__x86_indirect_thunk_*`)
-  - Boundary imports (`kernel/nv/` <- core): 168 -> 168 (`0` missing, `0` added)
+  - File bytes: `19,571,872` -> `19,646,504` (`+0.38%`), `.text`: `4,260,293` -> `4,235,861` (`-0.57%`), `.rodata`: `10,041,417` -> `10,042,525` (`+0.01%`)
+  - Undefined symbols: `438` -> `438` (`0` diff); boundary imports (`kernel/nv/` <- core): `168` -> `168` (`0` missing, `0` added)
 - `nv-modeset-kernel.o`:
-  - File bytes: 2,148,168 -> 2,132,536 (`-15,632`, `-0.73%`)
-  - `.text`: 983,046 -> 972,054 (`-10,992`, `-1.12%`)
-  - `.rodata`: 288,662 -> 288,106 (`-556`, `-0.19%`)
-  - `.data`: 11,136 -> 11,136 (`+0`)
-  - `.bss`: 4,965 -> 4,965 (`+0`)
-  - Defined globals: 2,560 -> 2,568 (`+10` / `-2`)
-  - Undefined symbols: 74 -> 74 (`0` diff; 59 satisfied by `kernel/modeset/`, 14 kernel thunks + `memcpy`)
-  - Boundary imports (`kernel/modeset/` <- core): 19 -> 19 (`0` missing, `0` added)
+  - File bytes: `2,148,168` -> `2,132,536` (`-0.73%`), `.text`: `983,046` -> `972,054` (`-1.12%`), `.rodata`: `288,662` -> `288,106` (`-0.19%`)
+  - Undefined symbols: `74` -> `74` (`0` diff); boundary imports (`kernel/modeset/` <- core): `19` -> `19` (`0` missing, `0` added)
 
-## 5. Pruning Opportunities for Single-GPU GB202 Builds
+## 5. Blood Toolchain (`0.0.28`)
 
-- Narrow `exports_link_command.txt` to only the live symbols imported by `kernel/nv/` (168) and `kernel/modeset/` (19) so `--gc-sections` drops unreachable code paths.
-- Exclude non-GB202 `src/nvidia/generated/g_bindata_*.c` archives (57 of 64 files, ~20.7 MB of source).
-- Exclude non-`gb20x` display shader `.xz` blobs in `src/nvidia-modeset/Makefile` (67,696 bytes compressed across `turing`, `ampere`, `hopper`, and `blackwell`).
-- Re-run `scripts/stage2b-symbol-diff.py --strict` after every pruning change to prove boundary parity before linking kernel modules.
+The repository builds and verifies on **Blood `0.0.28`** (`tools/blood-kbuild/` defaults to `$HOME/.blood/toolchains/v0.0.28/blood`, handles cross-shard `available_externally` inlining copies and forward declarations without relaxing Ring-0 TLS checks, validates C-bridge definitions for undefined `forge_nv_*` symbols, and enforces frame-size and FP/SIMD/red-zone gates).
 
-## Blood Toolchain (`0.0.28`)
-
-The repository builds, verifies (`verify-clean-build.sh` 39/39, `verify-symvers-crc.py` 102/102, `stage4-siege-audit.sh` 16/16 ELF and 9/9 live/tracked gates), and runs live on Blood `0.0.28` (`tools/blood-kbuild` handles cross-shard `available_externally` inlining copies and forward declarations without relaxing Ring-0 TLS checks). The `0.0.26` toolchain stays installed side-by-side for rollback, and all Stage 0 to Stage 4 benchmark tables retain their original `0.0.26` provenance.
+Live `0.0.28` module image size across the 4 modules is `12,775,424 B` (`+57,344 B` vs the `0.0.26` benchmark build at `12,718,080 B`, `-38.4%` vs stock). All Stage 0 to Stage 4 benchmark tables retain their original `0.0.26` build provenance, and `0.0.26` remains installed side-by-side on Forge for rollback.

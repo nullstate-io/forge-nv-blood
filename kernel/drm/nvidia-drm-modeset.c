@@ -448,7 +448,7 @@ nv_drm_atomic_apply_modeset_config(struct drm_device *dev,
                 hdr_eotf = hm->hdmi_metadata_type1.eotf;
             }
 #endif
-            forge_nv_drm_bridge_record_flip(fb, hdr_eotf, 0U, 0ULL, is_async);
+            forge_nv_drm_bridge_record_flip(&nv_dev->forge, fb, hdr_eotf, 0U, 0ULL, is_async);
         }
     }
 

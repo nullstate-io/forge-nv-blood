@@ -6,17 +6,17 @@
 - **Sysctl guard:** `kernel.panic=10`, `panic_on_oops=1`, `watchdog=1`, `nmi_watchdog=1`, `hardlockup_panic=1`, `softlockup_panic=1`, `hung_task_timeout_secs=120`, `hung_task_panic=1`
 
 ## Timeline
-- `2026-12-31T00:57:21Z` — `sudo safety/guard.sh arm` created `/var/lib/forge-nv/test-in-progress`
-- `2026-12-31T00:58:09Z` — Controlled panic triggered: `sudo sh -c "sync && sync && echo c > /proc/sysrq-trigger"` (SSH dropped rc=255)
-- `2026-12-31T00:58:35Z` — Fresh boot completed (`uptime -s` = `2026-12-31 04:58:35 +04`; **26 s** total panic -> reboot -> kernel up)
-- `2026-12-31T00:58:42Z` — `forge-nv-bootcheck.service` ran (**33 s** post-panic), saved `safety/crashes/20261231T005842Z/`, and cleared `/var/lib/forge-nv/test-in-progress`
+- `2026-12-31T00:57:21Z`: `sudo safety/guard.sh arm` created `/var/lib/forge-nv/test-in-progress`
+- `2026-12-31T00:58:09Z`: Controlled panic triggered: `sudo sh -c "sync && sync && echo c > /proc/sysrq-trigger"` (SSH dropped rc=255)
+- `2026-12-31T00:58:35Z`: Fresh boot completed (`uptime -s` = `2026-12-31 04:58:35 +04`; **26 s** total panic -> reboot -> kernel up)
+- `2026-12-31T00:58:42Z`: `forge-nv-bootcheck.service` ran (**33 s** post-panic), saved `safety/crashes/20261231T005842Z/`, and cleared `/var/lib/forge-nv/test-in-progress`
 
 ## Crash Capture Proof (`efi_pstore`)
 `systemd-pstore.service` archived the full crash dump into `/var/lib/systemd/pstore/1798678690/001/` (14 `dmesg-efi_pstore-*` files, ~200 KB total) at `t=5.08 s` and emptied `/sys/fs/pstore` before `forge-nv-bootcheck.service` ran.
 
 ```
 <6>[293702.269136] sysrq: Trigger a crash
-<0>[293702.269142] Kernel panic - not syncing: sysrq triggered crash
+<0>[293702.269142] Kernel panic: not syncing: sysrq triggered crash
 <4>[293702.269149] Call Trace:
 <4>[293702.269161]  sysrq_handle_crash+0x1a/0x20
 <4>[293702.269163]  __handle_sysrq+0xe5/0x260

@@ -11,9 +11,6 @@ Package {
         "forge_nv_os_validate_bar1_mmap",
         "forge_nv_os_note_dmabuf_export",
         "forge_nv_os_note_irq",
-        "forge_nv_os_regkey_default",
-        "forge_nv_os_ccd1_cpu_mask",
-        "forge_nv_os_msix_target_cpu",
         "forge_nv_os_boot42_decode",
     ] }
 }

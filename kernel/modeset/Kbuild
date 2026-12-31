@@ -1,18 +1,16 @@
 NVSRC := /usr/src/nvidia-620.70.10
 
 obj-m := nvidia-modeset.o
-nvidia-modeset-y := forge_nv_modeset_shim.o forge_nv_core.o forge_nv_modeset_core.o nv-modeset-kernel.o
+# forge_nv_modeset_core.o (kernel/modeset-core) is no longer linked: its telemetry
+# was built from one monitor's constants, not the NVKMS request (audit M-1/M-2).
+nvidia-modeset-y := forge_nv_modeset_shim.o forge_nv_core.o nv-modeset-kernel.o
 
-ccflags-y += -I$(NVSRC)/nvidia-modeset -I$(NVSRC)/common/inc -I$(src)/../modeset-core
+ccflags-y += -I$(NVSRC)/nvidia-modeset -I$(NVSRC)/common/inc
 ccflags-y += -DNV_KERNEL_INTERFACE_LAYER -DNV_LINUX
 ccflags-y += -DNV_VERSION_STRING=\"620.70.10\"
 ccflags-y += -UDEBUG -U_DEBUG -DNDEBUG -DNV_BUILD_MODULE_INSTANCES=0
 
 $(obj)/forge_nv_core.o: $(src)/forge_nv_core.o_shipped
-	cp $< $@
-	printf "savedcmd_%s := cp %s %s\n" $@ $< $@ > $(dir $@).$(notdir $@).cmd
-
-$(obj)/forge_nv_modeset_core.o: $(src)/../modeset-core/forge_nv_modeset_core.o_shipped
 	cp $< $@
 	printf "savedcmd_%s := cp %s %s\n" $@ $< $@ > $(dir $@).$(notdir $@).cmd
 

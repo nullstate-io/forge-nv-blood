@@ -186,6 +186,12 @@ priv extern service Anchor {
     fn unlock() = "forge_present_anchor_unlock"
     fn clock_ns() -> u64 = "forge_present_clock_ns"
     fn reset() = "forge_present_anchor_reset"
+    fn inst_ovf_put(key: u64, next_gipa: u64, next_destroy: u64, next_pdpa: u64) = "forge_present_inst_ovf_put"
+    fn inst_ovf_get_gipa(key: u64) -> u64 = "forge_present_inst_ovf_get_gipa"
+    fn inst_ovf_remove(key: u64) -> u64 = "forge_present_inst_ovf_remove"
+    fn dev_ovf_put(key: u64, next_gdpa: u64, next_destroy: u64, next_create_sc: u64, next_destroy_sc: u64, next_present: u64) = "forge_present_dev_ovf_put"
+    fn dev_ovf_get(key: u64, field: u32) -> u64 = "forge_present_dev_ovf_get"
+    fn dev_ovf_remove(key: u64) -> u64 = "forge_present_dev_ovf_remove"
 }
 
 priv extern service VkDispatch {
@@ -281,7 +287,7 @@ priv fn inst_slot_find(base: u64, key: u64) -> u64 needs { std.Unsafe } {
     INST_TABLE_CAP
 }
 
-priv fn inst_slot_put(base: u64, key: u64, next_gipa: u64, next_destroy: u64, next_pdpa: u64) needs { std.Unsafe } {
+priv fn inst_slot_put(base: u64, key: u64, next_gipa: u64, next_destroy: u64, next_pdpa: u64) needs { std.Unsafe, Anchor } {
     if key == 0u64 {
         return ()
     }
@@ -303,13 +309,23 @@ priv fn inst_slot_put(base: u64, key: u64, next_gipa: u64, next_destroy: u64, ne
         wr_u64(slot + 8u64, next_gipa)
         wr_u64(slot + 16u64, next_destroy)
         wr_u64(slot + 24u64, next_pdpa)
+    } else {
+        Anchor.inst_ovf_put(key, next_gipa, next_destroy, next_pdpa)
     }
 }
 
-priv fn inst_slot_remove(base: u64, key: u64) -> u64 needs { std.Unsafe } {
+priv fn inst_slot_get_gipa(base: u64, key: u64) -> u64 needs { std.Unsafe, Anchor } {
+    let idx: u64 = inst_slot_find(base, key)
+    if idx < INST_TABLE_CAP {
+        return rd_u64(base + OFF_INST_TABLE + idx * INST_ENTRY_STRIDE + 8u64)
+    }
+    Anchor.inst_ovf_get_gipa(key)
+}
+
+priv fn inst_slot_remove(base: u64, key: u64) -> u64 needs { std.Unsafe, Anchor } {
     let idx: u64 = inst_slot_find(base, key)
     if idx >= INST_TABLE_CAP {
-        return 0u64
+        return Anchor.inst_ovf_remove(key)
     }
     let slot: u64 = base + OFF_INST_TABLE + idx * INST_ENTRY_STRIDE
     let next_destroy: u64 = rd_u64(slot + 16u64)
@@ -343,7 +359,7 @@ priv fn dev_slot_put(
     next_create_sc: u64,
     next_destroy_sc: u64,
     next_present: u64,
-) needs { std.Unsafe } {
+) needs { std.Unsafe, Anchor } {
     if key == 0u64 {
         return ()
     }
@@ -367,13 +383,24 @@ priv fn dev_slot_put(
         wr_u64(slot + 24u64, next_create_sc)
         wr_u64(slot + 32u64, next_destroy_sc)
         wr_u64(slot + 40u64, next_present)
+    } else {
+        Anchor.dev_ovf_put(key, next_gdpa, next_destroy, next_create_sc, next_destroy_sc, next_present)
     }
 }
 
-priv fn dev_slot_remove(base: u64, key: u64) -> u64 needs { std.Unsafe } {
+priv fn dev_slot_get(base: u64, key: u64, field: u32) -> u64 needs { std.Unsafe, Anchor } {
+    let idx: u64 = dev_slot_find(base, key)
+    if idx < DEV_TABLE_CAP {
+        let off: u64 = 8u64 + field.to_u64() * 8u64
+        return rd_u64(base + OFF_DEV_TABLE + idx * DEV_ENTRY_STRIDE + off)
+    }
+    Anchor.dev_ovf_get(key, field)
+}
+
+priv fn dev_slot_remove(base: u64, key: u64) -> u64 needs { std.Unsafe, Anchor } {
     let idx: u64 = dev_slot_find(base, key)
     if idx >= DEV_TABLE_CAP {
-        return 0u64
+        return Anchor.dev_ovf_remove(key)
     }
     let slot: u64 = base + OFF_DEV_TABLE + idx * DEV_ENTRY_STRIDE
     let next_destroy: u64 = rd_u64(slot + 16u64)
@@ -546,10 +573,7 @@ pub fn queue_present_impl(queue: u64, p_present_info: u64) -> i32 needs { std.Un
     let next_present: u64 = 0u64
     Anchor.lock()
     let base0: u64 = Anchor.base()
-    let idx: u64 = dev_slot_find(base0, key)
-    if idx < DEV_TABLE_CAP {
-        next_present = rd_u64(base0 + OFF_DEV_TABLE + idx * DEV_ENTRY_STRIDE + 40u64)
-    }
+    next_present = dev_slot_get(base0, key, 4u32)
     Anchor.unlock()
     // Forward unlocked to avoid deadlock if next layer blocks or re-enters.
     let entry_ns: u64 = Anchor.clock_ns()
@@ -635,6 +659,53 @@ pub fn reset_layer_state_for_test() needs { Anchor } {
     Anchor.reset()
 }
 
+pub fn register_instance_dispatch_for_test(key: u64, next_gipa: u64, next_destroy: u64) needs { std.Unsafe, Anchor } {
+    Anchor.lock()
+    inst_slot_put(Anchor.base(), key, next_gipa, next_destroy, 0u64)
+    Anchor.unlock()
+}
+
+pub fn lookup_instance_gipa_for_test(key: u64) -> u64 needs { std.Unsafe, Anchor } {
+    Anchor.lock()
+    let r: u64 = inst_slot_get_gipa(Anchor.base(), key)
+    Anchor.unlock()
+    r
+}
+
+pub fn remove_instance_dispatch_for_test(key: u64) -> u64 needs { std.Unsafe, Anchor } {
+    Anchor.lock()
+    let r: u64 = inst_slot_remove(Anchor.base(), key)
+    Anchor.unlock()
+    r
+}
+
+pub fn register_device_dispatch_full_for_test(
+    key: u64,
+    next_gdpa: u64,
+    next_destroy: u64,
+    next_create_sc: u64,
+    next_destroy_sc: u64,
+    next_present: u64,
+) needs { std.Unsafe, Anchor } {
+    Anchor.lock()
+    dev_slot_put(Anchor.base(), key, next_gdpa, next_destroy, next_create_sc, next_destroy_sc, next_present)
+    Anchor.unlock()
+}
+
+pub fn lookup_device_field_for_test(key: u64, field: u32) -> u64 needs { std.Unsafe, Anchor } {
+    Anchor.lock()
+    let r: u64 = dev_slot_get(Anchor.base(), key, field)
+    Anchor.unlock()
+    r
+}
+
+pub fn remove_device_dispatch_for_test(key: u64) -> u64 needs { std.Unsafe, Anchor } {
+    Anchor.lock()
+    let r: u64 = dev_slot_remove(Anchor.base(), key)
+    Anchor.unlock()
+    r
+}
+
 pub fn register_device_dispatch_for_test(key: u64, next_gdpa: u64, next_present: u64) needs { std.Unsafe, Anchor } {
     Anchor.lock()
     let base: u64 = Anchor.base()
@@ -672,11 +743,7 @@ pub fn get_proc_addr_inst_impl(instance: u64, name_addr: u64) -> u64 needs { std
     let key: u64 = dispatch_key_of(instance)
     let next_gipa: u64 = 0u64
     Anchor.lock()
-    let base: u64 = Anchor.base()
-    let idx: u64 = inst_slot_find(base, key)
-    if idx < INST_TABLE_CAP {
-        next_gipa = rd_u64(base + OFF_INST_TABLE + idx * INST_ENTRY_STRIDE + 8u64)
-    }
+    next_gipa = inst_slot_get_gipa(Anchor.base(), key)
     Anchor.unlock()
     if next_gipa == 0u64 {
         return 0u64
@@ -695,11 +762,7 @@ pub fn get_proc_addr_dev_impl(device: u64, name_addr: u64) -> u64 needs { std.Un
     let key: u64 = dispatch_key_of(device)
     let next_gdpa: u64 = 0u64
     Anchor.lock()
-    let base: u64 = Anchor.base()
-    let idx: u64 = dev_slot_find(base, key)
-    if idx < DEV_TABLE_CAP {
-        next_gdpa = rd_u64(base + OFF_DEV_TABLE + idx * DEV_ENTRY_STRIDE + 8u64)
-    }
+    next_gdpa = dev_slot_get(Anchor.base(), key, 0u32)
     Anchor.unlock()
     if next_gdpa == 0u64 {
         return 0u64
@@ -749,11 +812,7 @@ pub fn vk_get_instance_proc_addr(instance: u64, p_name: Option<std.ffi.CStr>) ->
         let next_gipa: u64 = 0u64
         provide { Anchor } {
             Anchor.lock()
-            let base: u64 = Anchor.base()
-            let idx: u64 = inst_slot_find(base, key)
-            if idx < INST_TABLE_CAP {
-                next_gipa = rd_u64(base + OFF_INST_TABLE + idx * INST_ENTRY_STRIDE + 8u64)
-            }
+            next_gipa = inst_slot_get_gipa(Anchor.base(), key)
             Anchor.unlock()
         }
         if next_gipa == 0u64 {
@@ -782,11 +841,7 @@ pub fn vk_get_device_proc_addr(device: u64, p_name: Option<std.ffi.CStr>) -> u64
         let next_gdpa: u64 = 0u64
         provide { Anchor } {
             Anchor.lock()
-            let base: u64 = Anchor.base()
-            let idx: u64 = dev_slot_find(base, key)
-            if idx < DEV_TABLE_CAP {
-                next_gdpa = rd_u64(base + OFF_DEV_TABLE + idx * DEV_ENTRY_STRIDE + 8u64)
-            }
+            next_gdpa = dev_slot_get(Anchor.base(), key, 0u32)
             Anchor.unlock()
         }
         if next_gdpa == 0u64 {
@@ -956,11 +1011,7 @@ pub fn vk_create_swapchain_khr(device: u64, p_create_info: u64, p_allocator: u64
         let next_create_sc: u64 = 0u64
         provide { Anchor } {
             Anchor.lock()
-            let base: u64 = Anchor.base()
-            let idx: u64 = dev_slot_find(base, key)
-            if idx < DEV_TABLE_CAP {
-                next_create_sc = rd_u64(base + OFF_DEV_TABLE + idx * DEV_ENTRY_STRIDE + 24u64)
-            }
+            next_create_sc = dev_slot_get(Anchor.base(), key, 2u32)
             Anchor.unlock()
         }
         let ci_copy: [u8; 104] = [0u8; 104]
@@ -1011,10 +1062,7 @@ pub fn vk_destroy_swapchain_khr(device: u64, swapchain: u64, p_allocator: u64) {
         provide { Anchor } {
             Anchor.lock()
             let base: u64 = Anchor.base()
-            let idx: u64 = dev_slot_find(base, key)
-            if idx < DEV_TABLE_CAP {
-                next_destroy_sc = rd_u64(base + OFF_DEV_TABLE + idx * DEV_ENTRY_STRIDE + 32u64)
-            }
+            next_destroy_sc = dev_slot_get(base, key, 3u32)
             sc_bss_remove(base, swapchain)
             Anchor.unlock()
         }

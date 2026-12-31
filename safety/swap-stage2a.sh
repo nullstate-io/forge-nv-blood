@@ -634,6 +634,9 @@ verify_display() {
 do_restore_stock() {
   local mode="${1:-restore}" # restore | rollback
   trap - ERR
+  if [[ "$DRY_RUN" -eq 0 ]]; then
+    trap '' HUP INT TERM
+  fi
   set +e
   ROLLBACK_ERRORS=0
 
@@ -670,6 +673,7 @@ on_err() {
   local failed_cmd="$2"
   local rc=$?
   trap - ERR
+  trap '' HUP INT TERM
   if [[ "$IN_ROLLBACK" -eq 1 || "$DRY_RUN" -eq 1 ]]; then
     exit "$rc"
   fi
@@ -680,9 +684,42 @@ on_err() {
   exit "$rc"
 }
 
+on_signal() {
+  local sig="$1"
+  trap '' HUP INT TERM
+  trap - ERR
+  if [[ "$IN_ROLLBACK" -eq 1 || "$DRY_RUN" -eq 1 ]]; then
+    exit 130
+  fi
+  IN_ROLLBACK=1
+  warn "received SIG${sig} during swap; invoking AUTOMATIC ROLLBACK (restore-stock)"
+  do_restore_stock rollback || warn "automatic rollback encountered errors; inspect journal and run restore-stock manually"
+  exit 130
+}
+
+detach_if_needed() {
+  if [[ "$DRY_RUN" -eq 1 || "$CMD" == "status" || "${FORGE_SWAP_DETACHED:-0}" == "1" ]]; then
+    return 0
+  fi
+  if command -v systemd-run >/dev/null 2>&1 && [[ -d /run/systemd/system ]]; then
+    log "detaching into transient systemd scope (survives greetd/SSH disconnect)"
+    exec systemd-run --scope --quiet \
+      --description="forge-nv swap-stage2a ${CMD}" \
+      --setenv=FORGE_SWAP_DETACHED=1 \
+      -- "$0" "${ORIG_ARGS[@]}"
+  elif command -v setsid >/dev/null 2>&1; then
+    log "detaching into new session via setsid (survives greetd/SSH disconnect)"
+    exec env FORGE_SWAP_DETACHED=1 setsid --wait -- "$0" "${ORIG_ARGS[@]}"
+  fi
+  warn "neither systemd-run nor setsid available; continuing in current session"
+}
+
 do_swap() {
   if [[ "$DRY_RUN" -eq 0 ]]; then
     trap 'on_err $LINENO "$BASH_COMMAND"' ERR
+    trap 'on_signal HUP' HUP
+    trap 'on_signal INT' INT
+    trap 'on_signal TERM' TERM
   fi
 
   log "=== SWAP: $CMD (dry_run=$DRY_RUN) ==="
@@ -726,7 +763,7 @@ do_swap() {
   verify_display strict
   verify_stage2b strict
 
-  trap - ERR
+  trap - ERR HUP INT TERM
   if [[ "$DRY_RUN" -eq 1 ]]; then
     log "=== DRY-RUN $CMD COMPLETE (0 live changes) ==="
   else
@@ -833,9 +870,13 @@ do_status() {
   }' || true
 }
 
+ORIG_ARGS=()
+
 main() {
+  ORIG_ARGS=("$@")
   parse_args "$@"
   check_root_if_needed
+  detach_if_needed
 
   case "$CMD" in
     status)

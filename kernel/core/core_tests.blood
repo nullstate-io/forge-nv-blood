@@ -111,16 +111,9 @@ priv fn bench_ccd_and_policies() -> u32 {
     ok = ok && msix_target_cpu(0u32) == 8u32
     ok = ok && msix_target_cpu(7u32) == 15u32
     ok = ok && msix_target_cpu(8u32) == 8u32
-    ok = ok && ms_max_bpc() == 10u32
-    ok = ok && ms_hdmi_deepcolor() == 1u32
-    ok = ok && ms_disable_vrr_memclk_switch() == 1u32
-    ok = ok && ms_opportunistic_flip_sync() == 1u32
-    ok = ok && ms_opportunistic_display_sync() == 1u32
-    ok = ok && ms_enable_overlay_layers() == 1u32
-    ok = ok && ms_validate_ioctl_cmd(1u32, 4096u32, MS_POWER_ACTIVE) == 0i32
-    ok = ok && ms_validate_ioctl_cmd(1u32, 4096u32, MS_POWER_SUSPENDED) == -16i32
-    ok = ok && ms_validate_ioctl_cmd(1u32, 4096u32, MS_POWER_UNLOADING) == -19i32
-    ok = ok && ms_validate_ioctl_cmd(1u32, MS_MAX_IOCTL_SIZE + 1u32, MS_POWER_ACTIVE) == -22i32
+    ok = ok && ms_validate_ioctl_cmd(1u32, 4096u32) == 0i32
+    ok = ok && ms_validate_ioctl_cmd(1u32, MS_MAX_IOCTL_SIZE) == 0i32
+    ok = ok && ms_validate_ioctl_cmd(1u32, MS_MAX_IOCTL_SIZE + 1u32) == -22i32
     if ok { 1u32 } else { 0u32 }
 }
 
@@ -167,7 +160,7 @@ test "decode_boot_regs decodes live GB202 silicon 0x1b2a1000 as A1" {
     assert info.is_gb202 == 1u32
 }
 
-test "CCD1 affinity, GB202 modeset policies, and RefPtrSlab pass with zero heap allocs" {
+test "CCD1 affinity, NVKMS ioctl size check, and RefPtrSlab pass with zero heap allocs" {
     assert bench_ccd_and_policies() == 1u32
     assert bench_ref_slab_zero_alloc() == 1u32
     assert ms_power_tag(.Active) == MS_POWER_ACTIVE

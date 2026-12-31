@@ -154,16 +154,13 @@ pub fn ref_slab_free(mut slab: RefPtrSlab, slot_idx: u32) -> bool {
     true
 }
 
-pub fn ms_max_bpc() -> u32 { 10u32 }
-pub fn ms_hdmi_deepcolor() -> u32 { 1u32 }
-pub fn ms_disable_vrr_memclk_switch() -> u32 { 1u32 }
-pub fn ms_opportunistic_flip_sync() -> u32 { 1u32 }
-pub fn ms_opportunistic_display_sync() -> u32 { 1u32 }
-pub fn ms_enable_overlay_layers() -> u32 { 1u32 }
+// NVKMS policy knobs (max bpc, HDMI deep color, VRR memclk switch, flip and
+// display sync, overlay layers) are the upstream nvidia-modeset module
+// parameters again, read in the C shim (audit M-5).
 
-pub fn ms_validate_ioctl_cmd(_cmd: u32, size: u32, power_tag: u32) -> i32 {
-    if power_tag == MS_POWER_UNLOADING { return -19i32 }
-    if power_tag == MS_POWER_SUSPENDED { return -16i32 }
+// Size check only (audit M-3). Power state is telemetry: nvkms_pm_lock in the
+// shim already serializes ioctls against suspend and resume, as upstream does.
+pub fn ms_validate_ioctl_cmd(_cmd: u32, size: u32) -> i32 {
     if size > MS_MAX_IOCTL_SIZE { return -22i32 }
     0i32
 }

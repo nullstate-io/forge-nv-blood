@@ -36,16 +36,25 @@ typedef int32_t s32;
 #define FORGE_NV_ESC_RM_ALLOC   0x2BU
 #define FORGE_NV2080_CTRL_CMD_EVENT_SET_TRIGGER_FIFO 0x20800308U
 
+/* RM_ALLOC parameter layouts (src/common/sdk/nvidia/inc/nvos.h, 620.70.10):
+ * NVOS21_PARAMETERS is 32 bytes with status at 28; NVOS64_PARAMETERS is 48
+ * bytes with status at 40. escape.c accepts exactly these two sizes. */
+#define FORGE_NVOS21_PARAMETERS_SIZE  32U
+#define FORGE_NVOS21_STATUS_OFFSET    28U
+#define FORGE_NVOS64_PARAMETERS_SIZE  48U
+#define FORGE_NVOS64_STATUS_OFFSET    40U
+
 #define FORGE_NV_OS_IOCTL_OTHER                   0U
 #define FORGE_NV_OS_IOCTL_RM_FREE                 1U
 #define FORGE_NV_OS_IOCTL_RM_CONTROL              2U
 #define FORGE_NV_OS_IOCTL_RM_CONTROL_TRIGGER_FIFO 3U
 #define FORGE_NV_OS_IOCTL_RM_ALLOC                4U
 
-/* Single-GPU RTX 5090 (GB202) BAR map */
-#define FORGE_NV_GB202_BAR0_PHYS 0xD8000000ULL
-#define FORGE_NV_GB202_BAR1_PHYS 0x1800000000ULL
-#define FORGE_NV_GB202_BAR1_SIZE 0x800000000ULL /* 32 GiB ReBAR */
+/* GB202 identification: NV_PMC_BOOT_42 CHIP_ID (bits 28:20). The pruned RM
+ * build only carries GB202 firmware and HALs, so nv-pci.c refuses other GPUs. */
+#define FORGE_NV_PMC_BOOT_0      0x00000000U
+#define FORGE_NV_PMC_BOOT_42     0x00000A00U
+#define FORGE_NV_GB202_CHIP_ID   0x1B2U
 
 /* BAR1 validation return codes */
 #define FORGE_NV_BAR1_OK           0
@@ -53,18 +62,14 @@ typedef int32_t s32;
 #define FORGE_NV_BAR1_ERR_RANGE   (-34)
 #define FORGE_NV_BAR1_ERR_OVERFLOW (-75)
 
-/* Registry key IDs and workstation defaults */
-#define FORGE_NV_REGKEY_ENABLE_RESIZABLE_BAR         1U
-#define FORGE_NV_REGKEY_ENABLE_PCIE_RELAXED_ORDERING 2U
-#define FORGE_NV_REGKEY_INIT_SYSMEM_ALLOCATIONS      3U
-#define FORGE_NV_REGKEY_ENABLE_GPU_FW_LOGS           4U
-#define FORGE_NV_REGKEY_DYNAMIC_POWER_MANAGEMENT     5U
-#define FORGE_NV_REGKEY_USE_PAGE_ATTRIBUTE_TABLE     6U
-#define FORGE_NV_REGKEY_UNKNOWN                      0xFFFFFFFFU
-
-/* Ryzen 9 9950X3D CCD masks */
-#define FORGE_NV_CCD0_VCACHE_MASK 0x00FF00FFULL
-#define FORGE_NV_CCD1_DRIVER_MASK 0xFF00FF00ULL
+/*
+ * No registry overrides: user NVreg_* module parameters win and upstream
+ * defaults apply when unset. Tuned values are opt-in only, documented in
+ * tune/forge-tuned.modprobe.conf.example.
+ *
+ * No hard-coded CPU topology: IRQ and kthread affinity is opt-in through the
+ * nvidia.ko module parameter forge_affinity_cpus (default unset = upstream).
+ */
 
 /* Matches Blood @repr(C) struct NvOsStats (80 bytes, align 8). */
 struct forge_nv_os_stats {
@@ -100,17 +105,17 @@ _Static_assert(__builtin_offsetof(struct forge_nv_os_stats, msix_vectors_pinned)
 _Static_assert(__builtin_offsetof(struct forge_nv_os_stats, ccd1_kthreads_pinned) == 76,
 	       "ccd1_kthreads_pinned offset mismatch");
 
-/* Blood Ring-0 core exports (forge_nv_os_core.o_shipped). */
+/* Blood Ring-0 core exports (forge_nv_os_core.o_shipped).
+ * Counter updates are plain (wrapping) read-modify-write on *stats; callers
+ * must pass a CPU-local struct with interrupts off (see
+ * forge_nv_os_core_iface.h), never a shared global. */
 u32 forge_nv_os_state_step(u32 cur, u32 ev);
 u32 forge_nv_os_ioctl_classify(u32 cmd_nr, u32 rm_ctrl_cmd,
 			       struct forge_nv_os_stats *stats);
-s32 forge_nv_os_validate_bar1_mmap(u64 offset, u64 len, u32 is_wc,
-				   struct forge_nv_os_stats *stats);
+s32 forge_nv_os_validate_bar1_mmap(u64 offset, u64 len, u64 bar_size,
+				   u32 is_wc, struct forge_nv_os_stats *stats);
 void forge_nv_os_note_dmabuf_export(struct forge_nv_os_stats *stats);
 void forge_nv_os_note_irq(struct forge_nv_os_stats *stats);
-u32 forge_nv_os_regkey_default(u32 key_id);
-u64 forge_nv_os_ccd1_cpu_mask(void);
-u32 forge_nv_os_msix_target_cpu(u32 vec);
 u32 forge_nv_os_boot42_decode(u32 boot0, u32 boot42,
 			      u32 *rev_major, u32 *rev_minor);
 

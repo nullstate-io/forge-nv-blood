@@ -49,7 +49,7 @@ echo "baseline : $BASE_BYTES B ($BASELINE_OBJ)"
 echo "=== [2/5] Verify Blood Stage 2B pruned-RM stubs ==="
 if [[ ! -f "$STUBS_2B" ]]; then
     mkdir -p "$STUBS_2B_DIR/build"
-    "$BLOOD_KBUILD" --target x86_64-unknown-linux-kernel \
+    "$BLOOD_KBUILD" --target x86_64-unknown-linux-kernel --trap-mode return \
         "$STUBS_2B_DIR" -o "$STUBS_2B" --keep-ir "$STUBS_2B_DIR/build/ir"
 fi
 echo "stubs_2b : $(stat -c %s "$STUBS_2B") B ($STUBS_2B)"

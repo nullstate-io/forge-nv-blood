@@ -49,4 +49,4 @@ Verified directly on `ian@forge` before any config or driver change.
 
 ## Display Fix Update (2026-12-31)
 - **Live mode:** `HDMI-0` `3840x2160` @ **`240.004 Hz`**, `CurrentColorSpace=1` (`YCbCr422`), `CurrentColorRange=1` (`Limited`), `AllowGSYNC=Off`, `MaxOneHardwareHead`.
-- **Persisted via:** `/home/ian/.config/forge/display-mode.sh` (invoked by `/usr/local/bin/forge-x11-init`) + `/etc/X11/xorg.conf.d/10-forge-nvidia.conf` (backup at `10-forge-nvidia.conf.stock`).
+- **Persisted via:** `~/.config/forge/display-mode.sh` (invoked by `/usr/local/bin/forge-x11-init`) + `/etc/X11/xorg.conf.d/10-forge-nvidia.conf` (backup at `10-forge-nvidia.conf.stock`).
