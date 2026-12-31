@@ -36,11 +36,13 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
-# Locate Blood toolchain (prefer 0.0.26)
-if command -v blood >/dev/null 2>&1; then
+# Locate Blood toolchain (prefer BLOOD_BIN override, then v0.0.28)
+if [[ -n "${BLOOD_BIN:-}" && -x "${BLOOD_BIN}" ]]; then
+    BLOOD_BIN="${BLOOD_BIN}"
+elif [[ -x "$HOME/.blood/toolchains/v0.0.28/blood" ]]; then
+    BLOOD_BIN="$HOME/.blood/toolchains/v0.0.28/blood"
+elif command -v blood >/dev/null 2>&1; then
     BLOOD_BIN="$(command -v blood)"
-elif [[ -x /home/ian/work/blood/blood-tc-0.0.26/blood ]]; then
-    BLOOD_BIN="/home/ian/work/blood/blood-tc-0.0.26/blood"
 else
     BLOOD_BIN=""
 fi
@@ -84,7 +86,7 @@ workdir = Path(workdir_str)
 skip_git_log = skip_git_log_s == "1"
 run_profile = run_profile_s == "1"
 
-EXPECTED_BLOOD_VERSION = "0.0.26"
+EXPECTED_BLOOD_VERSION = "0.0.28"
 PACKAGES = [
     "kernel/core",
     "kernel/nv-core",

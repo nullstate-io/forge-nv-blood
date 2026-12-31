@@ -119,3 +119,7 @@ Pass `--strict` to return exit code `2` if any boundary symbol imported by `kern
 - Exclude non-GB202 `src/nvidia/generated/g_bindata_*.c` archives (57 of 64 files, ~20.7 MB of source).
 - Exclude non-`gb20x` display shader `.xz` blobs in `src/nvidia-modeset/Makefile` (67,696 bytes compressed across `turing`, `ampere`, `hopper`, and `blackwell`).
 - Re-run `scripts/stage2b-symbol-diff.py --strict` after every pruning change to prove boundary parity before linking kernel modules.
+
+## Blood Toolchain (`0.0.28`)
+
+The repository builds, verifies (`verify-clean-build.sh` 39/39, `verify-symvers-crc.py` 102/102, `stage4-siege-audit.sh` 16/16 ELF and 9/9 live/tracked gates), and runs live on Blood `0.0.28` (`tools/blood-kbuild` handles cross-shard `available_externally` inlining copies and forward declarations without relaxing Ring-0 TLS checks). The `0.0.26` toolchain stays installed side-by-side for rollback, and all Stage 0 to Stage 4 benchmark tables retain their original `0.0.26` provenance.

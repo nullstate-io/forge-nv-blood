@@ -145,3 +145,7 @@ Results from `baseline/runs/stage4-soak/summary.json` (1 hour `4K120_10bit_HDR_A
 Created by **Ian Miles** and **Antigravity**.
 
 Original Forge Blood code, shims, tools, benchmarks, and documentation are licensed under the **MIT License** (see [`LICENSE`](LICENSE)). Third-party kernel interface glue files (`kernel/nv/` and `kernel/drm/` derived from NVIDIA `open-gpu-kernel-modules` `620.70.10`), original GPL-2.0 Linux bridge files (`forge_gsp_rpc_bridge.c`, `forge_vram_fifo_bridge.c`), and patches are governed by their respective licenses as documented in [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).
+
+## Blood Toolchain (`0.0.28`)
+
+The repository builds, verifies (`verify-clean-build.sh` 39/39, `verify-symvers-crc.py` 102/102, `stage4-siege-audit.sh` 16/16 ELF and 9/9 live/tracked gates), and runs live on Blood `0.0.28` (`tools/blood-kbuild` handles cross-shard `available_externally` inlining copies and forward declarations without relaxing Ring-0 TLS checks). The `0.0.26` toolchain stays installed side-by-side for rollback, and all Stage 0 to Stage 4 benchmark tables retain their original `0.0.26` provenance.

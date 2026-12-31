@@ -168,3 +168,86 @@ Disassembly of section .text:
     assert (try check_nm_undef("                 U __x86_indirect_thunk_r11\n")).is_err()
     assert (try check_nm_undef("                 U malloc\n")).is_err()
 }
+
+test "lower_ir_bundle drops available_externally copies and keeps real define" {
+    let s0 = """
+define hidden ccc zeroext i8 @real_fn() #0 {
+entry:
+  ret i8 1
+}
+"""
+    let s1 = """
+define available_externally hidden ccc zeroext i8 @real_fn() #0 {
+entry:
+  %sca = call ptr @llvm.threadlocal.address.p0(ptr @__blood_heap_allocs)
+  ret i8 0
+}
+define hidden ccc zeroext i8 @other_fn() #0 {
+entry:
+  ret i8 2
+}
+"""
+    let res = lower_ir_bundle([s0, s1], [])?
+    assert res.fns_dropped == 1u64
+    assert res.ir.contains("define hidden ccc zeroext i8 @real_fn()")
+    assert res.ir.contains("define hidden ccc zeroext i8 @other_fn()")
+    assert !res.ir.contains("available_externally")
+    assert !res.ir.contains("threadlocal")
+}
+
+test "lower_ir_bundle drops cross-shard external global decls for defined symbols" {
+    let s0 = """
+define hidden ccc zeroext i8 @libspdm_aead_aes_gcm_decrypt() #0 {
+entry:
+  ret i8 0
+}
+"""
+    let s1 = """
+@libspdm_aead_aes_gcm_decrypt = external global i8
+@kept_real_extern = external global i8
+define hidden ccc i64 @ref_syms() #0 {
+entry:
+  ret i64 0
+}
+"""
+    let res = lower_ir_bundle([s0, s1], [])?
+    assert !res.ir.contains("@libspdm_aead_aes_gcm_decrypt = external global i8")
+    assert res.ir.contains("define hidden ccc zeroext i8 @libspdm_aead_aes_gcm_decrypt()")
+    assert res.ir.contains("@kept_real_extern = external global i8")
+}
+
+test "lower_ir_bundle drops unreferenced heap TLS decls but fails closed when referenced" {
+    let unref = """
+@__blood_heap_allocs = external dso_local thread_local(initialexec) global i64, align 8
+@__blood_heap_deadline = external dso_local thread_local(initialexec) global i64, align 8
+define hidden ccc void @clean_fn() #0 {
+entry:
+  ret void
+}
+"""
+    let ok_res = lower_ir_bundle([unref], [])?
+    assert !ok_res.ir.contains("__blood_heap_allocs")
+    assert !ok_res.ir.contains("__blood_heap_deadline")
+    assert !ok_res.ir.contains("thread_local")
+
+    let ref_body = """
+@__blood_heap_allocs = external dso_local thread_local(initialexec) global i64, align 8
+define hidden ccc i64 @bad_fn() #0 {
+entry:
+  %v = load i64, ptr @__blood_heap_allocs, align 8
+  ret i64 %v
+}
+"""
+    let bad_res = try lower_ir_bundle([ref_body], [])
+    assert bad_res.is_err()
+
+    let body_tls = """
+define hidden ccc void @bad_tls_fn() #0 {
+entry:
+  %p = call ptr @llvm.threadlocal.address.p0(ptr @foo)
+  ret void
+}
+"""
+    let bad_tls = try lower_ir_bundle([body_tls], [])
+    assert bad_tls.is_err()
+}

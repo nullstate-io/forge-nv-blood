@@ -6,7 +6,7 @@ set -uo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 
-BLOOD_BIN="${BLOOD_BIN:-$HOME/.blood/toolchains/v0.0.26/blood}"
+BLOOD_BIN="${BLOOD_BIN:-$HOME/.blood/toolchains/v0.0.28/blood}"
 OGKM_DIR="${OGKM_DIR:-/usr/src/nvidia-620.70.10}"
 OBJTOOL_BIN="${OBJTOOL_BIN:-/usr/src/linux-headers-$(uname -r)/tools/objtool/objtool}"
 KBUILD_BIN="${KBUILD_BIN:-$REPO_ROOT/tools/blood-kbuild/build/blood-kbuild}"
@@ -17,7 +17,7 @@ usage() {
 Usage: scripts/verify-clean-build.sh [--format markdown|json] [--json] [-h|--help]
 
 Verifies end-to-end clean reproducibility of forge-nv-blood:
-  1. Blood 0.0.26 toolchain and OGKM_DIR present
+  1. Blood 0.0.28 toolchain and OGKM_DIR present
   2. Zero tracked *.o_binary, nv-kernel.o, nv-modeset-kernel.o, or src/nvidia*/ files
      (reports INFO count of kernel-open Linux OS interface shims under kernel/{nv,modeset,drm}/)
   3. Blood check/lint/test on tools/blood-kbuild, Ring-0 packages, and userspace packages
@@ -82,16 +82,16 @@ record() {
   esac
 }
 
-# 1. Blood 0.0.26 presence
+# 1. Blood 0.0.28 presence
 if [[ -x "$BLOOD_BIN" ]]; then
   blood_ver="$("$BLOOD_BIN" --version 2>&1 | head -n 1 || true)"
-  if printf '%s' "$blood_ver" | grep -qF "0.0.26"; then
-    record "toolchain:blood-0.0.26" "PASS" "$blood_ver ($BLOOD_BIN)"
+  if printf '%s' "$blood_ver" | grep -qF "0.0.28"; then
+    record "toolchain:blood-0.0.28" "PASS" "$blood_ver ($BLOOD_BIN)"
   else
-    record "toolchain:blood-0.0.26" "FAIL" "unexpected version: ${blood_ver:-<empty>}"
+    record "toolchain:blood-0.0.28" "FAIL" "unexpected version: ${blood_ver:-<empty>}"
   fi
 else
-  record "toolchain:blood-0.0.26" "FAIL" "missing or not executable: $BLOOD_BIN"
+  record "toolchain:blood-0.0.28" "FAIL" "missing or not executable: $BLOOD_BIN"
 fi
 
 # 2. OGKM_DIR presence

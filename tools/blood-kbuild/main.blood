@@ -1,6 +1,6 @@
 namespace blood_kbuild
 
-const DEFAULT_BLOOD_BIN: str = "/home/ian/.blood/toolchains/v0.0.26/blood"
+const DEFAULT_BLOOD_BIN: str = "/home/ian/.blood/toolchains/v0.0.28/blood"
 const DEFAULT_CLANG_BIN: str = "/usr/bin/clang-18"
 const DEFAULT_OBJTOOL_BIN: str = "/usr/src/linux-headers-7.0.0-44-generic/tools/objtool/objtool"
 const DEFAULT_OBJDUMP_BIN: str = "/usr/bin/objdump"

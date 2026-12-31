@@ -208,6 +208,26 @@ priv fn is_dropped_decl(line: str) -> bool {
     false
 }
 
+priv fn is_available_externally_define(line: str) -> bool {
+    line.starts_with("define ") && line.contains(" available_externally ")
+}
+
+priv fn is_deferred_heap_tls_decl(line: str) -> bool {
+    line.starts_with("@__blood_heap_allocs = external ")
+        || line.starts_with("@__blood_heap_deadline = external ")
+}
+
+priv fn is_external_global_decl(line: str) -> bool {
+    line.starts_with("@") && line.contains(" = external ")
+}
+
+priv fn extract_global_symbol(line: str) -> str {
+    if !line.starts_with("@") { return "" }
+    let eq = try line.find(" = ")
+    let .Ok(eq_idx) = eq else { return "" }
+    line[0..eq_idx].trim()
+}
+
 priv fn is_main_define(line: str) -> bool {
     if !line.starts_with("define ") { return false }
     line.contains(".main$$")
@@ -292,11 +312,18 @@ pub fn lower_ir_bundle(user_texts: [str], const_texts: [str]) -> LowerResult fai
     let seen_types: Set<str> = Set.new()
     let seen_decls: Set<str> = Set.new()
     let seen_internal_fns: Set<str> = Set.new()
+    let defined_syms: Set<str> = Set.new()
+    let seen_ext_globals: Set<str> = Set.new()
+    let seen_tls_globals: Set<str> = Set.new()
     let meta_defs: Map<str, str> = Map.new()
     let qconst_refs: Set<str> = Set.new()
 
     let type_lines: Vec<str> = []
     let decl_lines: Vec<str> = []
+    let ext_global_syms: Vec<str> = []
+    let ext_global_lines: Vec<str> = []
+    let tls_global_syms: Vec<str> = []
+    let tls_global_lines: Vec<str> = []
     let meta_lines: Vec<str> = []
     let body_lines: Vec<str> = []
 
@@ -333,10 +360,26 @@ pub fn lower_ir_bundle(user_texts: [str], const_texts: [str]) -> LowerResult fai
             if is_dropped_decl(line) {
                 continue
             }
-            if is_main_define(line) {
+            if is_main_define(line) || is_available_externally_define(line) {
                 fns_dropped += 1
                 if !line.ends_with("}") {
                     in_dropped = true
+                }
+                continue
+            }
+            if is_deferred_heap_tls_decl(line) {
+                let tsym = extract_global_symbol(line)
+                if !tsym.is_empty() && seen_tls_globals.insert(tsym.clone()) {
+                    tls_global_syms.push(tsym)
+                    tls_global_lines.push(line.clone())
+                }
+                continue
+            }
+            if is_external_global_decl(line) {
+                let gsym = extract_global_symbol(line)
+                if !gsym.is_empty() && seen_ext_globals.insert(gsym.clone()) {
+                    ext_global_syms.push(gsym)
+                    ext_global_lines.push(line.clone())
                 }
                 continue
             }
@@ -392,6 +435,13 @@ pub fn lower_ir_bundle(user_texts: [str], const_texts: [str]) -> LowerResult fai
             }
             let final_line = normalize_define_align(rewritten)
             check_forbidden_line(final_line)?
+            if final_line.starts_with("define ") {
+                let dsym = extract_define_symbol(final_line)
+                if !dsym.is_empty() { defined_syms.insert(dsym) }
+            } else if final_line.starts_with("@") && final_line.contains(" = ") {
+                let dsym = extract_global_symbol(final_line)
+                if !dsym.is_empty() { defined_syms.insert(dsym) }
+            }
             collect_qconst_refs(final_line, mut qconst_refs)
             body_lines.push(final_line)
         }
@@ -445,7 +495,39 @@ pub fn lower_ir_bundle(user_texts: [str], const_texts: [str]) -> LowerResult fai
             decl_lines.push(llvm_trap_decl)
         }
     }
-    for d in decl_lines { out.push(d.clone()) }
+    // Rule 3: drop unreferenced @__blood_heap_allocs / @__blood_heap_deadline; fail closed if referenced.
+    for ti in 0..tls_global_syms.len() {
+        let tsym = tls_global_syms[ti].clone()
+        let tline = tls_global_lines[ti].clone()
+        let used = false
+        for b in body_lines {
+            if b.contains(tsym) {
+                used = true
+                break
+            }
+        }
+        if used {
+            check_forbidden_line(tline)?
+        }
+    }
+
+    // Rule 2: drop cross-shard @sym = external global ... if @sym is defined in the merged TU.
+    let kept_ext_globals: Vec<str> = []
+    for gi in 0..ext_global_syms.len() {
+        let gsym = ext_global_syms[gi].clone()
+        if defined_syms.contains(gsym) { continue }
+        let gline = ext_global_lines[gi].clone()
+        check_forbidden_line(gline)?
+        kept_ext_globals.push(gline)
+    }
+
+    // Drop cross-shard `declare ... @sym(` lines when @sym is defined in the merged TU.
+    for d in decl_lines {
+        let dsym = extract_define_symbol(d)
+        if !dsym.is_empty() && defined_syms.contains(dsym) { continue }
+        out.push(d.clone())
+    }
+    for g in kept_ext_globals { out.push(g.clone()) }
     for b in body_lines { out.push(b.clone()) }
     out.push(KERNEL_ATTR_0.clone())
     out.push(KERNEL_ATTR_1.clone())

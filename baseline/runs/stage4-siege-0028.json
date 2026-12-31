@@ -1,0 +1,1078 @@
+{
+  "timestamp_utc": "2026-12-31T21:17:58.519683+00:00",
+  "host": "forge",
+  "kernel_release": "7.0.0-44-generic",
+  "repo": "/home/ian/work/blood/forge-nv-blood",
+  "gates": [
+    {
+      "name": "blood_toolchain",
+      "status": "PASS",
+      "detail": "expected 0.0.28, got: blood 0.0.28 (#de7e0ab5, store vintage #b6a0044a)"
+    },
+    {
+      "name": "blood_packages",
+      "status": "PASS",
+      "detail": "13/13 PASS, 0 FAIL, 0 MISSING"
+    },
+    {
+      "name": "no_obinary_refs",
+      "status": "PASS",
+      "detail": "0 uncommented .o_binary refs in kernel/ Makefiles/Kbuilds"
+    },
+    {
+      "name": "no_tracked_binaries_or_rm_core",
+      "status": "PASS",
+      "detail": "0 tracked binaries or non-MIT/GPL C files under kernel/"
+    },
+    {
+      "name": "tracked_linux_glue_c",
+      "status": "INFO",
+      "detail": "49 tracked MIT/Dual-MIT-GPL/Forge-bridge C files (MIT_or_Dual_MIT_GPL=18, SPDX-GPL-2.0=2, SPDX-MIT=29)"
+    },
+    {
+      "name": "no_guess_tags_gsp_vram",
+      "status": "PASS",
+      "detail": "0 guess: tags in kernel/gsp-rpc/*.blood & kernel/vram-fifo/*.blood"
+    },
+    {
+      "name": "elf_static_audit",
+      "status": "PASS",
+      "detail": "16 artifacts checked, 0 FAIL"
+    },
+    {
+      "name": "userspace_ldd_audit",
+      "status": "PASS",
+      "detail": "3 binaries/SOs checked, 0 FAIL (libc.so.6 only)"
+    },
+    {
+      "name": "security_tracked_files",
+      "status": "PASS",
+      "detail": "0 pattern hits across 557 tracked files"
+    },
+    {
+      "name": "security_git_history",
+      "status": "FAIL",
+      "detail": "2 unique (commit,file,pattern) hits in git log --all -p"
+    },
+    {
+      "name": "hygiene_em_dashes_docs",
+      "status": "PASS",
+      "detail": "0 em dashes across 8 docs/README files"
+    },
+    {
+      "name": "kernel_config_honesty",
+      "status": "INFO",
+      "detail": "CONFIG_KASAN=n, CONFIG_LOCKDEP=absent, CONFIG_LOCKDEP_SUPPORT=y, CONFIG_PROVE_LOCKING=n, CONFIG_DEBUG_ATOMIC_SLEEP=n, CONFIG_BPF=y, CONFIG_FTRACE=y"
+    },
+    {
+      "name": "suspend_capability_probe",
+      "status": "INFO",
+      "detail": "state='freeze mem disk' mem_sleep='s2idle [deep]' sleep.target=masked"
+    }
+  ],
+  "toolchain": {
+    "path": "/home/ian/.blood/toolchains/v0.0.28/blood",
+    "version": "blood 0.0.28 (#de7e0ab5, store vintage #b6a0044a)",
+    "ok": true
+  },
+  "blood_packages": {
+    "summary": {
+      "total": 13,
+      "pass": 13,
+      "fail": 0,
+      "missing": 0
+    },
+    "packages": [
+      {
+        "package": "kernel/core",
+        "exists": true,
+        "check": {
+          "rc": 0,
+          "elapsed_ms": 2,
+          "tail": "capture_stat         0.010    0.7       10      0.001      0.004             -         -          -         -\nreceipt_read         0.005    0.4        1      0.005      0.005             -         -        +0K     20.2M\nprepare              0.004    0.3        1      0.004      0.004             -         -        +0K     21.0M\nrender               0.004    0.3        1      0.004      0.004             -         -        +0K     23.0M\nquery check (ms): pool=0.000 accept=0.000 leftover=0.000 replay=0.000 lookup=0.000 proof=0.000 producer=0.000 blocks=0 pages=0 solve_depth=0\npeak rss: 23.0 MiB (24199168 B)"
+        },
+        "lint": {
+          "rc": 0,
+          "elapsed_ms": 2,
+          "tail": "ok: 0 lint findings"
+        },
+        "test": {
+          "rc": 0,
+          "elapsed_ms": 53,
+          "tail": "ok listed=0 picked=8 executed=2 passed=8 failed=0 skipped=0 refused=0 cached=6",
+          "zero_tests": false
+        },
+        "profile_summary": "profile: wall 1.378 ms, stages 1.298 ms, 22 calls in 11 stages, unattributed 0.080 ms; stage                   ms      %    calls     avg ms     max ms   hits/misses       MiB    rss +/-  rss peak; query check (ms): pool=0.000 accept=0.000 leftover=0.000 replay=0.000 lookup=0.000 proof=0.000 producer=0.000 blocks=0 pages=0 solve_depth=0",
+        "status": "PASS"
+      },
+      {
+        "package": "kernel/nv-core",
+        "exists": true,
+        "check": {
+          "rc": 0,
+          "elapsed_ms": 2,
+          "tail": "capture_stat         0.006    0.3        5      0.001      0.003             -         -          -         -\nreceipt_read         0.005    0.3        1      0.005      0.005             -         -        +0K     20.5M\nprepare              0.005    0.2        1      0.005      0.005             -         -        +0K     21.4M\nrender               0.004    0.2        1      0.004      0.004             -         -        +0K     23.3M\nquery check (ms): pool=0.000 accept=0.000 leftover=0.000 replay=0.000 lookup=0.000 proof=0.000 producer=0.000 blocks=0 pages=0 solve_depth=0\npeak rss: 23.4 MiB (24547328 B)"
+        },
+        "lint": {
+          "rc": 0,
+          "elapsed_ms": 2,
+          "tail": "ok: 0 lint findings"
+        },
+        "test": {
+          "rc": 0,
+          "elapsed_ms": 2,
+          "tail": "ok listed=0 picked=4 executed=0 passed=4 failed=0 skipped=0 refused=0 cached=4",
+          "zero_tests": true
+        },
+        "profile_summary": "profile: wall 1.720 ms, stages 1.631 ms, 17 calls in 11 stages, unattributed 0.089 ms; stage                   ms      %    calls     avg ms     max ms   hits/misses       MiB    rss +/-  rss peak; query check (ms): pool=0.000 accept=0.000 leftover=0.000 replay=0.000 lookup=0.000 proof=0.000 producer=0.000 blocks=0 pages=0 solve_depth=0",
+        "status": "PASS"
+      },
+      {
+        "package": "kernel/nv-stubs",
+        "exists": true,
+        "check": {
+          "rc": 0,
+          "elapsed_ms": 2,
+          "tail": "render               0.005    0.4        1      0.005      0.005             -         -        +0K     22.6M\ncapture_stat         0.005    0.4        2      0.002      0.004             -         -          -         -\nreceipt_read         0.005    0.3        1      0.005      0.005             -         -        +0K     19.8M\nprepare              0.004    0.3        1      0.004      0.004             -         -        +0K     20.5M\nquery check (ms): pool=0.000 accept=0.000 leftover=0.000 replay=0.000 lookup=0.000 proof=0.000 producer=0.000 blocks=0 pages=0 solve_depth=0\npeak rss: 22.6 MiB (23777280 B)"
+        },
+        "lint": {
+          "rc": 0,
+          "elapsed_ms": 2,
+          "tail": "ok: 0 lint findings"
+        },
+        "test": {
+          "rc": 0,
+          "elapsed_ms": 2,
+          "tail": "ok listed=0 picked=3 executed=0 passed=3 failed=0 skipped=0 refused=0 cached=3",
+          "zero_tests": true
+        },
+        "profile_summary": "profile: wall 1.357 ms, stages 1.277 ms, 14 calls in 11 stages, unattributed 0.080 ms; stage                   ms      %    calls     avg ms     max ms   hits/misses       MiB    rss +/-  rss peak; query check (ms): pool=0.000 accept=0.000 leftover=0.000 replay=0.000 lookup=0.000 proof=0.000 producer=0.000 blocks=0 pages=0 solve_depth=0",
+        "status": "PASS"
+      },
+      {
+        "package": "kernel/drm-core",
+        "exists": true,
+        "check": {
+          "rc": 0,
+          "elapsed_ms": 2,
+          "tail": "receipt_read         0.007    0.5        1      0.007      0.007             -         -        +0K     20.1M\ncapture_stat         0.006    0.5        5      0.001      0.003             -         -          -         -\nprepare              0.004    0.3        1      0.004      0.004             -         -        +0K     20.8M\nrender               0.004    0.3        1      0.004      0.004             -         -        +0K     22.9M\nquery check (ms): pool=0.000 accept=0.000 leftover=0.000 replay=0.000 lookup=0.000 proof=0.000 producer=0.000 blocks=0 pages=0 solve_depth=0\npeak rss: 23.0 MiB (24117248 B)"
+        },
+        "lint": {
+          "rc": 0,
+          "elapsed_ms": 2,
+          "tail": "ok: 0 lint findings"
+        },
+        "test": {
+          "rc": 0,
+          "elapsed_ms": 2,
+          "tail": "ok listed=0 picked=4 executed=0 passed=4 failed=0 skipped=0 refused=0 cached=4",
+          "zero_tests": true
+        },
+        "profile_summary": "profile: wall 1.347 ms, stages 1.267 ms, 17 calls in 11 stages, unattributed 0.080 ms; stage                   ms      %    calls     avg ms     max ms   hits/misses       MiB    rss +/-  rss peak; query check (ms): pool=0.000 accept=0.000 leftover=0.000 replay=0.000 lookup=0.000 proof=0.000 producer=0.000 blocks=0 pages=0 solve_depth=0",
+        "status": "PASS"
+      },
+      {
+        "package": "kernel/gsp-rpc",
+        "exists": true,
+        "check": {
+          "rc": 0,
+          "elapsed_ms": 2,
+          "tail": "capture_stat         0.008    0.6        6      0.001      0.005             -         -          -         -\nreceipt_read         0.005    0.3        1      0.005      0.005             -         -        +0K     19.8M\nprepare              0.004    0.3        1      0.004      0.004             -         -        +0K     20.5M\nrender               0.004    0.3        1      0.004      0.004             -         -        +0K     22.5M\nquery check (ms): pool=0.000 accept=0.000 leftover=0.000 replay=0.000 lookup=0.000 proof=0.000 producer=0.000 blocks=0 pages=0 solve_depth=0\npeak rss: 22.5 MiB (23658496 B)"
+        },
+        "lint": {
+          "rc": 0,
+          "elapsed_ms": 1,
+          "tail": "ok: 0 lint findings"
+        },
+        "test": {
+          "rc": 0,
+          "elapsed_ms": 57,
+          "tail": "ok listed=0 picked=9 executed=2 passed=9 failed=0 skipped=0 refused=0 cached=7",
+          "zero_tests": false
+        },
+        "profile_summary": "profile: wall 1.399 ms, stages 1.303 ms, 18 calls in 11 stages, unattributed 0.095 ms; stage                   ms      %    calls     avg ms     max ms   hits/misses       MiB    rss +/-  rss peak; query check (ms): pool=0.000 accept=0.000 leftover=0.000 replay=0.000 lookup=0.000 proof=0.000 producer=0.000 blocks=0 pages=0 solve_depth=0",
+        "status": "PASS"
+      },
+      {
+        "package": "kernel/vram-fifo",
+        "exists": true,
+        "check": {
+          "rc": 0,
+          "elapsed_ms": 2,
+          "tail": "capture_stat         0.008    0.6        5      0.001      0.005             -         -          -         -\nreceipt_read         0.005    0.3        1      0.005      0.005             -         -        +0K     20.1M\nprepare              0.005    0.3        1      0.005      0.005             -         -        +0K     20.8M\nrender               0.004    0.3        1      0.004      0.004             -         -        +0K     22.6M\nquery check (ms): pool=0.000 accept=0.000 leftover=0.000 replay=0.000 lookup=0.000 proof=0.000 producer=0.000 blocks=0 pages=0 solve_depth=0\npeak rss: 22.8 MiB (23937024 B)"
+        },
+        "lint": {
+          "rc": 0,
+          "elapsed_ms": 1,
+          "tail": "ok: 0 lint findings"
+        },
+        "test": {
+          "rc": 0,
+          "elapsed_ms": 2,
+          "tail": "ok listed=0 picked=7 executed=0 passed=7 failed=0 skipped=0 refused=0 cached=7",
+          "zero_tests": true
+        },
+        "profile_summary": "profile: wall 1.379 ms, stages 1.297 ms, 17 calls in 11 stages, unattributed 0.081 ms; stage                   ms      %    calls     avg ms     max ms   hits/misses       MiB    rss +/-  rss peak; query check (ms): pool=0.000 accept=0.000 leftover=0.000 replay=0.000 lookup=0.000 proof=0.000 producer=0.000 blocks=0 pages=0 solve_depth=0",
+        "status": "PASS"
+      },
+      {
+        "package": "kernel/modeset-core",
+        "exists": true,
+        "check": {
+          "rc": 0,
+          "elapsed_ms": 2,
+          "tail": "capture_stat         0.005    0.4        4      0.001      0.003             -         -          -         -\nreceipt_read         0.005    0.4        1      0.005      0.005             -         -        +0K     20.2M\nprepare              0.004    0.3        1      0.004      0.004             -         -        +0K     21.1M\nrender               0.004    0.3        1      0.004      0.004             -         -        +0K     23.0M\nquery check (ms): pool=0.000 accept=0.000 leftover=0.000 replay=0.000 lookup=0.000 proof=0.000 producer=0.000 blocks=0 pages=0 solve_depth=0\npeak rss: 23.1 MiB (24264704 B)"
+        },
+        "lint": {
+          "rc": 0,
+          "elapsed_ms": 1,
+          "tail": "ok: 0 lint findings"
+        },
+        "test": {
+          "rc": 0,
+          "elapsed_ms": 2,
+          "tail": "ok listed=0 picked=5 executed=0 passed=5 failed=0 skipped=0 refused=0 cached=5",
+          "zero_tests": true
+        },
+        "profile_summary": "profile: wall 1.279 ms, stages 1.194 ms, 16 calls in 11 stages, unattributed 0.084 ms; stage                   ms      %    calls     avg ms     max ms   hits/misses       MiB    rss +/-  rss peak; query check (ms): pool=0.000 accept=0.000 leftover=0.000 replay=0.000 lookup=0.000 proof=0.000 producer=0.000 blocks=0 pages=0 solve_depth=0",
+        "status": "PASS"
+      },
+      {
+        "package": "kernel/probe-cli",
+        "exists": true,
+        "check": {
+          "rc": 0,
+          "elapsed_ms": 2,
+          "tail": "receipt_read         0.005    0.4        1      0.005      0.005             -         -        +0K     20.3M\nprepare              0.004    0.3        1      0.004      0.004             -         -        +0K     21.2M\nrender               0.004    0.3        1      0.004      0.004             -         -        +0K     23.1M\ncapture_stat         0.003    0.2        2      0.001      0.002             -         -          -         -\nquery check (ms): pool=0.000 accept=0.000 leftover=0.000 replay=0.000 lookup=0.000 proof=0.000 producer=0.000 blocks=0 pages=0 solve_depth=0\npeak rss: 23.1 MiB (24305664 B)"
+        },
+        "lint": {
+          "rc": 0,
+          "elapsed_ms": 1,
+          "tail": "main.blood:40:1: advice lint[large_copy_struct] (probe_cli.ProbeInfo): `@derive(Copy)` struct `probe_cli.ProbeInfo` is 72 bytes (limit 64 bytes) | fix: remove `Copy` from `@derive(...)` so values move instead of copying implicitly (parameters borrow by default), or allow `large_copy_struct` in blood-lint.json"
+        },
+        "test": {
+          "rc": 0,
+          "elapsed_ms": 2,
+          "tail": "ok listed=0 picked=3 executed=0 passed=3 failed=0 skipped=0 refused=0 cached=3",
+          "zero_tests": true
+        },
+        "profile_summary": "profile: wall 1.291 ms, stages 1.215 ms, 14 calls in 11 stages, unattributed 0.075 ms; stage                   ms      %    calls     avg ms     max ms   hits/misses       MiB    rss +/-  rss peak; query check (ms): pool=0.000 accept=0.000 leftover=0.000 replay=0.000 lookup=0.000 proof=0.000 producer=0.000 blocks=0 pages=0 solve_depth=0",
+        "status": "PASS"
+      },
+      {
+        "package": "kernel/drm-cli",
+        "exists": true,
+        "check": {
+          "rc": 0,
+          "elapsed_ms": 2,
+          "tail": "capture_stat         0.006    0.5        2      0.003      0.005             -         -          -         -\nreceipt_read         0.005    0.4        1      0.005      0.005             -         -        +0K     20.3M\nprepare              0.004    0.3        1      0.004      0.004             -         -        +0K     21.1M\nrender               0.004    0.3        1      0.004      0.004             -         -        +0K     23.0M\nquery check (ms): pool=0.000 accept=0.000 leftover=0.000 replay=0.000 lookup=0.000 proof=0.000 producer=0.000 blocks=0 pages=0 solve_depth=0\npeak rss: 23.0 MiB (24207360 B)"
+        },
+        "lint": {
+          "rc": 0,
+          "elapsed_ms": 1,
+          "tail": "ok: 0 lint findings"
+        },
+        "test": {
+          "rc": 0,
+          "elapsed_ms": 2,
+          "tail": "ok listed=0 picked=7 executed=0 passed=7 failed=0 skipped=0 refused=0 cached=7",
+          "zero_tests": true
+        },
+        "profile_summary": "profile: wall 1.260 ms, stages 1.189 ms, 14 calls in 11 stages, unattributed 0.070 ms; stage                   ms      %    calls     avg ms     max ms   hits/misses       MiB    rss +/-  rss peak; query check (ms): pool=0.000 accept=0.000 leftover=0.000 replay=0.000 lookup=0.000 proof=0.000 producer=0.000 blocks=0 pages=0 solve_depth=0",
+        "status": "PASS"
+      },
+      {
+        "package": "tools/blood-kbuild",
+        "exists": true,
+        "check": {
+          "rc": 0,
+          "elapsed_ms": 1,
+          "tail": "capture_stat         0.006    0.5        4      0.001      0.004             -         -          -         -\nreceipt_read         0.005    0.4        1      0.005      0.005             -         -        +0K     19.9M\nprepare              0.004    0.3        1      0.004      0.004             -         -        +0K     20.6M\nrender               0.004    0.3        1      0.004      0.004             -         -        +0K     22.6M\nquery check (ms): pool=0.000 accept=0.000 leftover=0.000 replay=0.000 lookup=0.000 proof=0.000 producer=0.000 blocks=0 pages=0 solve_depth=0\npeak rss: 22.6 MiB (23764992 B)"
+        },
+        "lint": {
+          "rc": 0,
+          "elapsed_ms": 1,
+          "tail": "lower.blood:503:9: advice lint[manual_for_else] (blood_kbuild.lower_ir_bundle): manual search loop sets `used` and breaks; use `for ... else` | fix: write `let used = for ... { ... break true } else { false }`"
+        },
+        "test": {
+          "rc": 0,
+          "elapsed_ms": 2,
+          "tail": "ok listed=0 picked=8 executed=0 passed=8 failed=0 skipped=0 refused=0 cached=8",
+          "zero_tests": true
+        },
+        "profile_summary": "profile: wall 1.234 ms, stages 1.161 ms, 16 calls in 11 stages, unattributed 0.072 ms; stage                   ms      %    calls     avg ms     max ms   hits/misses       MiB    rss +/-  rss peak; query check (ms): pool=0.000 accept=0.000 leftover=0.000 replay=0.000 lookup=0.000 proof=0.000 producer=0.000 blocks=0 pages=0 solve_depth=0",
+        "status": "PASS"
+      },
+      {
+        "package": "userspace/vk-forge-present",
+        "exists": true,
+        "check": {
+          "rc": 0,
+          "elapsed_ms": 2,
+          "tail": "capture_stat         0.008    0.6        5      0.001      0.005             -         -          -         -\nreceipt_read         0.005    0.4        1      0.005      0.005             -         -        +0K     20.2M\nprepare              0.004    0.3        1      0.004      0.004             -         -        +0K     20.9M\nrender               0.004    0.3        1      0.004      0.004             -         -        +0K     22.8M\nquery check (ms): pool=0.000 accept=0.000 leftover=0.000 replay=0.000 lookup=0.000 proof=0.000 producer=0.000 blocks=0 pages=0 solve_depth=0\npeak rss: 22.9 MiB (24080384 B)"
+        },
+        "lint": {
+          "rc": 0,
+          "elapsed_ms": 2,
+          "tail": "layer.blood:138:1: advice lint[large_copy_struct] (vk_forge_present.ForgePresentStats): `@derive(Copy)` struct `vk_forge_present.ForgePresentStats` is 96 bytes (limit 64 bytes) | fix: remove `Copy` from `@derive(...)` so values move instead of copying implicitly (parameters borrow by default), or allow `large_copy_struct` in blood-lint.json\nlayer.blood:94:1: advice lint[large_copy_struct] (vk_forge_present.VkSwapchainCreateInfoKHR): `@derive(Copy)` struct `vk_forge_present.VkSwapchainCreateInfoKHR` is 104 bytes (limit 64 bytes) | fix: remove `Copy` from `@derive(...)` so values move instead of copying implicitly (parameters borrow by default), or allow `large_copy_struct` in blood-lint.json"
+        },
+        "test": {
+          "rc": 0,
+          "elapsed_ms": 46,
+          "tail": "ok listed=0 picked=14 executed=14 passed=14 failed=0 skipped=0 refused=0\nnote: test verdict cache disabled for .: native object has constructor or destructor sections: /home/ian/.cache/blood/objs/c5a2ba5b89e34f58723b5333704fd75c716a20b3bd4af6d3a40509da93de97832.o",
+          "zero_tests": false
+        },
+        "profile_summary": "profile: wall 1.284 ms, stages 1.207 ms, 17 calls in 11 stages, unattributed 0.077 ms; stage                   ms      %    calls     avg ms     max ms   hits/misses       MiB    rss +/-  rss peak; query check (ms): pool=0.000 accept=0.000 leftover=0.000 replay=0.000 lookup=0.000 proof=0.000 producer=0.000 blocks=0 pages=0 solve_depth=0",
+        "status": "PASS"
+      },
+      {
+        "package": "userspace/forge-nvenc",
+        "exists": true,
+        "check": {
+          "rc": 0,
+          "elapsed_ms": 1,
+          "tail": "capture_stat         0.008    0.6        7      0.001      0.003             -         -          -         -\nreceipt_read         0.005    0.4        1      0.005      0.005             -         -        +0K     20.3M\nprepare              0.004    0.3        1      0.004      0.004             -         -        +0K     21.1M\nrender               0.004    0.3        1      0.004      0.004             -         -        +0K     23.0M\nquery check (ms): pool=0.000 accept=0.000 leftover=0.000 replay=0.000 lookup=0.000 proof=0.000 producer=0.000 blocks=0 pages=0 solve_depth=0\npeak rss: 23.0 MiB (24182784 B)"
+        },
+        "lint": {
+          "rc": 0,
+          "elapsed_ms": 2,
+          "tail": "config.blood:62:1: advice lint[large_copy_struct] (forge_nvenc.HdrEncodeProfile): `@derive(Copy)` struct `forge_nvenc.HdrEncodeProfile` is 80 bytes (limit 64 bytes) | fix: remove `Copy` from `@derive(...)` so values move instead of copying implicitly (parameters borrow by default), or allow `large_copy_struct` in blood-lint.json\nconfig.blood:332:1: advice lint[bool_param_flag] (forge_nvenc.build_zc_profile): public function `forge_nvenc.build_zc_profile` takes 3 `bool` parameters (bare `fn` without `priv` is public API); multiple boolean flags are easy to transpose at call sites | fix: mark a same-namespace internal helper `priv fn`, or group the flags into a named struct or an enum that makes invalid combinations unrepresentable\nzerocopy.blood:620:1: advice lint[bool_param_flag] (forge_nvenc.listen_and_encode): public function `forge_nvenc.listen_and_encode` takes 3 `bool` parameters (bare `fn` without `priv` is public API); multiple boolean flags are easy to transpose at call sites | fix: mark a same-namespace internal helper `priv fn`, or group the flags into a named struct or an enum that makes invalid combinations unrepresentable"
+        },
+        "test": {
+          "rc": 0,
+          "elapsed_ms": 4,
+          "tail": "ok listed=0 picked=10 executed=0 passed=10 failed=0 skipped=0 refused=0 cached=10",
+          "zero_tests": true
+        },
+        "profile_summary": "profile: wall 1.238 ms, stages 1.162 ms, 19 calls in 11 stages, unattributed 0.075 ms; stage                   ms      %    calls     avg ms     max ms   hits/misses       MiB    rss +/-  rss peak; query check (ms): pool=0.000 accept=0.000 leftover=0.000 replay=0.000 lookup=0.000 proof=0.000 producer=0.000 blocks=0 pages=0 solve_depth=0",
+        "status": "PASS"
+      },
+      {
+        "package": "userspace/forge-stream",
+        "exists": true,
+        "check": {
+          "rc": 0,
+          "elapsed_ms": 140,
+          "tail": "      14.037 ms  check         access  (97 passes)\n      12.047 ms  check         check  (160 passes, 63 unfinished (3.133 ms))\n       2.340 ms  check         contract  (121 passes, 24 unfinished (0.664 ms))\n       0.144 ms  check         const eval  (50 passes)\n       0.045 ms  check         deriver emit  (2 passes)\npeak rss: 146.5 MiB (153653248 B)"
+        },
+        "lint": {
+          "rc": 0,
+          "elapsed_ms": 32,
+          "tail": "ring.blood:105:1: advice lint[large_copy_struct] (forge_stream.ForgeStreamStats): `@derive(Copy)` struct `forge_stream.ForgeStreamStats` is 112 bytes (limit 64 bytes) | fix: remove `Copy` from `@derive(...)` so values move instead of copying implicitly (parameters borrow by default), or allow `large_copy_struct` in blood-lint.json"
+        },
+        "test": {
+          "rc": 0,
+          "elapsed_ms": 133,
+          "tail": "ok listed=0 picked=5 executed=5 passed=5 failed=0 skipped=0 refused=0",
+          "zero_tests": false
+        },
+        "profile_summary": "profile: wall 134.316 ms, stages 134.235 ms, 22 calls in 17 stages, unattributed 0.081 ms; stage                   ms      %    calls     avg ms     max ms   hits/misses       MiB    rss +/-  rss peak; query check (ms): pool=31.056 accept=1.728 leftover=3.628 replay=0.000 lookup=0.000 proof=0.000 producer=0.000 blocks=0 pages=0 solve_depth=2; 36.413 ms  check         query wave  (97/97 roots, 0 failed, 97 checks, 345 producers, 91 retries, 1 rebuilds)",
+        "status": "PASS"
+      }
+    ]
+  },
+  "kernel_provenance": {
+    "obinary_makefile_refs": [],
+    "tracked_binaries_or_rm_core": [],
+    "tracked_linux_glue_c": [
+      {
+        "file": "kernel/drm/nv-kthread-q.c",
+        "license": "SPDX-MIT"
+      },
+      {
+        "file": "kernel/drm/nv-pci-table.c",
+        "license": "SPDX-MIT"
+      },
+      {
+        "file": "kernel/drm/nvidia-drm-color-pipeline.c",
+        "license": "MIT_or_Dual_MIT_GPL"
+      },
+      {
+        "file": "kernel/drm/nvidia-drm-connector.c",
+        "license": "MIT_or_Dual_MIT_GPL"
+      },
+      {
+        "file": "kernel/drm/nvidia-drm-crtc.c",
+        "license": "MIT_or_Dual_MIT_GPL"
+      },
+      {
+        "file": "kernel/drm/nvidia-drm-drv.c",
+        "license": "MIT_or_Dual_MIT_GPL"
+      },
+      {
+        "file": "kernel/drm/nvidia-drm-encoder.c",
+        "license": "MIT_or_Dual_MIT_GPL"
+      },
+      {
+        "file": "kernel/drm/nvidia-drm-entry.c",
+        "license": "MIT_or_Dual_MIT_GPL"
+      },
+      {
+        "file": "kernel/drm/nvidia-drm-fb.c",
+        "license": "MIT_or_Dual_MIT_GPL"
+      },
+      {
+        "file": "kernel/drm/nvidia-drm-fence.c",
+        "license": "MIT_or_Dual_MIT_GPL"
+      },
+      {
+        "file": "kernel/drm/nvidia-drm-format.c",
+        "license": "MIT_or_Dual_MIT_GPL"
+      },
+      {
+        "file": "kernel/drm/nvidia-drm-gem-dma-buf.c",
+        "license": "MIT_or_Dual_MIT_GPL"
+      },
+      {
+        "file": "kernel/drm/nvidia-drm-gem-nvkms-memory.c",
+        "license": "MIT_or_Dual_MIT_GPL"
+      },
+      {
+        "file": "kernel/drm/nvidia-drm-gem-user-memory.c",
+        "license": "MIT_or_Dual_MIT_GPL"
+      },
+      {
+        "file": "kernel/drm/nvidia-drm-gem.c",
+        "license": "MIT_or_Dual_MIT_GPL"
+      },
+      {
+        "file": "kernel/drm/nvidia-drm-helper.c",
+        "license": "MIT_or_Dual_MIT_GPL"
+      },
+      {
+        "file": "kernel/drm/nvidia-drm-linux.c",
+        "license": "MIT_or_Dual_MIT_GPL"
+      },
+      {
+        "file": "kernel/drm/nvidia-drm-modeset.c",
+        "license": "MIT_or_Dual_MIT_GPL"
+      },
+      {
+        "file": "kernel/drm/nvidia-drm-os-interface.c",
+        "license": "MIT_or_Dual_MIT_GPL"
+      },
+      {
+        "file": "kernel/drm/nvidia-drm-utils.c",
+        "license": "MIT_or_Dual_MIT_GPL"
+      },
+      {
+        "file": "kernel/nv/forge_gsp_rpc_bridge.c",
+        "license": "SPDX-GPL-2.0"
+      },
+      {
+        "file": "kernel/nv/forge_vram_fifo_bridge.c",
+        "license": "SPDX-GPL-2.0"
+      },
+      {
+        "file": "kernel/nv/nv-acpi.c",
+        "license": "SPDX-MIT"
+      },
+      {
+        "file": "kernel/nv/nv-caps.c",
+        "license": "SPDX-MIT"
+      },
+      {
+        "file": "kernel/nv/nv-dma.c",
+        "license": "SPDX-MIT"
+      },
+      {
+        "file": "kernel/nv/nv-dmabuf.c",
+        "license": "SPDX-MIT"
+      },
+      {
+        "file": "kernel/nv/nv-i2c.c",
+        "license": "SPDX-MIT"
+      },
+      {
+        "file": "kernel/nv/nv-kthread-q.c",
+        "license": "SPDX-MIT"
+      },
+      {
+        "file": "kernel/nv/nv-memdbg.c",
+        "license": "SPDX-MIT"
+      },
+      {
+        "file": "kernel/nv/nv-mmap.c",
+        "license": "SPDX-MIT"
+      },
+      {
+        "file": "kernel/nv/nv-modeset-interface.c",
+        "license": "SPDX-MIT"
+      },
+      {
+        "file": "kernel/nv/nv-msi.c",
+        "license": "SPDX-MIT"
+      },
+      {
+        "file": "kernel/nv/nv-nano-timer.c",
+        "license": "SPDX-MIT"
+      },
+      {
+        "file": "kernel/nv/nv-p2p.c",
+        "license": "SPDX-MIT"
+      },
+      {
+        "file": "kernel/nv/nv-pci-table.c",
+        "license": "SPDX-MIT"
+      },
+      {
+        "file": "kernel/nv/nv-pci.c",
+        "license": "SPDX-MIT"
+      },
+      {
+        "file": "kernel/nv/nv-procfs.c",
+        "license": "SPDX-MIT"
+      },
+      {
+        "file": "kernel/nv/nv-report-err.c",
+        "license": "SPDX-MIT"
+      },
+      {
+        "file": "kernel/nv/nv-report-gpu-op-event.c",
+        "license": "SPDX-MIT"
+      },
+      {
+        "file": "kernel/nv/nv-usermap.c",
+        "license": "SPDX-MIT"
+      },
+      {
+        "file": "kernel/nv/nv-vm.c",
+        "license": "SPDX-MIT"
+      },
+      {
+        "file": "kernel/nv/nv-vtophys.c",
+        "license": "SPDX-MIT"
+      },
+      {
+        "file": "kernel/nv/nv.c",
+        "license": "SPDX-MIT"
+      },
+      {
+        "file": "kernel/nv/nv_uvm_interface.c",
+        "license": "SPDX-MIT"
+      },
+      {
+        "file": "kernel/nv/os-interface.c",
+        "license": "SPDX-MIT"
+      },
+      {
+        "file": "kernel/nv/os-mlock.c",
+        "license": "SPDX-MIT"
+      },
+      {
+        "file": "kernel/nv/os-pci.c",
+        "license": "SPDX-MIT"
+      },
+      {
+        "file": "kernel/nv/os-registry.c",
+        "license": "SPDX-MIT"
+      },
+      {
+        "file": "kernel/nv/os-usermap.c",
+        "license": "SPDX-MIT"
+      }
+    ],
+    "tracked_linux_glue_c_licenses": {
+      "SPDX-MIT": 29,
+      "MIT_or_Dual_MIT_GPL": 18,
+      "SPDX-GPL-2.0": 2
+    }
+  },
+  "guess_tags": [],
+  "elf_audit": {
+    "artifact_count": 16,
+    "fail_count": 0,
+    "objtool_bin": "/usr/src/linux-headers-7.0.0-44-generic/tools/objtool/objtool",
+    "artifacts": [
+      {
+        "file": "kernel/core/build/forge_nv_core.o_shipped",
+        "kind": "o_shipped_blood",
+        "strict_profile": true,
+        "size_bytes": 10152,
+        "fp_simd_count": 0,
+        "red_zone_raw_count": 0,
+        "red_zone_real_count": 0,
+        "smp_mb_barrier_count": 0,
+        "tls_reloc_count": 0,
+        "reloc_gotpcrel_count": 0,
+        "indirect_thunk_syms": [],
+        "retpoline_thunk_note": "strict_zero_required",
+        "objtool_status": "PASS",
+        "objtool_tail": "",
+        "fp_samples": [],
+        "red_zone_samples": [],
+        "smp_mb_samples": [],
+        "tls_samples": [],
+        "reloc_samples": [],
+        "status": "PASS"
+      },
+      {
+        "file": "kernel/drm/nvidia-drm.ko",
+        "kind": "ko_linked",
+        "strict_profile": false,
+        "size_bytes": 6351256,
+        "fp_simd_count": 0,
+        "red_zone_raw_count": 0,
+        "red_zone_real_count": 0,
+        "smp_mb_barrier_count": 0,
+        "tls_reloc_count": 0,
+        "reloc_gotpcrel_count": 0,
+        "indirect_thunk_syms": [
+          "__x86_indirect_thunk_rax",
+          "__x86_indirect_thunk_rcx",
+          "__x86_indirect_thunk_rdx",
+          "__x86_indirect_thunk_rsi"
+        ],
+        "retpoline_thunk_note": "kernel_retpoline_info",
+        "objtool_status": "PASS",
+        "objtool_tail": "",
+        "fp_samples": [],
+        "red_zone_samples": [],
+        "smp_mb_samples": [],
+        "tls_samples": [],
+        "reloc_samples": [],
+        "status": "PASS"
+      },
+      {
+        "file": "kernel/drm-core/build/forge_nv_drm_core.o_shipped",
+        "kind": "o_shipped_blood",
+        "strict_profile": true,
+        "size_bytes": 5448,
+        "fp_simd_count": 0,
+        "red_zone_raw_count": 0,
+        "red_zone_real_count": 0,
+        "smp_mb_barrier_count": 0,
+        "tls_reloc_count": 0,
+        "reloc_gotpcrel_count": 0,
+        "indirect_thunk_syms": [],
+        "retpoline_thunk_note": "strict_zero_required",
+        "objtool_status": "PASS",
+        "objtool_tail": "",
+        "fp_samples": [],
+        "red_zone_samples": [],
+        "smp_mb_samples": [],
+        "tls_samples": [],
+        "reloc_samples": [],
+        "status": "PASS"
+      },
+      {
+        "file": "kernel/gsp-rpc/build/forge_gsp_rpc.o_shipped",
+        "kind": "o_shipped_blood",
+        "strict_profile": true,
+        "size_bytes": 6368,
+        "fp_simd_count": 0,
+        "red_zone_raw_count": 0,
+        "red_zone_real_count": 0,
+        "smp_mb_barrier_count": 0,
+        "tls_reloc_count": 0,
+        "reloc_gotpcrel_count": 0,
+        "indirect_thunk_syms": [],
+        "retpoline_thunk_note": "strict_zero_required",
+        "objtool_status": "PASS",
+        "objtool_tail": "",
+        "fp_samples": [],
+        "red_zone_samples": [],
+        "smp_mb_samples": [],
+        "tls_samples": [],
+        "reloc_samples": [],
+        "status": "PASS"
+      },
+      {
+        "file": "kernel/modeset/forge_nv_core.o_shipped",
+        "kind": "o_shipped_blood",
+        "strict_profile": true,
+        "size_bytes": 10152,
+        "fp_simd_count": 0,
+        "red_zone_raw_count": 0,
+        "red_zone_real_count": 0,
+        "smp_mb_barrier_count": 0,
+        "tls_reloc_count": 0,
+        "reloc_gotpcrel_count": 0,
+        "indirect_thunk_syms": [],
+        "retpoline_thunk_note": "strict_zero_required",
+        "objtool_status": "PASS",
+        "objtool_tail": "",
+        "fp_samples": [],
+        "red_zone_samples": [],
+        "smp_mb_samples": [],
+        "tls_samples": [],
+        "reloc_samples": [],
+        "status": "PASS"
+      },
+      {
+        "file": "kernel/modeset/nv-modeset-kernel.o_shipped",
+        "kind": "o_shipped_ogkm_c",
+        "strict_profile": false,
+        "size_bytes": 1971904,
+        "fp_simd_count": 0,
+        "red_zone_raw_count": 0,
+        "red_zone_real_count": 0,
+        "smp_mb_barrier_count": 0,
+        "tls_reloc_count": 0,
+        "reloc_gotpcrel_count": 0,
+        "indirect_thunk_syms": [
+          "__x86_indirect_thunk_r10",
+          "__x86_indirect_thunk_r11",
+          "__x86_indirect_thunk_r12",
+          "__x86_indirect_thunk_r13",
+          "__x86_indirect_thunk_r14",
+          "__x86_indirect_thunk_r15",
+          "__x86_indirect_thunk_r8",
+          "__x86_indirect_thunk_r9",
+          "__x86_indirect_thunk_rax",
+          "__x86_indirect_thunk_rbp",
+          "__x86_indirect_thunk_rbx",
+          "__x86_indirect_thunk_rcx",
+          "__x86_indirect_thunk_rdx"
+        ],
+        "retpoline_thunk_note": "kernel_retpoline_info",
+        "objtool_status": "PASS",
+        "objtool_tail": "/tmp/stage4-audit-work.bTsaXS/ot_nv-modeset-kernel.o: warning: objtool: section .rodata has absolute relocation at offset 0x32978\n/tmp/stage4-audit-work.bTsaXS/ot_nv-modeset-kernel.o: warning: objtool: section .rodata has absolute relocation at offset 0x32980\n/tmp/stage4-audit-work.bTsaXS/ot_nv-modeset-kernel.o: warning: objtool: section .rodata has absolute relocation at offset 0x32988\n/tmp/stage4-audit-work.bTsaXS/ot_nv-modeset-kernel.o: warning: objtool: section .rodata has absolute relocation at offset 0x32990",
+        "fp_samples": [],
+        "red_zone_samples": [],
+        "smp_mb_samples": [],
+        "tls_samples": [],
+        "reloc_samples": [],
+        "status": "PASS"
+      },
+      {
+        "file": "kernel/modeset/nvidia-modeset.ko",
+        "kind": "ko_linked",
+        "strict_profile": false,
+        "size_bytes": 3082088,
+        "fp_simd_count": 0,
+        "red_zone_raw_count": 1,
+        "red_zone_real_count": 0,
+        "smp_mb_barrier_count": 1,
+        "tls_reloc_count": 0,
+        "reloc_gotpcrel_count": 0,
+        "indirect_thunk_syms": [
+          "__x86_indirect_thunk_r10",
+          "__x86_indirect_thunk_r11",
+          "__x86_indirect_thunk_r12",
+          "__x86_indirect_thunk_r13",
+          "__x86_indirect_thunk_r14",
+          "__x86_indirect_thunk_r15",
+          "__x86_indirect_thunk_r8",
+          "__x86_indirect_thunk_r9",
+          "__x86_indirect_thunk_rax",
+          "__x86_indirect_thunk_rbp",
+          "__x86_indirect_thunk_rbx",
+          "__x86_indirect_thunk_rcx",
+          "__x86_indirect_thunk_rdx"
+        ],
+        "retpoline_thunk_note": "kernel_retpoline_info",
+        "objtool_status": "PASS",
+        "objtool_tail": "",
+        "fp_samples": [],
+        "red_zone_samples": [],
+        "smp_mb_samples": [
+          "ad:\tf0 83 44 24 fc 00    \tlock addl $0x0,-0x4(%rsp)"
+        ],
+        "tls_samples": [],
+        "reloc_samples": [],
+        "status": "PASS"
+      },
+      {
+        "file": "kernel/modeset-core/forge_nv_modeset_core.o_shipped",
+        "kind": "o_shipped_blood",
+        "strict_profile": true,
+        "size_bytes": 8944,
+        "fp_simd_count": 0,
+        "red_zone_raw_count": 0,
+        "red_zone_real_count": 0,
+        "smp_mb_barrier_count": 0,
+        "tls_reloc_count": 0,
+        "reloc_gotpcrel_count": 0,
+        "indirect_thunk_syms": [],
+        "retpoline_thunk_note": "strict_zero_required",
+        "objtool_status": "PASS",
+        "objtool_tail": "",
+        "fp_samples": [],
+        "red_zone_samples": [],
+        "smp_mb_samples": [],
+        "tls_samples": [],
+        "reloc_samples": [],
+        "status": "PASS"
+      },
+      {
+        "file": "kernel/nv/nv-kernel.o_shipped",
+        "kind": "o_shipped_ogkm_c",
+        "strict_profile": false,
+        "size_bytes": 11611032,
+        "fp_simd_count": 0,
+        "red_zone_raw_count": 0,
+        "red_zone_real_count": 0,
+        "smp_mb_barrier_count": 0,
+        "tls_reloc_count": 0,
+        "reloc_gotpcrel_count": 0,
+        "indirect_thunk_syms": [
+          "__x86_indirect_thunk_r10",
+          "__x86_indirect_thunk_r11",
+          "__x86_indirect_thunk_r12",
+          "__x86_indirect_thunk_r13",
+          "__x86_indirect_thunk_r14",
+          "__x86_indirect_thunk_r15",
+          "__x86_indirect_thunk_r8",
+          "__x86_indirect_thunk_r9",
+          "__x86_indirect_thunk_rax",
+          "__x86_indirect_thunk_rbx",
+          "__x86_indirect_thunk_rcx",
+          "__x86_indirect_thunk_rdx",
+          "__x86_indirect_thunk_rsi"
+        ],
+        "retpoline_thunk_note": "kernel_retpoline_info",
+        "objtool_status": "PASS",
+        "objtool_tail": "/tmp/stage4-audit-work.bTsaXS/ot_nv-kernel.o: warning: objtool: section .rodata has absolute relocation at offset 0x2d2780\n/tmp/stage4-audit-work.bTsaXS/ot_nv-kernel.o: warning: objtool: section .rodata has absolute relocation at offset 0x2d2788\n/tmp/stage4-audit-work.bTsaXS/ot_nv-kernel.o: warning: objtool: section .rodata has absolute relocation at offset 0x2d2790\n/tmp/stage4-audit-work.bTsaXS/ot_nv-kernel.o: warning: objtool: section .rodata has absolute relocation at offset 0x2d5e30",
+        "fp_samples": [],
+        "red_zone_samples": [],
+        "smp_mb_samples": [],
+        "tls_samples": [],
+        "reloc_samples": [],
+        "status": "PASS"
+      },
+      {
+        "file": "kernel/nv/nvidia.ko",
+        "kind": "ko_linked",
+        "strict_profile": false,
+        "size_bytes": 25890896,
+        "fp_simd_count": 0,
+        "red_zone_raw_count": 1,
+        "red_zone_real_count": 0,
+        "smp_mb_barrier_count": 1,
+        "tls_reloc_count": 0,
+        "reloc_gotpcrel_count": 0,
+        "indirect_thunk_syms": [
+          "__x86_indirect_thunk_r10",
+          "__x86_indirect_thunk_r11",
+          "__x86_indirect_thunk_r12",
+          "__x86_indirect_thunk_r13",
+          "__x86_indirect_thunk_r14",
+          "__x86_indirect_thunk_r15",
+          "__x86_indirect_thunk_r8",
+          "__x86_indirect_thunk_r9",
+          "__x86_indirect_thunk_rax",
+          "__x86_indirect_thunk_rbx",
+          "__x86_indirect_thunk_rcx",
+          "__x86_indirect_thunk_rdx",
+          "__x86_indirect_thunk_rsi"
+        ],
+        "retpoline_thunk_note": "kernel_retpoline_info",
+        "objtool_status": "PASS",
+        "objtool_tail": "",
+        "fp_samples": [],
+        "red_zone_samples": [],
+        "smp_mb_samples": [
+          "6f2:\tf0 83 44 24 fc 00    \tlock addl $0x0,-0x4(%rsp)"
+        ],
+        "tls_samples": [],
+        "reloc_samples": [],
+        "status": "PASS"
+      },
+      {
+        "file": "kernel/nv-core/build/forge_nv_os_core.o_shipped",
+        "kind": "o_shipped_blood",
+        "strict_profile": true,
+        "size_bytes": 4144,
+        "fp_simd_count": 0,
+        "red_zone_raw_count": 0,
+        "red_zone_real_count": 0,
+        "smp_mb_barrier_count": 0,
+        "tls_reloc_count": 0,
+        "reloc_gotpcrel_count": 0,
+        "indirect_thunk_syms": [],
+        "retpoline_thunk_note": "strict_zero_required",
+        "objtool_status": "PASS",
+        "objtool_tail": "",
+        "fp_samples": [],
+        "red_zone_samples": [],
+        "smp_mb_samples": [],
+        "tls_samples": [],
+        "reloc_samples": [],
+        "status": "PASS"
+      },
+      {
+        "file": "kernel/nv-stubs/build/forge_nv_dead_stubs.o_shipped",
+        "kind": "o_shipped_blood",
+        "strict_profile": true,
+        "size_bytes": 86272,
+        "fp_simd_count": 0,
+        "red_zone_raw_count": 0,
+        "red_zone_real_count": 0,
+        "smp_mb_barrier_count": 0,
+        "tls_reloc_count": 0,
+        "reloc_gotpcrel_count": 0,
+        "indirect_thunk_syms": [],
+        "retpoline_thunk_note": "strict_zero_required",
+        "objtool_status": "PASS",
+        "objtool_tail": "",
+        "fp_samples": [],
+        "red_zone_samples": [],
+        "smp_mb_samples": [],
+        "tls_samples": [],
+        "reloc_samples": [],
+        "status": "PASS"
+      },
+      {
+        "file": "kernel/nv-stubs/stage2b/build/forge_nv_rm_stubs_2b.o_shipped",
+        "kind": "o_shipped_blood",
+        "strict_profile": true,
+        "size_bytes": 41552,
+        "fp_simd_count": 0,
+        "red_zone_raw_count": 0,
+        "red_zone_real_count": 0,
+        "smp_mb_barrier_count": 0,
+        "tls_reloc_count": 0,
+        "reloc_gotpcrel_count": 0,
+        "indirect_thunk_syms": [],
+        "retpoline_thunk_note": "strict_zero_required",
+        "objtool_status": "PASS",
+        "objtool_tail": "",
+        "fp_samples": [],
+        "red_zone_samples": [],
+        "smp_mb_samples": [],
+        "tls_samples": [],
+        "reloc_samples": [],
+        "status": "PASS"
+      },
+      {
+        "file": "kernel/probe/forge_nv_core.o_shipped",
+        "kind": "o_shipped_blood",
+        "strict_profile": true,
+        "size_bytes": 10152,
+        "fp_simd_count": 0,
+        "red_zone_raw_count": 0,
+        "red_zone_real_count": 0,
+        "smp_mb_barrier_count": 0,
+        "tls_reloc_count": 0,
+        "reloc_gotpcrel_count": 0,
+        "indirect_thunk_syms": [],
+        "retpoline_thunk_note": "strict_zero_required",
+        "objtool_status": "PASS",
+        "objtool_tail": "",
+        "fp_samples": [],
+        "red_zone_samples": [],
+        "smp_mb_samples": [],
+        "tls_samples": [],
+        "reloc_samples": [],
+        "status": "PASS"
+      },
+      {
+        "file": "kernel/probe/forge_nv_probe.ko",
+        "kind": "ko_linked",
+        "strict_profile": true,
+        "size_bytes": 415480,
+        "fp_simd_count": 0,
+        "red_zone_raw_count": 0,
+        "red_zone_real_count": 0,
+        "smp_mb_barrier_count": 0,
+        "tls_reloc_count": 0,
+        "reloc_gotpcrel_count": 0,
+        "indirect_thunk_syms": [],
+        "retpoline_thunk_note": "strict_zero_required",
+        "objtool_status": "PASS",
+        "objtool_tail": "",
+        "fp_samples": [],
+        "red_zone_samples": [],
+        "smp_mb_samples": [],
+        "tls_samples": [],
+        "reloc_samples": [],
+        "status": "PASS"
+      },
+      {
+        "file": "kernel/vram-fifo/build/forge_vram_fifo.o_shipped",
+        "kind": "o_shipped_blood",
+        "strict_profile": true,
+        "size_bytes": 15664,
+        "fp_simd_count": 0,
+        "red_zone_raw_count": 0,
+        "red_zone_real_count": 0,
+        "smp_mb_barrier_count": 0,
+        "tls_reloc_count": 0,
+        "reloc_gotpcrel_count": 0,
+        "indirect_thunk_syms": [],
+        "retpoline_thunk_note": "strict_zero_required",
+        "objtool_status": "PASS",
+        "objtool_tail": "",
+        "fp_samples": [],
+        "red_zone_samples": [],
+        "smp_mb_samples": [],
+        "tls_samples": [],
+        "reloc_samples": [],
+        "status": "PASS"
+      }
+    ]
+  },
+  "userspace_ldd": {
+    "binary_count": 3,
+    "fail_count": 0,
+    "binaries": [
+      {
+        "file": "userspace/forge-nvenc/build/forge-nvenc",
+        "libs": [
+          "libc.so.6",
+          "/lib64/ld-linux-x86-64.so.2"
+        ],
+        "disallowed": [],
+        "status": "PASS"
+      },
+      {
+        "file": "userspace/forge-stream/build/libforge_stream_bridge.so",
+        "libs": [
+          "libc.so.6",
+          "/lib64/ld-linux-x86-64.so.2"
+        ],
+        "disallowed": [],
+        "status": "PASS"
+      },
+      {
+        "file": "userspace/vk-forge-present/build/libVkLayer_forge_present.so",
+        "libs": [
+          "libc.so.6",
+          "/lib64/ld-linux-x86-64.so.2"
+        ],
+        "disallowed": [],
+        "status": "PASS"
+      }
+    ]
+  },
+  "security_hygiene": {
+    "tracked_file_count": 557,
+    "tracked_hits": [],
+    "git_log_scanned": true,
+    "git_log_hits": [
+      {
+        "commit": "08630f017efe",
+        "file": "docs/STAGE4-SIEGE-AUDIT.md",
+        "pattern": "hardcoded_users_nullstate"
+      },
+      {
+        "commit": "c9bbbc2b597d",
+        "file": "baseline/runs/tuned-stock/blood-compute.txt",
+        "pattern": "hardcoded_users_nullstate"
+      }
+    ],
+    "em_dash_hits": []
+  },
+  "kernel_config": {
+    "source": "/boot/config-7.0.0-44-generic",
+    "flags": {
+      "CONFIG_KASAN": "n",
+      "CONFIG_LOCKDEP": "absent",
+      "CONFIG_LOCKDEP_SUPPORT": "y",
+      "CONFIG_PROVE_LOCKING": "n",
+      "CONFIG_DEBUG_ATOMIC_SLEEP": "n",
+      "CONFIG_BPF": "y",
+      "CONFIG_FTRACE": "y"
+    }
+  },
+  "suspend_capability": {
+    "sys_power_state": "freeze mem disk",
+    "sys_power_mem_sleep": "s2idle [deep]",
+    "rtcwake_path": "/usr/sbin/rtcwake",
+    "sleep_target_enabled": "masked",
+    "sleep_target_status_head": "\u25cb sleep.target\n     Loaded: masked (Reason: Unit sleep.target is masked.)\n     Active: inactive (dead)"
+  },
+  "overall": "FAIL",
+  "fail_gate_count": 1
+}
