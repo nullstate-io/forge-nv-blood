@@ -1,55 +1,65 @@
-# forge-nv-blood Voiceover Script
+# Forge RTX 5090 Blood Driver: Voiceover Script
 
-Status: draft (ready for Ian's read)
-Creators: Ian Miles and Antigravity
-Target length: ~95 to 110 seconds (about 285 spoken words at ~170 wpm; adjust to Ian's natural read pace)
-Repository: https://github.com/nullstate-io/forge-nv-blood
+Status: draft (not locked)
+Target runtime: 2:05 to 2:20 (estimated at ~155 to 165 wpm narration)
+Format: SAY / SCREEN / SEE beats (spoken voiceover, US English, ASCII punctuation)
 
-## Frame Zero (Sound Off)
+## Frame Zero
 Line 1: RTX 5090 LINUX DRIVER
 Line 2: REBUILT IN BLOOD
-Line 3: +12% FPS STREAMING · 1.58 MS 4K HDR
+Line 3: 10-BIT HDR | 2-HOUR SOAK PASS
 
 ## Title Pair
-Title: We Stripped Down the Linux RTX 5090 Driver (And Got +12% FPS)
-Subtitle: One workstation, zero dead server code, real 4K 10-bit HDR AV1.
+Title: We Rebuilt the Linux RTX 5090 Driver in Blood
+Subtitle: One workstation, zero dead server code, real 10-bit HDR over Moonlight.
 
 ## Beat-by-Beat Script
 
-### Beat 1: Hook (0:00 to 0:11)
-SAY: Your stock NVIDIA Linux driver carries code for data centers, NVLink switches, and Tegra boards your gaming PC does not have. We stripped it out for one RTX 5090 and got 12 percent more FPS while streaming.
-SCREEN: `+12.0% FPS · 4K120 AV1 STREAMING`
-SEE: Fast opening cut of Cyberpunk 2077 El Coyote Cojo bar (`cp2077-blood-driver-4k60.mp4`), MangoHud FPS visible in the top-left corner.
+### Beat 1: Hook (0:00 to 0:15)
+SAY: Your stock NVIDIA Linux driver ships with code for data centers, NVLink switches, and boards your desktop does not have. We stripped it down for one RTX 5090. Then we rebuilt the layer around it in Blood.
+SCREEN: `RTX 5090 (GB202) | 69 BLOOD FILES | 17,961 LOC`
+SEE: Cyberpunk 2077 gameplay on Forge, FPS counter readable in the top left corner, cutting straight to the Blood build summary.
 
-### Beat 2: The Problem (0:11 to 0:26)
-SAY: On a Ryzen 9 9950X3D, the default driver sprays GPU interrupts right across the 3D V-Cache cores your games want. And stock Sunshine on X11 flat-out kills 10-bit HDR, kicking you back to 8-bit SDR.
-SCREEN: `CCD0 = GAMES · CCD1 = GPU IRQS · X11 SUNSHINE = 8-BIT SDR ONLY`
-SEE: Simple diagram showing 9950X3D CCD0 (V-Cache) vs CCD1 (high-frequency), then flashing red on `cuda::cuda_t`.
+### Beat 2: Why Stock Hurts (0:15 to 0:30)
+SAY: On a Ryzen 9 9950X3D, the default driver sprays GPU interrupts across the V-Cache cores your games want. Worse, stock Sunshine on X11 drops 10-bit HDR straight back to 8-bit SDR.
+SCREEN: `CCD0: GAMES | CCD1: GPU IRQS | X11 SUNSHINE: 8-BIT SDR`
+SEE: Clean split graphic of CCD0 (3D V-Cache) and CCD1 (high-frequency cores), followed by a frame showing Sunshine falling back from 10-bit HDR to 8-bit SDR.
 
-### Beat 3: What We Built (0:26 to 0:44)
-SAY: So instead of porting NVIDIA's C driver line by line, Antigravity and I rebuilt the layer in Blood. We built a compiler path that runs Blood inside Linux Ring-0, deleted 34 dead C files, 14,732 lines of ballast, and swapped in 169 tiny Blood stubs. All 8 GPU interrupts stay pinned to the frequency CCD.
-SCREEN: `34 DEAD C FILES CUT · 14,732 LOC REMOVED · 169 BLOOD STUBS · -106,496 B KERNEL RAM`
-SEE: Terminal scrolling Blood Ring-0 build and `/proc/driver/forge-nv/stats` readout, cutting to `nvidia.ko` size delta.
+### Beat 3: The Blood Stack (0:30 to 0:50)
+SAY: So we moved the control layer into Blood. That comes out to 69 Blood files and 17,961 lines of code across kernel and userspace. All four kernel modules together sit at 12.7 megabytes resident. And modeset links with zero `.o_binary` blob.
+SCREEN: `69 BLOOD FILES | 17,961 LOC | 12.7 MB RESIDENT | 0 .o_binary IN MODESET`
+SEE: `/proc/modules` resident byte readout beside the `kernel/modeset` build output showing all eight `nvKmsKapi` symbol CRCs matching stock.
 
-### Beat 4: Gaming & Live Moonlight Numbers (0:44 to 1:06)
-SAY: Here is what changed in real games. Streaming Cyberpunk 2077 at 4K 120 AV1 over Moonlight jumped from 153 to 171.5 FPS, with 0.1 percent lows up 12.3 percent, zero network drops, and Mac decode time cut from 5.74 milliseconds to 3.36. Without streaming, DOOM: The Dark Ages hit 96.3 FPS with 0.1 percent lows up 2.8 percent, Expedition 33 improved its 0.1 percent lows too, and Cyberpunk 1080p Low 0.1 percent lows jumped 30.2 percent.
-SCREEN: `CP2077 STREAM: 153.1 -> 171.5 FPS (+12.0%) · 0.00% NET DROPS · 3.36 MS DECODE · DOOM TDA: 96.3 FPS (+1.5%) · E33 0.1%: +1.9% · CP2077 1080P 0.1%: +30.2%`
-SEE: Side-by-side stat bars over `cp2077-blood-driver-4k60.mp4` and `doom-tda-blood-driver-4k60.mp4` (`Hebeth` benchmark HUD graphs visible).
+### Beat 4: Local Game Numbers (0:50 to 1:18)
+SAY: Now for the games. In DOOM: The Dark Ages, stock averaged 94.7 FPS. Our final driver hit 99.6 FPS. Its 0.1 percent lows climbed from 65.08 to 70.9. Expedition 33 moved from 97.6 to 98.5 FPS. Cyberpunk at 1080p Low went from 240.9 to 242.7 FPS.
+SCREEN: `DOOM TDA: 94.7 -> 99.6 FPS | 0.1%: 65.08 -> 70.9 | E33: 97.6 -> 98.5 | CP2077 AT 1080P: 240.9 -> 242.7`
+SEE: Side-by-side benchmark bar overlay on DOOM: The Dark Ages (`m2_hebeth`), Expedition 33 traversal, and Cyberpunk 2077 at 1080p Low footage.
 
-### Beat 5: Zero-Copy 10-bit HDR (1:06 to 1:26)
-SAY: Then we fixed 10-bit HDR properly. Our 119 kilobyte Blood Vulkan layer hands GPU frames straight to our 219 kilobyte Blood NVENC encoder with zero copies and no X11. On Blackwell, 4K 10-bit HDR AV1 encodes in 1.58 milliseconds, less than half of a 240 hertz frame. Live inside Cyberpunk 2077, it grabbed 6,100 straight frames in 10-bit HDR while holding 157.8 FPS.
-SCREEN: `119 KB VK LAYER · 219 KB NVENC · 1.580 MS 4K 10-BIT HDR AV1 · 6,100 LIVE CP2077 FRAMES · 157.8 FPS`
-SEE: Cut to `cp2077-blood-zerocopy-preview-4k60.mp4` (El Coyote Cojo bar, `FPS: 157` in top-left, real 10-bit HDR AV1 source `cp2077-blood-zerocopy-10bit-av1.mp4`).
+### Beat 5: Real 10-bit HDR Over Moonlight (1:18 to 1:45)
+SAY: Streaming is where the difference really shows. On the earlier Stage 2A driver, Cyberpunk at 4K at 120 AV1 jumped from 153.1 to 171.5 FPS. That is up 12 percent, with zero network drops. On the final stack, Moonlight runs actual 10-bit HDR. At 4K at 120 AV1, network drops stayed at zero percent. Helios decoded each frame in 2.91 milliseconds. At 4K at 240 AV1 HDR, decode hit 2.23 milliseconds. Network drops stayed at zero.
+SCREEN: `STAGE 2A CP2077 STREAM: 153.1 -> 171.5 FPS (+12.0%) | FINAL 4K120 AV1 HDR: 0.0% DROP | 2.91 MS | 4K240 AV1 HDR: 0.0% DROP | 2.23 MS`
+SEE: Cyberpunk 2077 streamed live to Moonlight on Helios with the client stats overlay showing `10-bit`, HDR active, `0.00%` network drops, and decode latency.
 
-### Beat 6: Honest Caveat & Close (1:26 to 1:42)
-SAY: Let us be honest about what stays. NVIDIA's signed GSP firmware stays as the hardware root of trust, and the clean-room GSP and VRAM engines are still in simulation tests. Even so, the whole live stack, raw benchmarks, and crash-recovery safety net are open on GitHub right now. Check it out at github.com/nullstate-io/forge-nv-blood.
-SCREEN: `github.com/nullstate-io/forge-nv-blood` · `Created by Ian Miles & Antigravity`
-SEE: Clean dark end-card showing the GitHub URL, creator credits, and 26-second `sp5100_tco` watchdog recovery note.
+### Beat 6: Two-Hour Soak Test (1:45 to 2:04)
+SAY: A fast benchmark means nothing if it leaks after twenty minutes. We ran a two-hour soak across 1,417 samples. Halfway through, it switched from 4K at 120 to 4K at 240 with 10-bit HDR AV1. Kernel memory delta was zero bytes. Slab delta was zero. Kernel warnings were zero.
+SCREEN: `2-HR SOAK: PASS | 1,417 SAMPLES | KERNEL RSS DELTA: 0 B | SLAB DELTA: 0 | DMESG DELTA: 0`
+SEE: Two-hour soak time-series plot (`samples.jsonl`) showing flat kernel RSS (`12,718,080` bytes), flat ref slab (`34` to `34`), and peak GPU temp at `64.2 C`.
 
-## Fact Sheet
-- `cp2077_ian_stream`: Stock `153.13` -> Stage 2A `171.54` (+12.0%), 0.1% `71.65` -> `80.44` (+12.3%), net drops `0.33%` -> `0.00%`, decode `5.74 ms` -> `3.36 ms` (`-41.5%`). Source: `baseline/runs/{stock,stage2a}/aggregate.json` & `stream-telemetry.json`.
-- `cp2077_1080p_low`: 0.1% `83.42` -> `108.58` (+30.2%). Source: `bench/BENCH-TABLE.md`.
-- `doom_tda_bench` (`Hebeth` built-in JSON): `94.85` -> `96.30` (+1.5%), 0.1% `64.86` -> `66.69` (+2.8%). Source: `bench/BENCH-TABLE.md`.
-- `e33_traversal` (`n=3` verified Lumière terrace): `97.61` -> `97.78` (+0.2%), 0.1% `71.45` -> `72.78` (+1.9% vs Stock, +2.5% vs Tuned). Source: `baseline/runs/stage2a/aggregate.json`.
-- Dead C shed: 34 files / 14,732 LOC replaced by 169 Blood stubs; `nvidia.ko` resident `-106,496 B`. Source: `docs/FORGE-NV-BLOOD-REPORT.md`.
-- Stage 3 zero-copy: `libVkLayer_forge_present.so` `119 KB`, `forge-nvenc` `219 KB`, `1.580 ms` 4K `ABGR10 -> yuv420p10le` AV1 (`P1`, `aq=off`), live `cp2077_ian` `157.76 FPS` (+3.0% vs NvFBC `153.13`), `6,100` frames clip run. Source: `baseline/runs/stage3/`.
+### Beat 7: Honest Limits and Repo (2:04 to 2:24)
+SAY: Two honest limits stay on the table. NVIDIA's signed GSP firmware stays as the hardware root of trust. And local 4K Cyberpunk saw a 0.1 percent low dip, from 83.0 down to 73.5 FPS. That tradeoff sits right beside every win in the table. Check out the code and raw logs at https://github.com/nullstate-io/forge-nv-blood.
+SCREEN: `CAVEATS: SIGNED GSP FIRMWARE STAYS | CP2077 4K 0.1% LOW: 83.0 -> 73.5 FPS | https://github.com/nullstate-io/forge-nv-blood`
+SEE: Plain dark end card showing the two caveats above the full repository URL and raw benchmark path.
+
+## Fact Sheet (exact source values)
+* Blood footprint (`baseline/runs/final/FINAL-BENCH-TABLE.md`): 69 Blood files, 17,961 Blood LOC; 92 C/H files, 51,406 C/H LOC.
+* Resident kernel modules (`final`, `/proc/modules`): `nvidia` 8,970,240 + `nvidia_modeset` 1,499,136 + `nvidia_drm` 180,224 + `nvidia_uvm` 2,068,480 = **12,718,080 B** (12.7 MB decimal, 12.1 MiB binary).
+* Modeset zero-`.o_binary` build: `kernel/modeset/Kbuild` (0 `.o_binary` refs), `kernel/modeset/nvidia-modeset.ko` (8/8 exact `nvKmsKapi*` CRCs).
+* `doom_tda_bench` (`m2_hebeth`, `n=3`): stock `94.72` avg / `65.08` 0.1% low vs `final` `99.61` avg / `70.94` 0.1% low (raw built-in JSON).
+* `e33_traversal`: stock `97.61` vs `final` `98.45` (+0.9%).
+* `CP2077 at 1080p Low`: stock `240.86` vs `final` `242.71` (+0.8%).
+* `cp2077_ian` (local 4K240 DLSS Auto): stock `166.17` avg / `83.01` 0.1% low vs `final` `166.44` avg / `73.52` 0.1% low.
+* `cp2077_ian_stream` (Stage 2A, 4K120 AV1 80 Mbps): stock `153.13` vs `stage2a` `171.54` (+12.0%), `0.33%` -> `0.00%` network drops.
+* `baseline/runs/final-moonlight/parsed-4k120-av1-240cap.json`: 10-bit HDR active, 4K120 AV1 80 Mbps stream (`3840x2160x120`), `0.0%` network drops, `2.91 ms` decode avg.
+* `baseline/runs/final-moonlight/parsed-4k240-av1.json`: 10-bit HDR active, 4K240 AV1 100 Mbps (`3840x2160x240`), `0.0%` network drops, `2.23 ms` decode avg.
+* `baseline/runs/stage4-soak/summary.json`: verdict `PASS`, `1,417` samples, `7,197.82 s` (~2 hr), `4K120 with 10-bit HDR AV1` -> `4K240 with 10-bit HDR AV1`, `kernel_rss_delta_bytes=0` (`12,718,080`), `ref_slab_used_delta=0` (`34` -> `34`), `dmesg.warn_delta=0`, `dmesg.critical_delta=0`, max GPU temp `64.2 C`.
+* Public repo URL: `https://github.com/nullstate-io/forge-nv-blood`.

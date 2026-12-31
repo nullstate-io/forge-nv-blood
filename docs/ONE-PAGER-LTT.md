@@ -1,35 +1,47 @@
-# We Rebuilt the Linux RTX 5090 Driver Layer for One PC
+# We Replaced NVIDIA's Linux Driver Blob on an RTX 5090
 
 By Ian Miles and Antigravity.
 
-If you build a Linux gaming rig around an RTX 5090 and a Ryzen 9 9950X3D, the stock NVIDIA driver treats it like a server rack. It hauls around code for multi-GPU racks, NVLink switches, Tegra boards, and old chips you do not own. Worse, it spreads GPU interrupt traffic across the 3D V-Cache cores your games want to themselves. And stock Sunshine streaming on X11 flat-out rejects ten-bit HDR, kicking you back to eight-bit SDR.
+If you plug an RTX 5090 into a Linux desktop, the stock NVIDIA driver treats your gaming PC like a datacenter rack. It drags around code for NVLink switches, multi-GPU bridges, Tegra mobile boards, and old GPU generations you do not own. Worse, it scatters GPU interrupts across the 3D V-Cache cores your games want to themselves, and stock Sunshine streaming on X11 flat-out refuses 10-bit HDR and drops you back to 8-bit SDR.
 
-I wanted a driver built for one desktop PC instead of a whole hardware catalog. Working with Antigravity, we wrote `forge-nv-blood`: a lean RTX 5090 Linux driver layer and zero-copy ten-bit HDR streaming engine in Blood. We skipped porting NVIDIA's C driver line by line and started from the hardware sitting in this box.
+I wanted a driver built for one PC instead of a hardware catalog. Working with Antigravity, we built `forge-nv-blood`: a zero-`.o_binary` RTX 5090 driver stack and 10-bit HDR streaming pipeline written in Blood, a systems language built here. We compiled the kernel module straight from NVIDIA's open `620.70.10` source, threw out 545,775 lines of dead C across 207 files, and dropped in 17,961 lines of Blood across 69 files handling kernel telemetry, stubbing, GSP RPC tracking, VRAM and FIFO bookkeeping, Vulkan frame export, and hardware NVENC encoding.
 
-## Where the Gains Landed
+The resident `nvidia` kernel module shrank from 16,875,520 bytes to 8,970,240 bytes. That cuts `nvidia` kernel RAM by 46.8%. Across all four loaded modules (`nvidia`, `nvidia_modeset`, `nvidia_drm`, and `nvidia_uvm`), total resident RAM fell 38.7%, down to 12,718,080 bytes. Every single compatibility checksum matched stock (`nvidia_get_rm_ops`, 79 of 79 UVM symbols, 14 of 14 P2P symbols, and 8 of 8 modeset symbols), so Steam, Proton, DXVK, VKD3D-Proton, CUDA 13.5, and Vulkan 1.4 all worked straight out of the box.
 
-The biggest jump hit when playing and streaming together. Live-streaming Cyberpunk 2077 at 4K 120 over Moonlight pushed average frame rate from 153.13 to 171.54 FPS. That is twelve percent faster while doing the exact same work. The worst stutters climbed by 12.3%, p99.9 frametime fell from 10.594 to 9.178 ms, and network dropped frames went from 0.33% to zero. On the receiving Mac, decode time dropped from 5.74 to 3.36 ms.
+## What Actually Got Faster
 
-Standalone games moved the right way too. We pinned all eight GPU interrupt vectors and driver threads to the frequency CCD, keeping the V-Cache cores free for games. In Cyberpunk 2077 1080p Low, 0.1% lows jumped from 83.42 to 108.58 FPS. In DOOM: The Dark Ages on `Hebeth`, average frame rate climbed from 94.85 to 96.30 FPS, with 0.1% lows up from 64.86 to 66.69. In Clair Obscur: Expedition 33, 0.1% lows hit 72.78 FPS, edging past both Stock and Tuned Stock.
+We pinned all eight GPU interrupt vectors and driver threads to the Ryzen 9 9950X3D's frequency CCD, leaving the 3D V-Cache CCD clean for games. Then we tested against stock `620.70.10`.
 
-## Ten-Bit HDR Without the X11 Bottleneck
+- **DOOM: The Dark Ages (`m2_hebeth` built-in benchmark):** Averaged 99.61 FPS against 94.72 FPS on stock (+5.2%). 1% lows climbed from 69.95 to 76.82 FPS (+9.8%), and 0.1% lows rose from 65.08 to 70.94 FPS (+9.0%).
+- **Cyberpunk 2077 while streaming live 4K 120:** While encoding and streaming live 4K 120 10-bit HDR AV1 at 80 Mbps, the game held a median 163.58 FPS across three runs with 0.00% network packet drops, 1 ms network latency, and 2.66 ms decode time. Stock running the same scene while streaming 8-bit SDR AV1 managed 153.13 FPS, dropped 0.33% of frames on the network, and decoded in 5.74 ms.
+- **Clair Obscur: Expedition 33:** Held 98.45 FPS average and 78.98 FPS 1% low, nudging past stock's 97.61 FPS and 78.40 FPS.
+- **Cyberpunk 2077 (1080p Low, standalone):** Averaged 242.71 FPS with 90.09 FPS 0.1% lows, up from 240.86 FPS and 83.42 FPS on stock.
 
-Stock Sunshine on X11 fails inside its CUDA converter whenever ten-bit frames show up. So we bypassed X11 and NvFBC completely. Our Blood Vulkan layer exports frames straight out of GPU memory over a file descriptor into our Blood NVENC encoder.
+## Live 10-Bit HDR Streaming Without X11 Capture
 
-On Blackwell silicon, 4K ten-bit HDR AV1 encodes in 1.580 ms with spatial AQ off at preset P1. HEVC Main 10 finishes in 1.589 ms. A 240 Hz frame lasts 4.17 ms, so the encoder finishes with more than half a frame left over. Running live inside Cyberpunk 2077, the bridge captured 6,100 consecutive 4K ten-bit HDR AV1 frames directly from the game's Vulkan swapchain. During our 3,000-frame benchmark run, it averaged 2.264 ms per frame while holding 157.76 FPS. That beats Stock Sunshine's eight-bit SDR NvFBC capture by three percent.
+Stock Sunshine on X11 breaks whenever 10-bit frames hit its CUDA color converter. We went around X11 and NvFBC completely. A thin Blood Vulkan layer exports frames directly out of GPU memory to a Blood NVENC encoder, which feeds our stream ring without bouncing frames through system RAM.
 
-## How Small We Made It
+On live Moonlight runs to a receiving Mac over 10-bit HDR:
 
-We wrote a custom compiler path called `tools/blood-kbuild` so Blood runs inside Linux Ring-0 kernel space with no red zone, no floating-point registers, and no libc. Then we deleted 34 dead C files and replaced 14,732 lines of unused code with 169 small Blood stubs. The resident `nvidia.ko` kernel module dropped by 106,496 bytes compared to stock. Every binary check matched: all 79 UVM symbols and all 8 modeset symbols line up cleanly, so Proton, DXVK, VKD3D-Proton, CUDA, and Vulkan run out of the box.
+- **4K 240 AV1 (100 Mbps, 10-bit HDR):** 0.00% network drops, 1 ms network latency, 2.23 ms average decode time.
+- **4K 120 HEVC Main 10 (80 Mbps, 10-bit HDR):** 0.00% network drops, 0.05% jitter drops, 1 ms network latency, 2.39 ms decode time, and 0.55 ms queue delay.
 
-The two userspace streaming binaries are tiny. The Vulkan layer weighs 119 KB and links only `libc.so.6`. The NVENC encoder weighs 219 KB and links only `libc.so.6`. Nothing else is bundled inside them. The custom kernel modules never overwrite `/lib/modules` or your boot image, and a hardware watchdog recovered from a controlled kernel panic back to stock in 26 seconds.
+The receiver log stayed completely free of HDR fallback warnings across every test.
 
-## The Honest Catch
+## Two Hours Under Load
 
-This project does not replace every byte of NVIDIA's stack. Blackwell still checks cryptographic signatures on NVIDIA's GSP firmware inside silicon, so that signed firmware stays. Our live kernel layer also keeps the prebuilt `620.70.10` RM core binary for now. Clean-room Blood replacements for the GSP RPC ring and VRAM allocator already pass simulation tests, yet they have not booted live silicon.
+Speed means nothing if the box crashes ten minutes into a session. We ran a two-hour continuous soak (7,197.82 seconds) alternating 4K 120 and 4K 240 10-bit HDR AV1 encoding while sampling kernel state every five seconds.
 
-There are two rough edges left on the streaming side. Uncapped game splash screens push frames faster than the encoder drains them, filling the socket queue and bloating capture latency until the game settles. A single-slot mailbox fixes that cleanly. Meanwhile, stock X11 Sunshine still logs seven `setpriority` warnings and refuses ten-bit HDR until our zero-copy Blood pipeline replaces its capture path.
+It drained 592,815 HDR frames (37.98 GB) with zero crashes, zero new kernel warnings, zero read errors, zero sequence gaps, and zero leaked kernel bytes (12,718,080 bytes at the start, 12,718,080 bytes at the end, slab delta 0). Hour-one to hour-two frame rate stayed flat at 116.48 to 115.86 FPS (-0.53%), p99 frametime actually tightened from 9.685 to 9.536 ms (-1.54%), and the RTX 5090 topped out at 64.2 C with a median 1.797 ms NVENC encode time.
 
-## Why It Matters
+## The Honest Tradeoffs
 
-People treat Linux GPU drivers as untouchable vendor monoliths. They are not. One RTX 5090 workstation ran faster, stuttered less, dropped zero network frames at 4K 120, and unlocked real 4K ten-bit HDR AV1 capture using a pair of tiny binaries. Every script, test, raw JSON trace, and crash-recovery guard sits out in the open. Pull the repo and check the numbers yourself at https://github.com/nullstate-io/forge-nv-blood.
+Two real limits belong on the front page.
+
+First, Blackwell checks cryptographic signatures on NVIDIA's GSP firmware inside silicon. Nobody outside NVIDIA has the signing key, so that signed firmware stays intact. We cut every dead chip archive and server subsystem around it, not the signature check itself.
+
+Second, our standalone Cyberpunk 2077 `cp2077_ian` 0.1% low dipped to 73.52 FPS against stock's 83.01 FPS (while average FPS held steady at 166.44 vs 166.17). We did not hide that run or cherry-pick it out of the table.
+
+## Check It Yourself
+
+Everything runs with zero prebuilt `.o_binary` driver blobs, full build reproducibility from NVIDIA's pinned `620.70.10` source tag, and every raw CSV, JSON trace, and verification script checked straight into the repo. Grab it at https://github.com/nullstate-io/forge-nv-blood.

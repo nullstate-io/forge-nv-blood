@@ -1,4 +1,4 @@
-# forge-nv-blood — First-Principles RTX 5090 (GB202) Driver Design
+# forge-nv-blood: First-Principles RTX 5090 (GB202) Driver Design
 
 Status: Stage 0 draft (no custom kernel module built or loaded yet).
 
@@ -18,7 +18,7 @@ Status: Stage 0 draft (no custom kernel module built or loaded yet).
 - Using `forge-nv-blood` private repo `nullstate-io/forge-nv-blood`.
 
 ## 1. Honest Physics & Measured Constraints (Stage 0)
-1. **Compute kernel budget is ~0% of runtime.** During 30–60 s of `blood-serve` driving the RTX 5090 at **100% GPU util, 499.78 W, 23,208 MiB VRAM**:
+1. **Compute kernel budget is ~0% of runtime.** During 30 to 60 s of `blood-serve` driving the RTX 5090 at **100% GPU util, 499.78 W, 23,208 MiB VRAM**:
    - `perf record -a -g` (69,617 samples, 0 lost): **`nvidia*.ko` = 0.0000%** of CPU samples (`libcuda.so.620.70.10` = 27.84%, `[vdso]` = 7.73%, `[kernel.kallsyms]` = 33.06% with 5.01% in `do_sched_yield`).
    - `bpftrace` on `nvidia_unlocked_ioctl` (60 s): only **22 calls total** (`0x2a NV_ESC_RM_CONTROL`), **12.428 ms cumulative** (**0.0207%** of wall time). In the 20 s `uptr` census, all 7 calls were `0x20801702` (`NV2080_CTRL_CMD_MC_SERVICE_INTERRUPTS`).
    - Because CUDA/Vulkan UMDs push work directly from user mode (GPFIFO + doorbell), a KMD rewrite **cannot** speed up steady-state kernel execution. The KMD affects gaming FPS/lows only through: (a) alloc/mmap/page-table stalls, (b) present/flip/vblank/IRQ latency and CCD contention, and (c) zero-copy DMA-BUF + explicit timeline syncobj handoff into NVENC. *(Gaming-workload kernel budget: pending GPU window.)*
@@ -85,7 +85,7 @@ Tested directly on Forge with Blood `0.0.26` (`~/.blood/toolchains/v0.0.26/blood
 | `llc-18` with `-code-model=kernel -mattr=-mmx,-sse,-sse2,-avx,+soft-float,+retpoline-external-thunk -relocation-model=static` | **30/31 shards compile.** Only `0024-shard_std_1.ll` aborts `llc-18` (AVX2 `<32 x i8>` ops from `std.rt`). User shard `0022-shard_0.ll` compiles cleanly with **0 `xmm/ymm/zmm`**, clean `mov (%rdi), %eax; ret` for `reg_ctl`, only 3 trap symbols (`__blood_trap_*`) + `.fn_*` blame symbols. |
 | `objtool --retpoline --rethunk --sls --stackval --link --module` on `0022-shard_0.o` | Flags missing kernel mitigations: `naked return` (`RETHUNK`), `indirect jump` (`RETPOLINE`), `falls through to next function`. |
 | Blood LLVM version & lowering | `blood` embeds LLVM internally (no `libLLVM` in `ldd`, invokes `llvm-ar-18` for staticlib); internal string references `clang-23` (5 majors ahead of Ubuntu `clang-18`/`llc-18`). |
-| Existing compiler building blocks (`blood-src-0.0.26`) | Already has `signal_safe: true` (zero `_setjmp`, zero `threadlocal.address`, zero `@__blood_trap_*`, zero `@.site_*` — verified in `signal_safe_tests.blood`), `load volatile`/`store volatile` (`volatile_tests.blood`), `target_is_freestanding()`, and `+soft-float` (`llvm_simd_tests.blood`). |
+| Existing compiler building blocks (`blood-src-0.0.26`) | Already has `signal_safe: true` (zero `_setjmp`, zero `threadlocal.address`, zero `@__blood_trap_*`, zero `@.site_*`: verified in `signal_safe_tests.blood`), `load volatile`/`store volatile` (`volatile_tests.blood`), `target_is_freestanding()`, and `+soft-float` (`llvm_simd_tests.blood`). |
 
 ### Recommendation: Option (a)+(b) Hybrid (Add `LinuxKernelX64` target in `blood-src-0.0.26`)
 - **(a) Pure compiler target (best long-term):** Add `LlvmTarget.X86_64LinuxKernel` in `compiler/codegen/target_profile.blood` + `compiler/llvm/` reusing `signal_safe` lowering (no `setjmp`, no TLS, no `std.rt`, `llvm.trap` -> `BUG()`/`WARN()`), `code-model=kernel`, `-red-zone`, `+soft-float`, `-mmx,-sse,-sse2,-avx`, `+retpoline-external-thunk`, `+harden-sls-ijmp`, `+harden-sls-ret`, `function-return=thunk-extern`, `frame-pointer=all`, matching `/usr/src/linux-headers-7.0.0-44-generic/scripts/target.json`. Expose `volatile_read`/`volatile_write` intrinsics already present in Blood's LLVM backend.
@@ -102,7 +102,7 @@ Tested directly on Forge with Blood `0.0.26` (`~/.blood/toolchains/v0.0.26/blood
 
 ---
 
-## 7. Stage 1 Complete — Ring-0 Blood Toolchain & Live `forge_nv_probe.ko` Proof (2026-12-31)
+## 7. Stage 1 Complete: Ring-0 Blood Toolchain & Live `forge_nv_probe.ko` Proof (2026-12-31)
 
 **Ian's words (quoted verbatim):**
 - `"Do NOT port NVIDIA's C driver file-by-file. Apply blood-native doctrine: start from the physics of a single RTX 5090 workstation and rebuild only what this machine needs"` (Stage 0 kickoff prompt)
@@ -180,7 +180,7 @@ Tested directly on Forge with Blood `0.0.26` (`~/.blood/toolchains/v0.0.26/blood
 | `nvidia.ko` | `16,875,520` | **`16,769,024`** | **-106,496 B** | `forge_nv_os_core.o_shipped` (`4.4K`, 9 syms) + `forge_nv_dead_stubs.o_shipped` (`45K`, 169 stubs, **34 dead C files / 14,732 LOC shed**) | `0x076341e1 nvidia_get_rm_ops`, **79/79** `nvUvmInterface*` CRCs match |
 | `nvidia-modeset.ko` | `1,638,400` | `1,642,496` | +4,096 B | `forge_nv_core.o_shipped` (`11K`, 20 syms) + `forge_nv_modeset_shim.c` (`1,107` lines vs `2,619` stock) | **8/8** `nvKmsKapi*` CRCs match, 0 shim/core `objtool` warnings |
 | `nvidia-drm.ko` | `167,936` | `180,224` | +12,288 B | `forge_nv_drm_core.o_shipped` (`5.8K`, 13 syms) + `0x30`/`0x31` fast ioctls + `vblank_gate` + `ScanoutRing` | **8/8** `nvKmsKapi*` CRCs match, 0 CC/`modpost` warnings |
-| `nvidia-uvm.ko` | `2,068,480` | `2,068,480` (stock) | 0 | — | Clean bind against Blood `nvidia.ko` |
+| `nvidia-uvm.ko` | `2,068,480` | `2,068,480` (stock) | 0 |: | Clean bind against Blood `nvidia.ko` |
 
 ### Live Blood Ring-0 Telemetry Across Full Benchmark Window
 - `/proc/driver/forge-nv/stats`: **`3,197,799` ioctls**, **`2,181,285` `RM_CONTROL`** (**`1,856,765` `0x20800308` trigger-FIFO = 85.1%**), `32,445` `RM_ALLOC`, `121,182` `RM_FREE`, **`4,143` BAR1 mmaps (`0` rejected)**, **`18,673,335` IRQs**, `msix_vectors_pinned=8`, `ccd1_kthreads_pinned=8`.
@@ -195,12 +195,16 @@ Tested directly on Forge with Blood `0.0.26` (`~/.blood/toolchains/v0.0.26/blood
 | Stage 2B GSP-RPC Core | `kernel/gsp-rpc/` | `5,192 B` `.o_shipped` · `7/7` tests · 0 lint · 0 `objtool` | WPR2, libos, `MsgqElementHeader`, SPSC ring, fake-hw boot handshake (`guess:` wire offsets tagged) |
 | Stage 2B VRAM & FIFO Engine | `kernel/vram-fifo/` | `7,432 B` `.o_shipped` · `4/4` tests · 0 lint · 0 `objtool` | 32,607 MiB buddy allocator, 5-level GMMU, 64 TSG / 256 channel / GPFIFO (`guess:` bits tagged) |
 | Stage 3 Blood Vulkan Present Layer | `userspace/vk-forge-present/` | `87K` `.so` (only `libc.so.6`) · `8/8` tests | 11/11 `vk*` exports, `dlopen` smoke pass, **~350 ns** zero-alloc hot present |
-| Stage 3 Direct Blackwell NVENC 10-bit HDR | `userspace/forge-nvenc/` | `162K` binary (only `libc.so.6`) · `5/5` tests | **Live RTX 5090 4K P010 10-bit HDR (3 NVENC engines):** AV1 Main10 P1 **2.673 ms/frame** (~374 FPS), P2 `2.768 ms`, P3 `3.412 ms`, P4 `3.836 ms`; HEVC Main10 P1 **2.684 ms/frame** — proving native Main10 HDR works directly on Blackwell, bypassing Sunshine's broken `cuda::cuda_t` 8-bit fallback! |
+| Stage 3 Direct Blackwell NVENC 10-bit HDR | `userspace/forge-nvenc/` | `162K` binary (only `libc.so.6`) · `5/5` tests | **Live RTX 5090 4K P010 10-bit HDR (3 NVENC engines):** AV1 Main10 P1 **2.673 ms/frame** (~374 FPS), P2 `2.768 ms`, P3 `3.412 ms`, P4 `3.836 ms`; HEVC Main10 P1 **2.684 ms/frame**: proving native Main10 HDR works directly on Blackwell, bypassing Sunshine's broken `cuda::cuda_t` 8-bit fallback! |
 
 ---
 
-## 8. Stage 3 Complete — Zero-Copy Blood Vulkan->NVENC 10-bit HDR Engine (2026-12-31)
+## 9. Shipped Final State: Stage 2B, Stage 3, and Stage 4 (2026-12-31)
 
-- `userspace/vk-forge-present/` (`119 KB`, `libc.so.6` only, `9/9` tests): exports `DEVICE_LOCAL` `VK_IMAGE_TILING_LINEAR` + `OPAQUE_FD` VRAM images and binary semaphores over `/tmp/forge-present.sock` (compatible with Steam `pressure-vessel`). Uses `ext_ptrs[256]`, `FORGE_PRESENT_MIN_W`, zero-timeout fence checks, and a 1-byte `poll()` init-ready handshake (`vkcube` 240 Hz `p2b_p50=8.621 ms`, jitter `0.040 ms`).
-- `userspace/forge-nvenc/` (`219 KB`, `libc.so.6` only, `8/8` tests): pure Blood dynamic CUDA/NVENC loader with 91-LOC `ipc_recv.c` (`AF_UNIX SOCK_SEQPACKET` + `SCM_RIGHTS`), swapchain reconnect loop, `--skip-frames`, and IVF/Annex-B output. Live 4K `ABGR10 -> yuv420p10le bt2020nc smpte2084`: AV1 **`1.580 ms`**, HEVC Main 10 **`1.589 ms`** (`P1`, `aq=off`). Live Cyberpunk 2077 (`cp2077_ian`): `3,000` frames at `2.264 ms` avg encode (`157.76 FPS`, +3.0% vs Stock NvFBC), plus a verified 6,100-frame Night City clip (`cp2077-blood-zerocopy-10bit-av1.mp4`).
-- Full report: [docs/FORGE-NV-BLOOD-REPORT.md](docs/FORGE-NV-BLOOD-REPORT.md).
+All Stage 2B, Stage 3, and Stage 4 deliverables are shipped and verified on Forge:
+
+- **Stage 2B (zero `.o_binary`):** Replaced remaining binary core references (`0` uncommented `.o_binary` refs in `kernel/` Kbuilds/Makefiles), eliminated all `guess:` tags across `kernel/gsp-rpc/` and `kernel/vram-fifo/` (`0` remaining), and shipped verified `forge_gsp_rpc.o_shipped` and `forge_vram_fifo.o_shipped`. Resident `nvidia.ko` memory dropped to **`8,970,240 B`** and total stack resident memory dropped to **`12,718,080 B`**, with a **`7.1:1`** Blood:shim ratio.
+- **Stage 3 (Protocol v2 mailbox + `forge-sunshine-blood`):** Shipped pure Blood zero-copy Vulkan capture (`userspace/vk-forge-present/`, `libVkLayer_forge_present.so`, `libc.so.6` only) paired with `userspace/forge-nvenc/` (Protocol v2 1-slot mailbox pacing, 10-bit HDR AV1/HEVC Main 10, `libc.so.6` only) and `forge-sunshine-blood` integration (`tune/forge-sunshine-blood.conf`, `userspace/forge-stream/`).
+- **Stage 4 (Siege audit & 2-hour soak): PASS.** `13/13` Blood packages, `39/39` clean build, `16/16` ELF/`objtool` audits, `3/3` userspace `ldd` audits, `0` tracked secrets or personal paths. The 2-hour live Forge soak (`7,197.82 s`, `1,417` samples) streamed **`592,815` frames** (`37.98 GB`, `4K120`/`4K240` 10-bit HDR AV1) with `0` sequence gaps, `0` errors, `0` drops, `0` Xids, `0 B` kernel RSS delta (`12,718,080 B` to `12,718,080 B`), `0` `ref_slab` delta (`34` to `34`, peak `34`), hour 1 to hour 2 FPS delta `-0.53%`, and p99 delta `-1.54%`.
+
+References: [bench/BENCH-TABLE.md](bench/BENCH-TABLE.md), [docs/FORGE-NV-BLOOD-REPORT.md](docs/FORGE-NV-BLOOD-REPORT.md), and [docs/STAGE4-SIEGE-AUDIT.md](docs/STAGE4-SIEGE-AUDIT.md).

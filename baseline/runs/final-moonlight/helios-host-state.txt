@@ -1,0 +1,30 @@
+Thu Dec 31 20:48:23 UTC 2026
+ 0:48  up 4 days,  4:53, 1 user, load averages: 5.29 3.88 4.39
+The system has 103079215104 (6291456 pages with a page size of 16384).
+
+Stats: 
+Pages free: 2027090 
+Pages purgeable: 129847 
+Pages purged: 219774392 
+
+Swap I/O:
+Swapins: 15107191 
+Swapouts: 22389095 
+
+Page Q counts:
+Pages active: 1676652 
+Pages inactive: 1537238 
+Pages speculative: 141950 
+Pages throttled: 0 
+Pages wired down: 617280 
+
+Compressor Stats:
+Pages used by compressor: 234646 
+Pages decompressed: 374595418 
+Pages compressed: 584731758 
+
+File I/O:
+Pageins: 1196450951 
+Pageouts: 369269 
+
+System-wide memory free percentage: 85%

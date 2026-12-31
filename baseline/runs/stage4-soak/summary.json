@@ -1,0 +1,98 @@
+{
+  "verdict": "PASS",
+  "reasons": [],
+  "sample_count": 1417,
+  "duration_s": 7197.82,
+  "thresholds": {
+    "max_vram_slope_mib_hr": 10.0,
+    "max_slab_delta": 4,
+    "max_kernel_rss_delta_bytes": 65536,
+    "max_fps_drop_pct": 5.0,
+    "max_p99_regression_pct": 5.0,
+    "allow_dmesg_delta": 0
+  },
+  "leaks": {
+    "vram_slope_mib_hr": -533.44,
+    "vram_start_mib": 1139.0,
+    "vram_end_mib": 8580.0,
+    "kmalloc_slope_mib_hr": 3.634,
+    "ref_slab_used_start": 34,
+    "ref_slab_used_end": 34,
+    "ref_slab_used_delta": 0,
+    "ref_slab_peak": 34,
+    "kernel_rss_start_bytes": 12718080,
+    "kernel_rss_end_bytes": 12718080,
+    "kernel_rss_delta_bytes": 0
+  },
+  "dmesg": {
+    "source": "sudo-dmesg",
+    "warn_delta": 0,
+    "critical_delta": 0,
+    "last_critical": []
+  },
+  "gpu": {
+    "temp_c": {
+      "n": 1417,
+      "min": 45.06,
+      "median": 58.83,
+      "mean": 56.743,
+      "max": 64.2,
+      "p99": 63.21
+    },
+    "power_w": {
+      "n": 1417,
+      "min": 42.19,
+      "median": 357.54,
+      "mean": 279.068,
+      "max": 412.68,
+      "p99": 402.731
+    },
+    "clock_gr_mhz": {
+      "n": 1417,
+      "min": 652.0,
+      "median": 2902.0,
+      "mean": 2696.351,
+      "max": 2962.0,
+      "p99": 2962.0
+    }
+  },
+  "nvenc": {
+    "encode_avg_ms": {
+      "n": 1412,
+      "min": 1.581,
+      "median": 1.797,
+      "mean": 1.879,
+      "max": 5.244,
+      "p99": 4.477
+    },
+    "p2b_p99_ms": {
+      "n": 1412,
+      "min": 2.322,
+      "median": 7.819,
+      "mean": 7.758,
+      "max": 12.681,
+      "p99": 10.355
+    },
+    "frames_overwritten_last": 1,
+    "frames_skipped_pace_last": 10
+  },
+  "phase_comparison": {
+    "source_rows": 67,
+    "hour1_avg_fps": 116.48,
+    "hour2_avg_fps": 115.86,
+    "hour1_p99_ms": 9.685,
+    "hour2_p99_ms": 9.536,
+    "fps_change_pct": -0.53,
+    "p99_change_pct": -1.54
+  },
+  "dry_run": false,
+  "interrupted": false,
+  "skip_moonlight": true,
+  "phase1_mode": "4K120_10bit_HDR_AV1",
+  "phase2_mode": "4K240_10bit_HDR_AV1",
+  "split_min": 60.0,
+  "interval_s": 5.0,
+  "started_at": "2026-12-31T18:44:09.353430+00:00",
+  "finished_at": "2026-12-31T20:44:09.358741+00:00",
+  "samples_jsonl": "baseline/runs/stage4-soak/samples.jsonl"
+}

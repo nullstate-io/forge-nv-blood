@@ -1,0 +1,79 @@
+{
+  "label": "stage2b-smoke",
+  "timestamp": "2026-12-31T17:05:26.970030+00:00",
+  "display": {
+    "refresh_rate_raw": "240.004 Hz",
+    "refresh_rate_hz": 240.004,
+    "color_space": "1",
+    "color_range": "1"
+  },
+  "profiles": {
+    "cp2077_ian": {
+      "n_measured": 1,
+      "avg_fps": {
+        "min": 174.81,
+        "median": 174.81,
+        "max": 174.81
+      },
+      "low_1pct_fps": {
+        "min": 112.8,
+        "median": 112.8,
+        "max": 112.8
+      },
+      "low_01pct_fps": {
+        "min": 72.58,
+        "median": 72.58,
+        "max": 72.58
+      },
+      "frametime_median_ms": {
+        "min": 5.693,
+        "median": 5.693,
+        "max": 5.693
+      },
+      "frametime_p99_ms": {
+        "min": 7.924,
+        "median": 7.924,
+        "max": 7.924
+      },
+      "frametime_p999_ms": {
+        "min": 9.37,
+        "median": 9.37,
+        "max": 9.37
+      },
+      "max_fps_est": {
+        "min": 1597.44,
+        "median": 1597.44,
+        "max": 1597.44
+      },
+      "clock_gr_mhz": {
+        "min": 2872.0,
+        "median": 2872.0,
+        "max": 2872.0
+      },
+      "power_w": {
+        "min": 437.27,
+        "median": 437.27,
+        "max": 437.27
+      },
+      "pcie_gen": {
+        "min": 5.0,
+        "median": 5.0,
+        "max": 5.0
+      },
+      "util_gpu": {
+        "min": 90.0,
+        "median": 90.0,
+        "max": 90.0
+      },
+      "enc_util": {
+        "min": 0.0,
+        "median": 0.0,
+        "max": 0.0
+      },
+      "throttle_reasons": [
+        "0x0000000000000400"
+      ],
+      "assertions": {}
+    }
+  }
+}

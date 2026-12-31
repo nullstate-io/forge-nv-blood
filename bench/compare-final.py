@@ -158,6 +158,8 @@ def load_doom_metrics(runs_dir: Path, labels: list[str], doom_dir: Path | None) 
             continue
         entries: list[dict[str, Any]] = []
         for jf in sorted(lbl_doom_dir.rglob("benchmark-*.json")):
+            if any(part.startswith("warmup-") for part in jf.relative_to(lbl_doom_dir).parts):
+                continue
             parsed = parse_doom_json(jf)
             if parsed:
                 entries.append(parsed)
@@ -374,19 +376,19 @@ def render_markdown(
                 p = aggs[lbl].get("profiles", {}).get(pid)
                 if not p:
                     continue
-                avg_fps = p.get("avg_fps", {}).get("median")
+                avg_fps = (p.get("avg_fps") if isinstance(p.get("avg_fps"), dict) else {}).get("median")
                 d_avg = "baseline" if lbl == base_lbl else _delta_pct(base_fps, avg_fps)
                 lines.append(
                     "| " + " | ".join([
                         f"`{pid}`",
                         f"`{lbl}`",
                         _fmt(avg_fps),
-                        _fmt(p.get("low_1pct_fps", {}).get("median")),
-                        _fmt(p.get("low_01pct_fps", {}).get("median")),
-                        _fmt(p.get("frametime_p99_ms", {}).get("median"), 3),
-                        _fmt(p.get("frametime_p999_ms", {}).get("median"), 3),
+                        _fmt((p.get("low_1pct_fps") if isinstance(p.get("low_1pct_fps"), dict) else {}).get("median")),
+                        _fmt((p.get("low_01pct_fps") if isinstance(p.get("low_01pct_fps"), dict) else {}).get("median")),
+                        _fmt((p.get("frametime_p99_ms") if isinstance(p.get("frametime_p99_ms"), dict) else {}).get("median"), 3),
+                        _fmt((p.get("frametime_p999_ms") if isinstance(p.get("frametime_p999_ms"), dict) else {}).get("median"), 3),
                         d_avg,
-                        _fmt(p.get("power_w", {}).get("median"), 1),
+                        _fmt((p.get("power_w") if isinstance(p.get("power_w"), dict) else {}).get("median"), 1),
                     ]) + " |"
                 )
     lines.append("")

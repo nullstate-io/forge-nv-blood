@@ -1,0 +1,12 @@
+{
+  "label": "final",
+  "profile": "cp2077_1080p_low",
+  "tag": "run-2",
+  "display": {
+    "refresh_rate_raw": "240.004 Hz",
+    "refresh_rate_hz": 240.004,
+    "color_space": "1",
+    "color_range": "1"
+  },
+  "timestamp": "2026-12-31T17:32:55.404996+00:00"
+}

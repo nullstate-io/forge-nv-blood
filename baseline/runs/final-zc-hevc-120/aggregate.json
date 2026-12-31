@@ -1,0 +1,79 @@
+{
+  "label": "final-zc-hevc-120",
+  "timestamp": "2026-12-31T17:49:54.700546+00:00",
+  "display": {
+    "refresh_rate_raw": "240.004 Hz",
+    "refresh_rate_hz": 240.004,
+    "color_space": "1",
+    "color_range": "1"
+  },
+  "profiles": {
+    "cp2077_ian": {
+      "n_measured": 1,
+      "avg_fps": {
+        "min": 154.23,
+        "median": 154.23,
+        "max": 154.23
+      },
+      "low_1pct_fps": {
+        "min": 106.77,
+        "median": 106.77,
+        "max": 106.77
+      },
+      "low_01pct_fps": {
+        "min": 83.95,
+        "median": 83.95,
+        "max": 83.95
+      },
+      "frametime_median_ms": {
+        "min": 6.345,
+        "median": 6.345,
+        "max": 6.345
+      },
+      "frametime_p99_ms": {
+        "min": 8.776,
+        "median": 8.776,
+        "max": 8.776
+      },
+      "frametime_p999_ms": {
+        "min": 9.871,
+        "median": 9.871,
+        "max": 9.871
+      },
+      "max_fps_est": {
+        "min": 1647.45,
+        "median": 1647.45,
+        "max": 1647.45
+      },
+      "clock_gr_mhz": {
+        "min": 2872.0,
+        "median": 2872.0,
+        "max": 2872.0
+      },
+      "power_w": {
+        "min": 411.67,
+        "median": 411.67,
+        "max": 411.67
+      },
+      "pcie_gen": {
+        "min": 5.0,
+        "median": 5.0,
+        "max": 5.0
+      },
+      "util_gpu": {
+        "min": 86.0,
+        "median": 86.0,
+        "max": 86.0
+      },
+      "enc_util": {
+        "min": 17.0,
+        "median": 17.0,
+        "max": 17.0
+      },
+      "throttle_reasons": [
+        "0x0000000000000400"
+      ],
+      "assertions": {}
+    }
+  }
+}

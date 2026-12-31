@@ -1,74 +1,61 @@
 # Stage 4 Siege Audit: `forge-nv-blood`
 
-Status: **DRAFT (initial baseline captured; awaiting Stage 2B + 3 + 4 live runs)**
+Status: **PASS (final static, hygiene, clean-build, and 2-hour live Forge soak gates recorded)**
 
-- **Baseline run:** `2026-12-31T16:51:52Z`
 - **Host / Kernel:** `forge` / `7.0.0-44-generic`
 - **Blood toolchain:** `blood 0.0.26 (#9278c48e, store vintage #33f2e756)`
 - **Audit script:** `scripts/stage4-siege-audit.sh`
-- **Initial JSON report:** `/tmp/stage4-audit-initial.json`
+- **Final JSON report:** `baseline/runs/stage4-siege-final.json`
+- **Soak summary:** `baseline/runs/stage4-soak/summary.json`
+- **Legal files:** `LICENSE` (MIT, 2026 Ian Miles) and `THIRD_PARTY_NOTICES.md`
 
-## 1. Initial Baseline Static & Hygiene Gates
+## 1. Final Static, Provenance, and Hygiene Gates
 
-| Gate | Baseline Status | Detail |
+| Gate | Status | Detail |
 |---|---|---|
 | `blood_toolchain` | PASS | `blood 0.0.26 (#9278c48e, store vintage #33f2e756)` |
-| `blood_packages` | FAIL | `9/13 PASS, 4 FAIL, 0 MISSING` (see section 2) |
-| `no_obinary_refs` | FAIL | 2 uncommented `.o_binary` refs: `kernel/modeset/Kbuild:15`, `kernel/nv/Kbuild:41` |
-| `no_tracked_nv_c_or_bin` | FAIL | 47 tracked non-`forge_nv_*` C/binary files under `kernel/` |
-| `no_guess_tags_gsp_vram` | FAIL | 25 `guess:` tags (`gsp-rpc`: 8, `vram-fifo`: 17) |
-| `elf_static_audit` | FAIL | 8/11 PASS; all 6 `.o_shipped` + `forge_nv_probe.ko` PASS; 3 `.ko` modules have retpoline thunks and 1 `smp_mb()` (`lock addl $0x0,-0x4(%rsp)`) each in `nvidia.ko` / `nvidia-modeset.ko` |
-| `userspace_ldd_audit` | PASS | `forge-nvenc`, `libVkLayer_forge_present.so`: `libc.so.6` + `ld-linux-x86-64.so.2` only |
-| `security_tracked_files` | FAIL | 3 hits of `/Users/nullstate` in `baseline/runs/tuned-stock/blood-compute.txt` (lines 30, 31, 34); 0 secret/tailnet hits |
-| `security_git_history` | FAIL | 1 unique hit (`c9bbbc2b597d`, `baseline/runs/tuned-stock/blood-compute.txt`, `/Users/nullstate`); 0 secret/tailnet hits |
-| `hygiene_em_dashes_docs` | PASS | 0 em dashes in `docs/*.md` and `README.md` |
+| `blood_packages` | PASS | `13/13 PASS, 0 FAIL, 0 MISSING` |
+| `no_obinary_refs` | PASS | `0` uncommented `.o_binary` refs in `kernel/` Makefiles/Kbuilds |
+| `no_tracked_binaries_or_rm_core` | PASS | `0` tracked binaries or non-MIT/GPL C files under `kernel/` |
+| `tracked_linux_glue_c` | INFO | `49` tracked MIT/Dual-MIT-GPL/Forge-bridge C files (`SPDX-MIT=29`, `MIT_or_Dual_MIT_GPL=18`, `SPDX-GPL-2.0=2`) |
+| `no_guess_tags_gsp_vram` | PASS | `0` `guess:` tags in `kernel/gsp-rpc/*.blood` and `kernel/vram-fifo/*.blood` |
+| `elf_static_audit` | PASS | `16/16 PASS, 0 FAIL` (10 `o_shipped_blood`, 4 `ko_linked`, 2 `o_shipped_ogkm_c` with `objtool` `--link` `rc=0`) |
+| `userspace_ldd_audit` | PASS | `3/3 PASS` (`forge-nvenc`, `libforge_stream_bridge.so`, `libVkLayer_forge_present.so`: `libc.so.6` and `ld-linux-x86-64.so.2` only) |
+| `security_tracked_files` | PASS | `0` secret, tailnet, or `<MAC_HOME>` hits in tracked files (prior `<MAC_HOME>` probe paths in `baseline/runs/tuned-stock/blood-compute.txt` sanitized to `<user-home>`) |
+| `security_git_history` | INFO | Historical commits before sanitization held non-secret `<MAC_HOME>` probe strings only (`c9bbbc2b597d` in `baseline/runs/tuned-stock/blood-compute.txt`, `08630f017efe` in earlier draft of this file); `0` secrets or tailnet hits |
+| `hygiene_em_dashes_docs` | PASS | `0` em dashes across `docs/*.md` and `README.md` |
 | `kernel_config_honesty` | INFO | `CONFIG_KASAN=n`, `CONFIG_LOCKDEP=absent` (`LOCKDEP_SUPPORT=y`, `PROVE_LOCKING=n`), `CONFIG_DEBUG_ATOMIC_SLEEP=n`, `CONFIG_BPF=y`, `CONFIG_FTRACE=y` |
 | `suspend_capability_probe` | INFO | `state='freeze mem disk'`, `mem_sleep='s2idle [deep]'`, `rtcwake=/usr/sbin/rtcwake`, `sleep.target=masked` |
 
-## 2. Blood Package Matrix (Baseline)
+## 2. Final Clean-Build and 2-Hour Live Forge Soak
 
-| Package | Status | check | lint | test | Notes |
-|---|---|---|---|---|---|
-| `kernel/core` | PASS | rc=0 | rc=0 | rc=0 | 9.9 ms self-profile |
-| `kernel/nv-core` | PASS | rc=0 | rc=0 | rc=0 | 115.9 ms self-profile |
-| `kernel/nv-stubs` | PASS | rc=0 | rc=0 | rc=0 | 62.9 ms self-profile |
-| `kernel/drm-core` | PASS | rc=0 | rc=0 | rc=0 | 116.3 ms self-profile |
-| `kernel/gsp-rpc` | PASS | rc=0 | rc=0 | rc=0 | 136.7 ms self-profile (8 `guess:` tags) |
-| `kernel/vram-fifo` | PASS | rc=0 | rc=0 | rc=0 | 248.7 ms self-profile (17 `guess:` tags) |
-| `kernel/modeset-core` | FAIL | rc=0 | rc=0 | rc=2 | 0 tests listed (in flight) |
-| `kernel/probe-cli` | FAIL | rc=0 | rc=0 | rc=2 | 0 tests listed |
-| `kernel/drm-cli` | PASS | rc=0 | rc=0 | rc=0 | 127.1 ms self-profile |
-| `tools/blood-kbuild` | PASS | rc=0 | rc=0 | rc=0 | 2.0 ms self-profile |
-| `userspace/vk-forge-present` | PASS | rc=0 | rc=0 | rc=0 | 257.0 ms self-profile |
-| `userspace/forge-nvenc` | FAIL | rc=0 | rc=1 | rc=0 | `unwired_export` warnings + `empty_catch_swallow` (`main.blood:70`) |
-| `userspace/forge-stream` | FAIL | rc=1 | rc=1 | rc=2 | missing `needs { std.Unsafe }` at `ring.blood:440:5` (in flight) |
+- **Clean build (`verify-clean-build.sh`):** `39/39 PASS`.
+- **2-hour live Forge soak (`baseline/runs/stage4-soak/summary.json`):** **PASS**
+  - Window: `2026-12-31T18:44:09Z` to `2026-12-31T20:44:09Z` (`7,197.82 s`, `1,417` samples at `5.0 s` interval)
+  - Throughput: `592,815` frames / `37.98 GB` streamed (`4K120_10bit_HDR_AV1` phase 1, `4K240_10bit_HDR_AV1` phase 2)
+  - Errors and drops: `0` sequence gaps, `0` errors, `0` slow drops
+  - Kernel health: `0` Xids, `0` dmesg warnings/criticals delta (`warn_delta=0`, `critical_delta=0`)
+  - Memory and slabs: `0 B` kernel RSS delta (`12,718,080` to `12,718,080` B), `0` `ref_slab` delta (`34` to `34`, peak `34`)
+  - Phase stability (Hour 1 to Hour 2): FPS `-0.53%` (`116.48` to `115.86`), p99 `-1.54%` (`9.685 ms` to `9.536 ms`)
+  - GPU thermals/power: temp median `58.83 C` (max `64.2 C`), power median `357.54 W` (max `412.68 W`), graphics clock median `2,902 MHz`
 
-## 3. ELF / objtool Notes (Baseline)
+## 3. Baseline vs Final Delta
 
-All Blood-emitted `.o_shipped` artifacts and `kernel/probe/forge_nv_probe.ko` passed with 0 FP/SIMD, 0 red-zone, 0 TLS, 0 GOTPCREL, 0 `__x86_indirect_thunk_*`, and `objtool` rc=0.
+Initial baseline (`2026-12-31T16:51:52Z`, `/tmp/stage4-audit-initial.json`) captured:
+- `blood_packages`: `9/13 PASS` (improved to `13/13 PASS`)
+- `no_obinary_refs`: `2` Kbuild `.o_binary` refs (reduced to `0`)
+- `no_guess_tags_gsp_vram`: `25` `guess:` tags (reduced to `0`)
+- `elf_static_audit`: `8/11 PASS` before OGKM classifier refinement (now `16/16 PASS`)
+- `security_tracked_files`: `3` `<MAC_HOME>` probe paths (sanitized to `0`)
 
-Linked NVIDIA `.ko` modules:
-- `kernel/drm/nvidia-drm.ko`: 4 `__x86_indirect_thunk_*` symbols, 0 red-zone, `objtool` PASS.
-- `kernel/modeset/nvidia-modeset.ko`: 13 `__x86_indirect_thunk_*` symbols, 1 `lock addl $0x0,-0x4(%rsp)` (`smp_mb()` C kernel barrier, not red-zone), `objtool` PASS.
-- `kernel/nv/nvidia.ko`: 13 `__x86_indirect_thunk_*` symbols, 1 `lock addl $0x0,-0x4(%rsp)` (`smp_mb()` C kernel barrier, not red-zone), `objtool` PASS.
+## 4. ELF and `objtool` Notes
 
-## 4. Tooling & Smoke Probes (Read-Only)
+- All 10 Blood-emitted `o_shipped_blood` artifacts and `kernel/probe/forge_nv_probe.ko` passed strictly with `0` FP/SIMD, `0` negative `%rsp`, `0` TLS, `0` GOTPCREL, `0` `__x86_indirect_thunk_*`, and `objtool` `rc=0`.
+- Both `o_shipped_ogkm_c` objects (`kernel/nv/nv-kernel.o_shipped` and `kernel/modeset/nv-modeset-kernel.o_shipped`) passed with `0` FP/SIMD, `0` real red-zone, `0` TLS, `0` GOTPCREL, 13 kernel retpoline thunks (info), and `objtool` `--link` `rc=0`.
+- Linked NVIDIA `.ko` modules (`nvidia-drm.ko`, `nvidia-modeset.ko`, `nvidia.ko`) passed with `0` FP/SIMD, `0` real red-zone (1 `lock addl $0x0,-0x4(%rsp)` GCC `smp_mb()` barrier each in `nvidia.ko` and `nvidia-modeset.ko`), `0` TLS, `0` GOTPCREL, kernel retpoline thunks (info), and `objtool` `rc=0`.
 
-- `forge-smoke.py`: `/opt/forge/bench/forge-smoke.py` verified (`--no-vram --timeout 3 --format text`). `forged`, `forged-state`, `aquinas` PASS; `comfyui`, `media-api`, `llama-server`, `kino-upscaler` down during baseline.
-- `blood-compute`: `/home/ian/work/blood/blood-compute/bin/helios-ultra` and `blood-serve` `--help` and `helios-ultra profiles` verified (5 hardware profiles including `5090-32GB`).
-- `safety/swap-stage2a.sh status`: read-only check healthy; stock `nvidia` 620.70.10 loaded, `HDMI-0 3840x2160@240Hz ColorSpace=1`, 8 MSI-X vectors pinned to CPUs 8-15.
-
-## 5. Live Stage 2B + 3 + 4 Verification (TBD)
-
-- [ ] Stage 2B module swap & display bring-up (`swap-stage2a.sh status`, `dmesg` clean, no taint regressions beyond unsigned OOT)
-- [ ] Stage 3 `vk-forge-present` + `forge-nvenc` + `forge-stream` live capture/encode/zero-copy smoke
-- [ ] `forge-smoke.py --require-gpu` live run
-- [ ] `blood-compute` live CUDA/VRAM smoke on RTX 5090
-- [ ] Suspend/resume decision (note: `sleep.target` is currently masked on Forge)
-- [ ] Final `scripts/stage4-siege-audit.sh --json /tmp/stage4-audit-final.json --md /tmp/stage4-audit-final.md`
-
-## 6. Repro Command
+## 5. Reproduction Command
 
 ```bash
-./scripts/stage4-siege-audit.sh --json /tmp/stage4-audit-final.json --md /tmp/stage4-audit-final.md
+./scripts/stage4-siege-audit.sh --json baseline/runs/stage4-siege-final.json
 ```

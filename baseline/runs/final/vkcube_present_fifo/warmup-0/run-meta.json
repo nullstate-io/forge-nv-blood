@@ -1,0 +1,12 @@
+{
+  "label": "final",
+  "profile": "vkcube_present_fifo",
+  "tag": "warmup-0",
+  "display": {
+    "refresh_rate_raw": "240.004 Hz",
+    "refresh_rate_hz": 240.004,
+    "color_space": "1",
+    "color_range": "1"
+  },
+  "timestamp": "2026-12-31T17:38:04.955334+00:00"
+}

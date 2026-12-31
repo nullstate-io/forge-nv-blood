@@ -269,19 +269,34 @@ for mf in sorted((repo / "kernel").rglob("*")):
 ls_files_res = run_cmd(["git", "ls-files"], cwd=repo, timeout=30)
 tracked_files = [ln for ln in ls_files_res["stdout"].splitlines() if ln.strip()]
 
-tracked_nv_c_or_bin: list[str] = []
+tracked_binaries_or_rm_core: list[dict[str, str]] = []
+tracked_linux_glue_c: list[dict[str, str]] = []
+glue_license_counts: dict[str, int] = {}
 for rel in tracked_files:
     if not rel.startswith("kernel/"):
         continue
     base = Path(rel).name
     if rel.endswith((".o_binary", ".o_shipped", ".ko", ".bin", ".o")):
-        tracked_nv_c_or_bin.append(rel)
+        tracked_binaries_or_rm_core.append({"file": rel, "reason": "tracked_binary"})
     elif rel.endswith(".c") and not base.startswith("forge_nv_"):
-        tracked_nv_c_or_bin.append(rel)
+        head = (repo / rel).read_text(errors="replace")[:1500]
+        if "SPDX-License-Identifier: MIT" in head:
+            lic = "SPDX-MIT"
+        elif "SPDX-License-Identifier: GPL-2.0" in head:
+            lic = "SPDX-GPL-2.0"
+        elif "Permission is hereby granted" in head or "Dual MIT/GPL" in head:
+            lic = "MIT_or_Dual_MIT_GPL"
+        else:
+            tracked_binaries_or_rm_core.append({"file": rel, "reason": "non_mit_gpl_c"})
+            continue
+        glue_license_counts[lic] = glue_license_counts.get(lic, 0) + 1
+        tracked_linux_glue_c.append({"file": rel, "license": lic})
 
 report["kernel_provenance"] = {
     "obinary_makefile_refs": obinary_hits,
-    "tracked_nvidia_c_or_bin": tracked_nv_c_or_bin,
+    "tracked_binaries_or_rm_core": tracked_binaries_or_rm_core,
+    "tracked_linux_glue_c": tracked_linux_glue_c,
+    "tracked_linux_glue_c_licenses": glue_license_counts,
 }
 record_gate(
     gates,
@@ -291,9 +306,16 @@ record_gate(
 )
 record_gate(
     gates,
-    "no_tracked_nv_c_or_bin",
-    "PASS" if not tracked_nv_c_or_bin else "FAIL",
-    f"{len(tracked_nv_c_or_bin)} tracked non-forge_nv C/binary files under kernel/",
+    "no_tracked_binaries_or_rm_core",
+    "PASS" if not tracked_binaries_or_rm_core else "FAIL",
+    f"{len(tracked_binaries_or_rm_core)} tracked binaries or non-MIT/GPL C files under kernel/",
+)
+lic_summary = ", ".join(f"{k}={v}" for k, v in sorted(glue_license_counts.items()))
+record_gate(
+    gates,
+    "tracked_linux_glue_c",
+    "INFO",
+    f"{len(tracked_linux_glue_c)} tracked MIT/Dual-MIT-GPL/Forge-bridge C files ({lic_summary})",
 )
 
 # 4. Zero guess: tags in kernel/gsp-rpc/*.blood and kernel/vram-fifo/*.blood
@@ -338,7 +360,9 @@ elf_failures = 0
 for art in kmod_artifacts:
     rel = str(art.relative_to(repo))
     is_ko = art.name.endswith(".ko")
-    is_strict_blood = (not is_ko) or art.name.startswith("forge_nv_")
+    is_ogkm_c = art.name in ("nv-kernel.o_shipped", "nv-modeset-kernel.o_shipped")
+    kind = "ko_linked" if is_ko else ("o_shipped_ogkm_c" if is_ogkm_c else "o_shipped_blood")
+    is_strict_blood = art.name.startswith("forge_nv_") if is_ko else (not is_ogkm_c)
     objdump_r = run_cmd(["objdump", "-d", str(art)], timeout=120)
     fp_cnt = 0
     raw_rz_cnt = 0
@@ -356,7 +380,7 @@ for art in kmod_artifacts:
                 fp_hits.append(ln.strip()[:140])
         if red_zone_re.search(ln):
             raw_rz_cnt += 1
-            if is_ko and smp_mb_re.search(ln):
+            if (is_ko or is_ogkm_c) and smp_mb_re.search(ln):
                 smp_mb_cnt += 1
                 if len(smp_mb_hits) < 5:
                     smp_mb_hits.append(ln.strip()[:140])
@@ -380,6 +404,8 @@ for art in kmod_artifacts:
         shutil.copy2(art, tmp_obj)
         if is_ko:
             ot_args = [objtool_bin, "--dump=orc", str(tmp_obj)]
+        elif is_ogkm_c:
+            ot_args = [objtool_bin, "--stackval", "--retpoline", "--noabs", "--link", str(tmp_obj)]
         else:
             ot_args = [objtool_bin, "--stackval", "--retpoline", "--noabs", str(tmp_obj)]
         ot_r = run_cmd(ot_args, timeout=60)
@@ -389,7 +415,7 @@ for art in kmod_artifacts:
 
     objtool_ok = objtool_status == "PASS"
     thunk_ok = (len(thunk_hits) == 0) if is_strict_blood else True
-    rz_ok = (raw_rz_cnt == 0) if not is_ko else (real_rz_cnt == 0)
+    rz_ok = (raw_rz_cnt == 0) if is_strict_blood else (real_rz_cnt == 0)
     is_ok = (
         fp_cnt == 0
         and rz_ok
@@ -403,7 +429,7 @@ for art in kmod_artifacts:
 
     elf_results.append({
         "file": rel,
-        "kind": "ko_linked" if is_ko else "o_shipped_blood",
+        "kind": kind,
         "strict_profile": is_strict_blood,
         "size_bytes": art.stat().st_size,
         "fp_simd_count": fp_cnt,

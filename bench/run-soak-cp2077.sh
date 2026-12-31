@@ -15,6 +15,9 @@ VKCUBE_S=15
 QUICK_TEST=0
 DRY_RUN=0
 SKIP_STEAM_STOP=0
+VK_LAYER=0
+MAX_FPS=240
+PRESENT_SOCK="${FORGE_PRESENT_SOCK:-${FORGE_PRESENT_SOCKET:-/tmp/forge-present.sock}}"
 STEAM_APPID=1091500
 CP2077_ARGS="--launcher-skip -skipStartScreen -benchmark"
 BENCH_RESULTS_DIR="${HOME}/.local/share/Steam/steamapps/compatdata/${STEAM_APPID}/pfx/drive_c/users/steamuser/Documents/CD Projekt Red/Cyberpunk 2077/benchmarkResults"
@@ -32,6 +35,8 @@ Options:
   --wait-s N           Max seconds to wait per cp2077 benchmark run (default: 95)
   --vkcube-s N         Duration per vkcube iteration in --quick-test (default: 15)
   --quick-test         Loop vkcube instead of Cyberpunk 2077
+  --vk-layer           Enable VK_LAYER_FORGE_present capture env + MANGOHUD=1
+  --max-fps N          FORGE_PRESENT_MAX_FPS when --vk-layer is set (default: 240)
   --skip-steam-stop    Do not terminate game processes on exit
   --dry-run            Print commands and sample JSONL without launching workloads
   -h, --help           Show this help text
@@ -66,6 +71,8 @@ while [[ $# -gt 0 ]]; do
         --wait-s) WAIT_S="$2"; shift 2 ;;
         --vkcube-s) VKCUBE_S="$2"; shift 2 ;;
         --quick-test) QUICK_TEST=1; shift ;;
+        --vk-layer) VK_LAYER=1; shift ;;
+        --max-fps) MAX_FPS="$2"; shift 2 ;;
         --skip-steam-stop) SKIP_STEAM_STOP=1; shift ;;
         --dry-run) DRY_RUN=1; shift ;;
         -h|--help) usage; exit 0 ;;
@@ -184,11 +191,17 @@ latest_file_after() {
 
 if [[ "$DRY_RUN" -eq 1 ]]; then
     if [[ "$QUICK_TEST" -eq 1 ]]; then
+        if [[ "$VK_LAYER" -eq 1 ]]; then
+            echo "[dry-run] env VK_LAYER_PATH=${REPO_DIR}/userspace/vk-forge-present/build VK_INSTANCE_LAYERS=VK_LAYER_FORGE_present FORGE_PRESENT_CAPTURE=1 FORGE_PRESENT_SOCK=${PRESENT_SOCK} FORGE_PRESENT_MAX_FPS=${MAX_FPS} MANGOHUD=1"
+        fi
         echo "[dry-run] loop vkcube --present_mode 2 for ${DURATION_MIN} min (${VKCUBE_S}s per iter) on DISPLAY=${DISPLAY_NUM}"
         echo "[dry-run] cleanup pattern: pkill -TERM -f '[v]kcube'"
         echo "[dry-run] sample JSONL -> ${FPS_LOG}:"
         echo '{"ts":"2026-12-31T00:00:00+00:00","elapsed_s":15.0,"iteration":1,"workload":"vkcube_present_fifo","fps":240.0,"low_1pct_fps":208.0,"low_01pct_fps":176.0,"frametime_p99_ms":4.56,"frametime_ms":4.167,"source":"dry-run"}'
     else
+        if [[ "$VK_LAYER" -eq 1 ]]; then
+            echo "[dry-run] env VK_LAYER_PATH=${REPO_DIR}/userspace/vk-forge-present/build VK_INSTANCE_LAYERS=VK_LAYER_FORGE_present FORGE_PRESENT_CAPTURE=1 FORGE_PRESENT_SOCK=${PRESENT_SOCK} FORGE_PRESENT_MAX_FPS=${MAX_FPS} MANGOHUD=1"
+        fi
         echo "[dry-run] loop steam -applaunch ${STEAM_APPID} ${CP2077_ARGS} for ${DURATION_MIN} min (wait ${WAIT_S}s per iter) on DISPLAY=${DISPLAY_NUM}"
         echo "[dry-run] benchmarkResults dir: ${BENCH_RESULTS_DIR}"
         echo "[dry-run] cleanup pattern: pkill -TERM -f '[C]yberpunk2077.exe'"
@@ -196,6 +209,18 @@ if [[ "$DRY_RUN" -eq 1 ]]; then
         echo '{"ts":"2026-12-31T00:00:00+00:00","elapsed_s":95.0,"iteration":1,"workload":"cp2077_ian","fps":170.0,"low_1pct_fps":112.0,"low_01pct_fps":80.0,"frametime_p99_ms":8.10,"frametime_ms":5.882,"source":"dry-run"}'
     fi
     exit 0
+fi
+
+LAYER_ENV=()
+if [[ "$VK_LAYER" -eq 1 ]]; then
+    LAYER_ENV=(
+        "VK_LAYER_PATH=${REPO_DIR}/userspace/vk-forge-present/build"
+        "VK_INSTANCE_LAYERS=VK_LAYER_FORGE_present"
+        "FORGE_PRESENT_CAPTURE=1"
+        "FORGE_PRESENT_SOCK=${PRESENT_SOCK}"
+        "FORGE_PRESENT_MAX_FPS=${MAX_FPS}"
+        "MANGOHUD=1"
+    )
 fi
 
 mkdir -p "$(dirname "$FPS_LOG")"
@@ -216,7 +241,7 @@ while true; do
     touch "$MARKER"
 
     if [[ "$QUICK_TEST" -eq 1 ]]; then
-        DISPLAY="$DISPLAY_NUM" timeout "$VKCUBE_S" vkcube --present_mode 2 >/dev/null 2>&1 &
+        env DISPLAY="$DISPLAY_NUM" "${LAYER_ENV[@]}" timeout "$VKCUBE_S" vkcube --present_mode 2 >/dev/null 2>&1 &
         CHILD_PID=$!
         wait "$CHILD_PID" 2>/dev/null || true
         CHILD_PID=""
@@ -224,7 +249,7 @@ while true; do
         emit_iteration_json "$ITER" "$(( $(date +%s) - START_EPOCH ))" "vkcube_present_fifo" "" "$CSV_PATH" "240.0"
     else
         # Launch Cyberpunk 2077 benchmark mode and wait for process completion or timeout.
-        DISPLAY="$DISPLAY_NUM" steam -applaunch "$STEAM_APPID" $CP2077_ARGS >/dev/null 2>&1 &
+        env DISPLAY="$DISPLAY_NUM" "${LAYER_ENV[@]}" steam -applaunch "$STEAM_APPID" $CP2077_ARGS >/dev/null 2>&1 &
         CHILD_PID=$!
         WAITED=0
         while [[ "$WAITED" -lt "$WAIT_S" ]]; do
