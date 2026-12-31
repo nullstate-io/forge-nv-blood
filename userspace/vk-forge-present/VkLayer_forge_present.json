@@ -1,0 +1,19 @@
+{
+  "file_format_version": "1.0.0",
+  "layer": {
+    "name": "VK_LAYER_FORGE_present",
+    "type": "GLOBAL",
+    "library_path": "./libVkLayer_forge_present.so",
+    "api_version": "1.4.0",
+    "implementation_version": "1",
+    "description": "Forge Blood zero-alloc Vulkan present latency and swapchain telemetry layer",
+    "functions": {
+      "vkNegotiateLoaderLayerInterfaceVersion": "vkNegotiateLoaderLayerInterfaceVersion",
+      "vkGetInstanceProcAddr": "vkGetInstanceProcAddr",
+      "vkGetDeviceProcAddr": "vkGetDeviceProcAddr"
+    },
+    "disable_environment": {
+      "DISABLE_FORGE_PRESENT": "1"
+    }
+  }
+}

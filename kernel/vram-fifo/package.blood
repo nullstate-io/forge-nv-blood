@@ -1,0 +1,18 @@
+Package {
+    name: "forge_nv_vram_fifo"
+    version: "0.1.0"
+    src: "."
+    entry: "forge_nv_vram_fifo.main"
+    caps: []
+    test_caps: []
+    ffi: Ffi { symbols: [
+        "forge_nv_vram_init",
+        "forge_nv_vram_alloc",
+        "forge_nv_vram_free",
+        "forge_nv_mmu_split_va",
+        "forge_nv_mmu_pack_pte",
+        "forge_nv_fifo_alloc_channel",
+        "forge_nv_fifo_transition",
+        "forge_nv_fifo_gp_entry",
+    ] }
+}

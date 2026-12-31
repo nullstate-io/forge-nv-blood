@@ -1,0 +1,437 @@
+namespace forge_nv_vram_fifo
+
+// Clean-room GB202 FIFO / TSG / Engine manager, GPFIFO descriptor builder, and
+// doorbell token encoder. Zero heap, fixed-capacity tables.
+
+pub const FIFO_OK: i32 = 0i32
+pub const FIFO_ERR_ENOENT: i32 = -2i32
+pub const FIFO_ERR_ENOMEM: i32 = -12i32
+pub const FIFO_ERR_EBUSY: i32 = -16i32
+pub const FIFO_ERR_EINVAL: i32 = -22i32
+pub const FIFO_ERR_ENOSPC: i32 = -28i32
+
+pub const TSG_CAP: u32 = 64u32
+pub const CHANNEL_CAP: u32 = 256u32
+pub const FIFO_MAX_RUNLIST_ID: u32 = 255u32
+pub const FIFO_INVALID_ID: u32 = 0xFFFF_FFFFu32
+
+// Engine kind tags
+pub const ENGINE_GR: u32 = 0u32
+pub const ENGINE_CE_ASYNC: u32 = 1u32
+pub const ENGINE_NVENC: u32 = 2u32
+pub const ENGINE_NVDEC: u32 = 3u32
+pub const ENGINE_SEC2: u32 = 4u32
+pub const ENGINE_GSP: u32 = 5u32
+
+// Channel lifecycle state tags:
+//   Free -> Allocated -> Bound -> Active -> Draining -> Free
+//   (any non-Free state may transition to Faulted; Faulted -> Free recovers)
+pub const CH_STATE_FREE: u32 = 0u32
+pub const CH_STATE_ALLOCATED: u32 = 1u32
+pub const CH_STATE_BOUND: u32 = 2u32
+pub const CH_STATE_ACTIVE: u32 = 3u32
+pub const CH_STATE_DRAINING: u32 = 4u32
+pub const CH_STATE_FAULTED: u32 = 5u32
+
+// Channel lifecycle events
+pub const CH_EV_ALLOC: u32 = 1u32
+pub const CH_EV_BIND: u32 = 2u32
+pub const CH_EV_ACTIVATE: u32 = 3u32
+pub const CH_EV_DRAIN: u32 = 4u32
+pub const CH_EV_FAULT: u32 = 5u32
+pub const CH_EV_RELEASE: u32 = 6u32
+
+// GPFIFO opcodes (guess: exact GB202 opcode bits vs NV906F/NVC36F reference)
+pub const GP_OP_FETCH: u32 = 0u32
+pub const GP_OP_NOP: u32 = 1u32
+pub const GP_OP_MEM_BAR: u32 = 2u32
+pub const GP_OP_SUB: u32 = 3u32
+pub const GP_MAX_LENGTH: u32 = 0x1F_FFFFu32 // 21-bit DWORD count
+pub const GP_MAX_VA_EXCLUSIVE: u64 = 1u64 << 40u64 // wire-ref: 40-bit pushbuffer VA
+
+@derive(Copy, Eq)
+pub enum EngineKind {
+    Gr,
+    CeAsync,
+    NvEnc,
+    NvDec,
+    Sec2,
+    Gsp,
+}
+
+@derive(Copy, Eq)
+pub enum ChannelState {
+    Free,
+    Allocated,
+    Bound,
+    Active,
+    Draining,
+    Faulted,
+}
+
+@repr(C)
+@derive(Eq)
+pub struct TsgTable {
+    pub used_count: u32,
+    pub _pad: u32,
+    // meta[i]: bits [7:0]=active(0/1), [15:8]=engine, [23:16]=runlist, [31:24]=refcount
+    pub meta: [u32; 64],
+    pub timeslice_us: [u32; 64],
+    pub pdb_phys: [u64; 64],
+}
+
+@repr(C)
+@derive(Eq)
+pub struct ChannelTable {
+    pub used_count: u32,
+    pub active_count: u32,
+    pub fault_count: u32,
+    pub transition_count: u32,
+    // meta[i]: bits [3:0]=state, [7:4]=engine, [15:8]=tsg_id, [23:16]=runlist_id, [31:24]=flags
+    pub meta: [u32; 256],
+    pub gp_put: [u32; 256],
+    pub gp_get: [u32; 256],
+    pub last_fault_code: [u32; 256],
+}
+
+// wire-ref: NV906F/NVC36F 8-byte GPFIFO entry layout (GB202 deltas marked guess:).
+//   lo[1:0]   = opcode (guess: 2-bit command selector)
+//   lo[31:2]  = get_put[31:2] (4-byte aligned pushbuffer VA low)
+//   hi[7:0]   = get_put[39:32] (pushbuffer VA high; guess: extended 48-bit mode TBD)
+//   hi[8]     = priv (guess: privileged submission bit position)
+//   hi[9]     = reserved (0)
+//   hi[30:10] = length (21-bit DWORD count, wire-ref NV906F)
+//   hi[31]    = reserved (0)
+@repr(C)
+@derive(Copy, Eq)
+pub struct GpEntry {
+    pub lo: u32,
+    pub hi: u32,
+}
+
+@repr(C)
+@derive(Copy, Eq)
+pub struct GpEntryFields {
+    pub get_put: u64,
+    pub length: u32,
+    pub priv_flag: u32,
+    pub opcode: u32,
+    pub _pad: u32,
+}
+
+priv fn engine_kind_tag(e: EngineKind) -> u32 {
+    match e {
+        .Gr => ENGINE_GR,
+        .CeAsync => ENGINE_CE_ASYNC,
+        .NvEnc => ENGINE_NVENC,
+        .NvDec => ENGINE_NVDEC,
+        .Sec2 => ENGINE_SEC2,
+        .Gsp => ENGINE_GSP,
+    }
+}
+
+priv fn decode_engine_kind(tag: u32) -> EngineKind {
+    if tag == ENGINE_CE_ASYNC { .CeAsync }
+    else if tag == ENGINE_NVENC { .NvEnc }
+    else if tag == ENGINE_NVDEC { .NvDec }
+    else if tag == ENGINE_SEC2 { .Sec2 }
+    else if tag == ENGINE_GSP { .Gsp }
+    else { .Gr }
+}
+
+// guess: nominal runlist ID mapping per engine class on GB202.
+priv fn engine_default_runlist(e: EngineKind) -> u32 {
+    match e {
+        .Gr => 0u32,
+        .CeAsync => 1u32,
+        .NvEnc => 2u32,
+        .NvDec => 3u32,
+        .Sec2 => 4u32,
+        .Gsp => 5u32,
+    }
+}
+
+priv fn channel_state_tag(s: ChannelState) -> u32 {
+    match s {
+        .Free => CH_STATE_FREE,
+        .Allocated => CH_STATE_ALLOCATED,
+        .Bound => CH_STATE_BOUND,
+        .Active => CH_STATE_ACTIVE,
+        .Draining => CH_STATE_DRAINING,
+        .Faulted => CH_STATE_FAULTED,
+    }
+}
+
+pub fn decode_channel_state(tag: u32) -> ChannelState {
+    if tag == CH_STATE_ALLOCATED { .Allocated }
+    else if tag == CH_STATE_BOUND { .Bound }
+    else if tag == CH_STATE_ACTIVE { .Active }
+    else if tag == CH_STATE_DRAINING { .Draining }
+    else if tag == CH_STATE_FAULTED { .Faulted }
+    else { .Free }
+}
+
+pub fn channel_transition_allowed(cur: ChannelState, nxt: ChannelState) -> bool {
+    match cur {
+        .Free => match nxt {
+            .Allocated => true,
+            _ => false,
+        },
+        .Allocated => match nxt {
+            .Bound => true,
+            .Faulted => true,
+            .Free => true,
+            _ => false,
+        },
+        .Bound => match nxt {
+            .Active => true,
+            .Draining => true,
+            .Faulted => true,
+            _ => false,
+        },
+        .Active => match nxt {
+            .Draining => true,
+            .Faulted => true,
+            _ => false,
+        },
+        .Draining => match nxt {
+            .Free => true,
+            .Faulted => true,
+            _ => false,
+        },
+        .Faulted => match nxt {
+            .Free => true,
+            _ => false,
+        },
+    }
+}
+
+priv fn event_target_state(ev: u32) -> u32 {
+    if ev == CH_EV_ALLOC { CH_STATE_ALLOCATED }
+    else if ev == CH_EV_BIND { CH_STATE_BOUND }
+    else if ev == CH_EV_ACTIVATE { CH_STATE_ACTIVE }
+    else if ev == CH_EV_DRAIN { CH_STATE_DRAINING }
+    else if ev == CH_EV_FAULT { CH_STATE_FAULTED }
+    else if ev == CH_EV_RELEASE { CH_STATE_FREE }
+    else { 0xFFu32 }
+}
+
+// --- TSG table (64 entries) ---
+
+priv fn pack_tsg_meta(active: u32, engine: u32, runlist: u32, refcount: u32) -> u32 {
+    (active & 0xFFu32)
+        | ((engine & 0xFFu32) << 8u32)
+        | ((runlist & 0xFFu32) << 16u32)
+        | ((refcount & 0xFFu32) << 24u32)
+}
+
+priv fn tsg_table_new() -> TsgTable {
+    TsgTable {
+        used_count: 0u32,
+        _pad: 0u32,
+        meta: [0u32; 64],
+        timeslice_us: [0u32; 64],
+        pdb_phys: [0u64; 64],
+    }
+}
+
+priv fn tsg_alloc(mut t: TsgTable, engine_tag: u32, runlist_id: u32, timeslice_us: u32, pdb_phys: u64) -> i32 {
+    if engine_tag > ENGINE_GSP || runlist_id > FIFO_MAX_RUNLIST_ID {
+        return FIFO_ERR_EINVAL
+    }
+    if (pdb_phys & 0xFFFu64) != 0u64 {
+        return FIFO_ERR_EINVAL
+    }
+    let i: u32 = 0u32
+    while i < TSG_CAP {
+        if (t.meta[i.to_u64()] & 0xFFu32) == 0u32 {
+            t.meta[i.to_u64()] = pack_tsg_meta(1u32, engine_tag, runlist_id, 0u32)
+            t.timeslice_us[i.to_u64()] = timeslice_us
+            t.pdb_phys[i.to_u64()] = pdb_phys
+            t.used_count = t.used_count + 1u32
+            return i.to_i32()
+        }
+        i = i + 1u32
+    }
+    FIFO_ERR_ENOSPC
+}
+
+priv fn tsg_ref_inc(mut t: TsgTable, tsg_id: u32) -> i32 {
+    if tsg_id >= TSG_CAP { return FIFO_ERR_EINVAL }
+    let m = t.meta[tsg_id.to_u64()]
+    if (m & 0xFFu32) == 0u32 { return FIFO_ERR_ENOENT }
+    let rc = (m >> 24u32) & 0xFFu32
+    if rc == 0xFFu32 { return FIFO_ERR_ENOSPC }
+    let eng = (m >> 8u32) & 0xFFu32
+    let rl = (m >> 16u32) & 0xFFu32
+    t.meta[tsg_id.to_u64()] = pack_tsg_meta(1u32, eng, rl, rc + 1u32)
+    FIFO_OK
+}
+
+priv fn tsg_ref_dec(mut t: TsgTable, tsg_id: u32) -> i32 {
+    if tsg_id >= TSG_CAP { return FIFO_ERR_EINVAL }
+    let m = t.meta[tsg_id.to_u64()]
+    if (m & 0xFFu32) == 0u32 { return FIFO_ERR_ENOENT }
+    let rc = (m >> 24u32) & 0xFFu32
+    if rc == 0u32 { return FIFO_ERR_EINVAL }
+    let eng = (m >> 8u32) & 0xFFu32
+    let rl = (m >> 16u32) & 0xFFu32
+    t.meta[tsg_id.to_u64()] = pack_tsg_meta(1u32, eng, rl, rc - 1u32)
+    FIFO_OK
+}
+
+priv fn tsg_free(mut t: TsgTable, tsg_id: u32) -> i32 {
+    if tsg_id >= TSG_CAP { return FIFO_ERR_EINVAL }
+    let m = t.meta[tsg_id.to_u64()]
+    if (m & 0xFFu32) == 0u32 { return FIFO_ERR_ENOENT }
+    let rc = (m >> 24u32) & 0xFFu32
+    if rc != 0u32 { return FIFO_ERR_EBUSY }
+    t.meta[tsg_id.to_u64()] = 0u32
+    t.timeslice_us[tsg_id.to_u64()] = 0u32
+    t.pdb_phys[tsg_id.to_u64()] = 0u64
+    t.used_count = t.used_count - 1u32
+    FIFO_OK
+}
+
+// --- Channel table (256 entries) ---
+
+priv fn pack_ch_meta(state: u32, engine: u32, tsg_id: u32, runlist_id: u32, flags: u32) -> u32 {
+    (state & 0xFu32)
+        | ((engine & 0xFu32) << 4u32)
+        | ((tsg_id & 0xFFu32) << 8u32)
+        | ((runlist_id & 0xFFu32) << 16u32)
+        | ((flags & 0xFFu32) << 24u32)
+}
+
+priv fn ch_meta_state(m: u32) -> u32 { m & 0xFu32 }
+priv fn ch_meta_engine(m: u32) -> u32 { (m >> 4u32) & 0xFu32 }
+priv fn ch_meta_tsg(m: u32) -> u32 { (m >> 8u32) & 0xFFu32 }
+priv fn ch_meta_runlist(m: u32) -> u32 { (m >> 16u32) & 0xFFu32 }
+priv fn ch_meta_flags(m: u32) -> u32 { (m >> 24u32) & 0xFFu32 }
+
+priv fn channel_table_new() -> ChannelTable {
+    ChannelTable {
+        used_count: 0u32,
+        active_count: 0u32,
+        fault_count: 0u32,
+        transition_count: 0u32,
+        meta: [0u32; 256],
+        gp_put: [0u32; 256],
+        gp_get: [0u32; 256],
+        last_fault_code: [0u32; 256],
+    }
+}
+
+priv fn channel_get_state(t: ChannelTable, channel_id: u32) -> u32 {
+    if channel_id >= CHANNEL_CAP { return 0xFFu32 }
+    ch_meta_state(t.meta[channel_id.to_u64()])
+}
+
+pub fn fifo_alloc_channel(mut t: ChannelTable, engine_tag: u32, tsg_id: u32, runlist_id: u32) -> i32 {
+    if engine_tag > ENGINE_GSP { return FIFO_ERR_EINVAL }
+    if tsg_id >= TSG_CAP { return FIFO_ERR_EINVAL }
+    if runlist_id > FIFO_MAX_RUNLIST_ID { return FIFO_ERR_EINVAL }
+
+    let i: u32 = 0u32
+    while i < CHANNEL_CAP {
+        if ch_meta_state(t.meta[i.to_u64()]) == CH_STATE_FREE {
+            t.meta[i.to_u64()] = pack_ch_meta(CH_STATE_ALLOCATED, engine_tag, tsg_id, runlist_id, 0u32)
+            t.gp_put[i.to_u64()] = 0u32
+            t.gp_get[i.to_u64()] = 0u32
+            t.last_fault_code[i.to_u64()] = 0u32
+            t.used_count = t.used_count + 1u32
+            t.transition_count = t.transition_count + 1u32
+            return i.to_i32()
+        }
+        i = i + 1u32
+    }
+    FIFO_ERR_ENOSPC
+}
+
+pub fn fifo_transition(mut t: ChannelTable, channel_id: u32, event: u32) -> i32 {
+    if channel_id >= CHANNEL_CAP { return FIFO_ERR_EINVAL }
+    let target_tag = event_target_state(event)
+    if target_tag == 0xFFu32 { return FIFO_ERR_EINVAL }
+
+    let m = t.meta[channel_id.to_u64()]
+    let cur_tag = ch_meta_state(m)
+    let cur = decode_channel_state(cur_tag)
+    let nxt = decode_channel_state(target_tag)
+    if !channel_transition_allowed(cur, nxt) {
+        return FIFO_ERR_EINVAL
+    }
+
+    if cur_tag == CH_STATE_ACTIVE && target_tag != CH_STATE_ACTIVE {
+        t.active_count = t.active_count - 1u32
+    } else if cur_tag != CH_STATE_ACTIVE && target_tag == CH_STATE_ACTIVE {
+        t.active_count = t.active_count + 1u32
+    }
+
+    if target_tag == CH_STATE_FAULTED && cur_tag != CH_STATE_FAULTED {
+        t.fault_count = t.fault_count + 1u32
+        t.last_fault_code[channel_id.to_u64()] = 1u32
+    }
+
+    if target_tag == CH_STATE_FREE {
+        t.meta[channel_id.to_u64()] = 0u32
+        t.gp_put[channel_id.to_u64()] = 0u32
+        t.gp_get[channel_id.to_u64()] = 0u32
+        t.last_fault_code[channel_id.to_u64()] = 0u32
+        t.used_count = t.used_count - 1u32
+    } else {
+        t.meta[channel_id.to_u64()] = pack_ch_meta(
+            target_tag,
+            ch_meta_engine(m),
+            ch_meta_tsg(m),
+            ch_meta_runlist(m),
+            ch_meta_flags(m),
+        )
+    }
+    t.transition_count = t.transition_count + 1u32
+    target_tag.to_i32()
+}
+
+// --- GPFIFO descriptor builder ---
+
+pub fn fifo_pack_gp_entry(get_put: u64, length: u32, priv_flag: u32, opcode: u32, mut out: GpEntry) -> i32 {
+    if (get_put & 0x3u64) != 0u64 { return FIFO_ERR_EINVAL }
+    if get_put >= GP_MAX_VA_EXCLUSIVE { return FIFO_ERR_EINVAL }
+    if length > GP_MAX_LENGTH { return FIFO_ERR_EINVAL }
+    if opcode > GP_OP_SUB { return FIFO_ERR_EINVAL }
+    if priv_flag > 1u32 { return FIFO_ERR_EINVAL }
+
+    let lo = (get_put & 0xFFFF_FFFCu64).to_u32() | (opcode & 0x3u32)
+    let hi = ((get_put >> 32u64) & 0xFFu64).to_u32()
+        | ((priv_flag & 0x1u32) << 8u32)
+        | ((length & GP_MAX_LENGTH) << 10u32)
+    out = GpEntry { lo, hi }
+    FIFO_OK
+}
+
+priv fn fifo_unpack_gp_entry(e: GpEntry) -> GpEntryFields {
+    let va_lo = (e.lo & 0xFFFF_FFFCu32).to_u64()
+    let va_hi = (e.hi & 0xFFu32).to_u64() << 32u64
+    GpEntryFields {
+        get_put: va_lo | va_hi,
+        length: (e.hi >> 10u32) & GP_MAX_LENGTH,
+        priv_flag: (e.hi >> 8u32) & 0x1u32,
+        opcode: e.lo & 0x3u32,
+        _pad: 0u32,
+    }
+}
+
+// --- Doorbell token encoder ---
+// guess: / wire-ref: exact GB202 NV_USERMODE_NOTIFY_CHANNEL_PENDING token format
+// requires verification against live silicon or open-gpu-kernel-modules; per brief,
+// encodes (runlist_id << 16) | channel_id.
+priv fn encode_doorbell_token(runlist_id: u32, channel_id: u32) -> u32 {
+    ((runlist_id & 0xFFFFu32) << 16u32) | (channel_id & 0xFFFFu32)
+}
+
+priv fn decode_doorbell_runlist(token: u32) -> u32 {
+    (token >> 16u32) & 0xFFFFu32
+}
+
+priv fn decode_doorbell_channel(token: u32) -> u32 {
+    token & 0xFFFFu32
+}

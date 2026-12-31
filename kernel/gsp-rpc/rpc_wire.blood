@@ -1,0 +1,301 @@
+namespace forge_nv_gsp_rpc
+
+// wire-ref: open-gpu-kernel-modules msgq.h (MESSAGE_QUEUE_ELEMENT) & gsp_rpc.h (rpc_message_header_v).
+// Neither header is present in local /usr/src/nvidia-620.70.10 DKMS tree (ships nv-kernel.o_binary).
+// guess: flat clean-room MsgqElementHeader, logical opcode IDs, and XOR-fold salt are Stage 2B
+// abstractions that must be mapped to exact 620.70.10 NV_VGPU_MSG_FUNCTION_* wire values before live silicon.
+
+pub const GSP_RPC_AUTH_MAGIC: u64 = 0x4753505243503031u64
+pub const GSP_RPC_CHECKSUM_SALT: u32 = 0x9E3779B1u32
+pub const GSP_RING_CAP: u32 = 16u32
+pub const GSP_RING_MASK: u32 = 15u32
+pub const GSP_MSG_HDR_BYTES: u32 = 40u32
+pub const GSP_MSG_SLOT_BYTES: u32 = 48u32
+
+pub const GSP_OP_RM_ALLOC: u32 = 1u32
+pub const GSP_OP_RM_FREE: u32 = 2u32
+pub const GSP_OP_RM_CONTROL: u32 = 3u32
+pub const GSP_OP_GET_STATIC_INFO: u32 = 4u32
+pub const GSP_OP_GSP_INIT_DONE: u32 = 5u32
+pub const GSP_OP_EVENT_NOTIFICATION: u32 = 6u32
+pub const GSP_OP_SET_SYSTEM_INFO: u32 = 7u32
+pub const GSP_OP_SET_REGISTRY: u32 = 8u32
+pub const GSP_OP_DUMP_LOG: u32 = 9u32
+
+pub const GSP_RPC_FLAG_NONE: u32 = 0u32
+pub const GSP_RPC_FLAG_EVENT: u32 = 1u32
+pub const GSP_RPC_FLAG_EXPECT_REPLY: u32 = 2u32
+
+pub const GSP_RPC_OK: i32 = 0i32
+pub const GSP_RPC_ERR_FULL: i32 = -20i32
+pub const GSP_RPC_ERR_EMPTY: i32 = -21i32
+pub const GSP_RPC_ERR_BAD_CHECKSUM: i32 = -22i32
+pub const GSP_RPC_ERR_BAD_HEADER: i32 = -23i32
+
+@derive(Copy, Eq)
+pub enum GspRpcOpcode {
+    RmAlloc,
+    RmFree,
+    RmControl,
+    GetStaticInfo,
+    GspInitDone,
+    EventNotification,
+    SetSystemInfo,
+    SetRegistry,
+    DumpLog,
+    Unknown { raw: u32 },
+}
+
+pub fn gsp_opcode_encode(op: GspRpcOpcode) -> u32 {
+    match op {
+        .RmAlloc => GSP_OP_RM_ALLOC,
+        .RmFree => GSP_OP_RM_FREE,
+        .RmControl => GSP_OP_RM_CONTROL,
+        .GetStaticInfo => GSP_OP_GET_STATIC_INFO,
+        .GspInitDone => GSP_OP_GSP_INIT_DONE,
+        .EventNotification => GSP_OP_EVENT_NOTIFICATION,
+        .SetSystemInfo => GSP_OP_SET_SYSTEM_INFO,
+        .SetRegistry => GSP_OP_SET_REGISTRY,
+        .DumpLog => GSP_OP_DUMP_LOG,
+        .Unknown { raw } => raw,
+    }
+}
+
+pub fn gsp_opcode_decode(raw: u32) -> GspRpcOpcode {
+    if raw == GSP_OP_RM_ALLOC { .RmAlloc }
+    else if raw == GSP_OP_RM_FREE { .RmFree }
+    else if raw == GSP_OP_RM_CONTROL { .RmControl }
+    else if raw == GSP_OP_GET_STATIC_INFO { .GetStaticInfo }
+    else if raw == GSP_OP_GSP_INIT_DONE { .GspInitDone }
+    else if raw == GSP_OP_EVENT_NOTIFICATION { .EventNotification }
+    else if raw == GSP_OP_SET_SYSTEM_INFO { .SetSystemInfo }
+    else if raw == GSP_OP_SET_REGISTRY { .SetRegistry }
+    else if raw == GSP_OP_DUMP_LOG { .DumpLog }
+    else { .Unknown { raw } }
+}
+
+@repr(C)
+@derive(Copy, Eq)
+pub struct MsgqElementHeader {
+    pub auth_tag: u64,
+    pub checksum: u32,
+    pub seq_num: u32,
+    pub elem_count: u32,
+    pub function: u32,
+    pub length: u32,
+    pub rpc_result: u32,
+    pub flags: u32,
+    pub _pad: u32,
+}
+
+pub fn gsp_hdr_empty() -> MsgqElementHeader {
+    MsgqElementHeader {
+        auth_tag: 0u64,
+        checksum: 0u32,
+        seq_num: 0u32,
+        elem_count: 0u32,
+        function: 0u32,
+        length: 0u32,
+        rpc_result: 0u32,
+        flags: 0u32,
+        _pad: 0u32,
+    }
+}
+
+// XOR/fold 32-bit checksum across header fields (excluding checksum itself) and 2 payload words.
+// wire-ref: msgq.h uses a 32-bit XOR/fold checksum; exact word order/salt for 620.70.10 is guess:.
+@overflow(wrap)
+priv fn fold_mix(acc: u32, word: u32) -> u32 {
+    let x = acc ^ word
+    let r = (x << 7u32) | (x >> 25u32)
+    r + GSP_RPC_CHECKSUM_SALT
+}
+
+@overflow(wrap)
+pub fn gsp_rpc_checksum_hdr(hdr: MsgqElementHeader, p0: u32, p1: u32) -> u32 {
+    let auth_lo = (hdr.auth_tag & 0xFFFFFFFFu64).to_u32()
+    let auth_hi = ((hdr.auth_tag >> 32u64) & 0xFFFFFFFFu64).to_u32()
+    let h = GSP_RPC_CHECKSUM_SALT
+    h = fold_mix(h, auth_lo)
+    h = fold_mix(h, auth_hi)
+    h = fold_mix(h, hdr.seq_num)
+    h = fold_mix(h, hdr.elem_count)
+    h = fold_mix(h, hdr.function)
+    h = fold_mix(h, hdr.length)
+    h = fold_mix(h, hdr.rpc_result)
+    h = fold_mix(h, hdr.flags)
+    h = fold_mix(h, p0)
+    h = fold_mix(h, p1)
+    h ^ (h >> 16u32)
+}
+
+priv fn gsp_rpc_make_header(
+    function: u32,
+    seq_num: u32,
+    rpc_result: u32,
+    flags: u32,
+    p0: u32,
+    p1: u32,
+) -> MsgqElementHeader {
+    let h = MsgqElementHeader {
+        auth_tag: GSP_RPC_AUTH_MAGIC,
+        checksum: 0u32,
+        seq_num,
+        elem_count: 1u32,
+        function,
+        length: GSP_MSG_SLOT_BYTES,
+        rpc_result,
+        flags,
+        _pad: 0u32,
+    }
+    h.checksum = gsp_rpc_checksum_hdr(h, p0, p1)
+    h
+}
+
+pub fn gsp_rpc_verify_header(hdr: MsgqElementHeader, p0: u32, p1: u32) -> bool {
+    if hdr.elem_count == 0u32 || hdr.length < GSP_MSG_HDR_BYTES {
+        return false
+    }
+    let expect = gsp_rpc_checksum_hdr(hdr, p0, p1)
+    hdr.checksum == expect
+}
+
+@repr(C)
+@derive(Copy, Eq)
+pub struct GspMsgSlot {
+    pub hdr: MsgqElementHeader,
+    pub payload0: u32,
+    pub payload1: u32,
+}
+
+pub fn gsp_slot_empty() -> GspMsgSlot {
+    GspMsgSlot {
+        hdr: gsp_hdr_empty(),
+        payload0: 0u32,
+        payload1: 0u32,
+    }
+}
+
+@repr(C)
+@derive(Eq)
+pub struct GspSpscRing {
+    pub head: u32,
+    pub tail: u32,
+    pub capacity: u32,
+    pub next_seq: u32,
+    pub wraps: u32,
+    pub dropped_bad_csum: u32,
+    pub slots: [GspMsgSlot; 16],
+}
+
+pub fn gsp_ring_init() -> GspSpscRing {
+    GspSpscRing {
+        head: 0u32,
+        tail: 0u32,
+        capacity: GSP_RING_CAP,
+        next_seq: 1u32,
+        wraps: 0u32,
+        dropped_bad_csum: 0u32,
+        slots: [gsp_slot_empty(); 16],
+    }
+}
+
+@overflow(wrap)
+pub fn gsp_ring_len(r: GspSpscRing) -> u32 {
+    r.head - r.tail
+}
+
+priv fn gsp_ring_is_empty(r: GspSpscRing) -> bool {
+    r.head == r.tail
+}
+
+pub fn gsp_ring_is_full(r: GspSpscRing) -> bool {
+    gsp_ring_len(r) >= r.capacity
+}
+
+@overflow(wrap)
+priv fn gsp_ring_push(mut r: GspSpscRing, op_raw: u32, flags: u32, p0: u32, p1: u32) -> i32 {
+    if gsp_ring_is_full(r) {
+        return GSP_RPC_ERR_FULL
+    }
+    let idx = r.head & GSP_RING_MASK
+    let seq = r.next_seq
+    let hdr = gsp_rpc_make_header(op_raw, seq, 0u32, flags, p0, p1)
+    r.slots[idx.to_u64()] = GspMsgSlot {
+        hdr,
+        payload0: p0,
+        payload1: p1,
+    }
+    std.sync.fence(.Release)
+    let next_head = r.head + 1u32
+    if (next_head & GSP_RING_MASK) < idx {
+        r.wraps = r.wraps + 1u32
+    }
+    r.head = next_head
+    r.next_seq = seq + 1u32
+    GSP_RPC_OK
+}
+
+@overflow(wrap)
+priv fn gsp_ring_push_raw(mut r: GspSpscRing, slot: GspMsgSlot) -> i32 {
+    if gsp_ring_is_full(r) {
+        return GSP_RPC_ERR_FULL
+    }
+    let idx = r.head & GSP_RING_MASK
+    r.slots[idx.to_u64()] = slot
+    std.sync.fence(.Release)
+    let next_head = r.head + 1u32
+    if (next_head & GSP_RING_MASK) < idx {
+        r.wraps = r.wraps + 1u32
+    }
+    r.head = next_head
+    GSP_RPC_OK
+}
+
+@overflow(wrap)
+priv fn gsp_ring_pop(mut r: GspSpscRing) -> (i32, GspMsgSlot) {
+    if gsp_ring_is_empty(r) {
+        return (GSP_RPC_ERR_EMPTY, gsp_slot_empty())
+    }
+    std.sync.fence(.Acquire)
+    let idx = r.tail & GSP_RING_MASK
+    let slot = r.slots[idx.to_u64()]
+    r.tail = r.tail + 1u32
+    if !gsp_rpc_verify_header(slot.hdr, slot.payload0, slot.payload1) {
+        r.dropped_bad_csum = r.dropped_bad_csum + 1u32
+        return (GSP_RPC_ERR_BAD_CHECKSUM, gsp_slot_empty())
+    }
+    (GSP_RPC_OK, slot)
+}
+
+@overflow(wrap)
+pub fn gsp_cmdq_push_hdr(mut r: GspSpscRing, hdr: MsgqElementHeader) -> i32 {
+    if gsp_ring_is_full(r) {
+        return GSP_RPC_ERR_FULL
+    }
+    if hdr.elem_count == 0u32 || hdr.length < GSP_MSG_HDR_BYTES {
+        return GSP_RPC_ERR_BAD_HEADER
+    }
+    let decoded_op = gsp_opcode_decode(hdr.function)
+    match decoded_op {
+        .Unknown { .. } => { return GSP_RPC_ERR_BAD_HEADER },
+        _ => {},
+    }
+    if !gsp_rpc_verify_header(hdr, 0u32, 0u32) {
+        return GSP_RPC_ERR_BAD_CHECKSUM
+    }
+    let idx = r.head & GSP_RING_MASK
+    r.slots[idx.to_u64()] = GspMsgSlot {
+        hdr,
+        payload0: 0u32,
+        payload1: 0u32,
+    }
+    std.sync.fence(.Release)
+    let next_head = r.head + 1u32
+    if (next_head & GSP_RING_MASK) < idx {
+        r.wraps = r.wraps + 1u32
+    }
+    r.head = next_head
+    r.next_seq = hdr.seq_num + 1u32
+    GSP_RPC_OK
+}

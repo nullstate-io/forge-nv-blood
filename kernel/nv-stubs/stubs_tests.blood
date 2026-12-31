@@ -1,0 +1,48 @@
+namespace forge_nv_dead_stubs
+
+test "SPDM crypto backend is disabled and returns NULL/false/-3" {
+    assert stub_libspdm_check_crypto_backend() == 0u8
+    assert stub_libspdm_rsa_new() == 0u64
+    assert stub_libspdm_sha256_new() == 0u64
+    assert stub_libspdm_sha384_new() == 0u64
+    assert stub_libspdm_hmac_sha256_new() == 0u64
+    assert stub_libspdm_hmac_sha384_new() == 0u64
+    assert stub_libspdm_ec_new_by_nid(0u64) == 0u64
+    assert stub_libspdm_x509_compare_date_time(0u64, 0u64) == -3i32
+    assert stub_libspdm_random_bytes(0u64, 0u64) == 0u8
+    assert stub_libspdm_aead_aes_gcm_encrypt() == 0u8
+}
+
+test "NVLink and NVSwitch stubs return NVL_ERR_NOT_SUPPORTED (13) or safe no-ops" {
+    assert stub_nvlink_core_init() == 0i32
+    assert stub_nvswitch_init() == 0i32
+    assert stub_nvlink_cap_acquire(0u64, 0u64) == -1i32
+    assert stub_nvlink_acquire_fabric_mgmt_cap(0u64, 0u64) == 13i32
+    assert stub_nvswitch_os_acquire_fabric_mgmt_cap(0u64, 0u64) == 13i32
+    assert stub_nvswitch_os_is_uuid_in_blacklist(0u64) == 0u8
+    assert stub_nvswitch_os_is_admin() == 0i32
+    assert stub_nvlink_malloc(0u64) == 0u64
+    assert stub_nvlink_strcmp(0u64, 0u64) == -1i32
+    assert stub_nvswitch_os_mem_read32(0u64) == 0u32
+}
+
+test "Tegra/SoC/IMEX/rsync/Cray stubs return NV_ERR_NOT_SUPPORTED (0x56) or safe init 0" {
+    assert stub_nv_bpmp_send_mrq() == 0x56u32
+    assert stub_nv_get_carveout_info(0u64, 0u64) == 0x56u32
+    assert stub_nv_get_syncpoint_aperture(0u64, 0u64, 0u64, 0u64) == 0x56u32
+    assert stub_nv_get_current_irq_type(0u64) == 6u32
+    assert stub_nv_tegra_get_rm_interface_type(0u64) == 0x56u32
+    assert stub_nv_imp_get_import_data(0u64) == 0x56u32
+    assert stub_nv_enable_clk(0u64, 0u64) == 0x56u32
+    assert stub_nv_get_tegra_brightness_level(0u64, 0u64) == 0x56u32
+    assert stub_nv_platform_get_screen_info_dt(0u64, 0u64, 0u64, 0u64, 0u64, 0u64) == 0x56u32
+    assert stub_nv_platform_count_devices() == 0i32
+    assert stub_nv_caps_imex_init() == 0i32
+    assert stub_nv_caps_imex_channel_count() == 0i32
+    assert stub_nv_caps_imex_channel_get(0u64) == -1i32
+    assert stub_nv_get_rsync_info() == 0i32
+    assert stub_nv_pci_tegra_register_devfreq(0u64) == 0i32
+    assert stub_nv_register_rsync_driver() == -19i32
+    assert stub_nvos_forward_error_to_cray(0u64, 0u64, 0u64, 0u64) == 0x56u32
+}
+

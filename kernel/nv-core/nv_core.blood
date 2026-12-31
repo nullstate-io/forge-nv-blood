@@ -1,0 +1,182 @@
+namespace forge_nv_os_core
+
+@derive(Copy, Eq)
+pub enum Gb202DevState {
+    Init,
+    Probed,
+    GspReady,
+    Active,
+    Suspended,
+    Resetting,
+    Fault,
+}
+
+pub const DEV_STATE_INIT: u32 = 0u32
+pub const DEV_STATE_PROBED: u32 = 1u32
+pub const DEV_STATE_GSP_READY: u32 = 2u32
+pub const DEV_STATE_ACTIVE: u32 = 3u32
+pub const DEV_STATE_SUSPENDED: u32 = 4u32
+pub const DEV_STATE_RESETTING: u32 = 5u32
+pub const DEV_STATE_FAULT: u32 = 6u32
+
+pub const DEV_EV_PROBE: u32 = 1u32
+pub const DEV_EV_GSP_READY: u32 = 2u32
+pub const DEV_EV_ACTIVATE: u32 = 3u32
+pub const DEV_EV_SUSPEND: u32 = 4u32
+pub const DEV_EV_RESUME: u32 = 5u32
+pub const DEV_EV_RESET_REQ: u32 = 6u32
+pub const DEV_EV_RESET_DONE: u32 = 7u32
+pub const DEV_EV_FAULT: u32 = 8u32
+
+// Observed in Stage 0: NV_ESC_RM_CONTROL (0x2A), NV_ESC_RM_ALLOC (0x2B),
+// NV_ESC_RM_FREE (0x29). During Cyberpunk 2077, 95.8-97.2% of RM_CONTROL
+// traffic is a single cmd: NV2080_CTRL_CMD_EVENT_SET_TRIGGER_FIFO (0x20800308).
+pub const NV_ESC_RM_FREE: u32 = 0x29u32
+pub const NV_ESC_RM_CONTROL: u32 = 0x2Au32
+pub const NV_ESC_RM_ALLOC: u32 = 0x2Bu32
+pub const NV2080_CTRL_CMD_EVENT_SET_TRIGGER_FIFO: u32 = 0x20800308u32
+
+pub const IOCTL_CLASS_OTHER: u32 = 0u32
+pub const IOCTL_CLASS_RM_FREE: u32 = 1u32
+pub const IOCTL_CLASS_RM_CONTROL: u32 = 2u32
+pub const IOCTL_CLASS_RM_CONTROL_TRIGGER_FIFO: u32 = 3u32
+pub const IOCTL_CLASS_RM_ALLOC: u32 = 4u32
+
+pub const GB202_ARCH_IMPL_ID: u32 = 0x1B2u32
+
+// 80 bytes, align 8. Deliberately NOT Copy (> 64 bytes per Blood Ring-0 rule).
+@repr(C)
+pub struct NvOsStats {
+    pub ioctl_total: u64,
+    pub rm_control_calls: u64,
+    pub trigger_fifo_0x20800308_calls: u64,
+    pub rm_alloc_calls: u64,
+    pub rm_free_calls: u64,
+    pub bar1_mmaps: u64,
+    pub bar1_rejected: u64,
+    pub dmabuf_exports: u64,
+    pub irq_total: u64,
+    pub msix_vectors_pinned: u32,
+    pub ccd1_kthreads_pinned: u32,
+}
+
+pub fn nv_os_stats_zero() -> NvOsStats {
+    NvOsStats {
+        ioctl_total: 0u64,
+        rm_control_calls: 0u64,
+        trigger_fifo_0x20800308_calls: 0u64,
+        rm_alloc_calls: 0u64,
+        rm_free_calls: 0u64,
+        bar1_mmaps: 0u64,
+        bar1_rejected: 0u64,
+        dmabuf_exports: 0u64,
+        irq_total: 0u64,
+        msix_vectors_pinned: 0u32,
+        ccd1_kthreads_pinned: 0u32,
+    }
+}
+
+pub fn dev_state_tag(s: Gb202DevState) -> u32 {
+    match s {
+        .Init => DEV_STATE_INIT,
+        .Probed => DEV_STATE_PROBED,
+        .GspReady => DEV_STATE_GSP_READY,
+        .Active => DEV_STATE_ACTIVE,
+        .Suspended => DEV_STATE_SUSPENDED,
+        .Resetting => DEV_STATE_RESETTING,
+        .Fault => DEV_STATE_FAULT,
+    }
+}
+
+pub fn decode_dev_state(tag: u32) -> Gb202DevState {
+    if tag == DEV_STATE_INIT { .Init }
+    else if tag == DEV_STATE_PROBED { .Probed }
+    else if tag == DEV_STATE_GSP_READY { .GspReady }
+    else if tag == DEV_STATE_ACTIVE { .Active }
+    else if tag == DEV_STATE_SUSPENDED { .Suspended }
+    else if tag == DEV_STATE_RESETTING { .Resetting }
+    else { .Fault }
+}
+
+pub fn dev_state_next(cur: Gb202DevState, ev: u32) -> Gb202DevState {
+    if ev == DEV_EV_FAULT {
+        return .Fault
+    }
+    if ev == DEV_EV_RESET_REQ {
+        return .Resetting
+    }
+    match cur {
+        .Init => {
+            if ev == DEV_EV_PROBE { .Probed }
+            else { .Fault }
+        },
+        .Probed => {
+            if ev == DEV_EV_GSP_READY { .GspReady }
+            else { .Fault }
+        },
+        .GspReady => {
+            if ev == DEV_EV_ACTIVATE { .Active }
+            else if ev == DEV_EV_SUSPEND { .Suspended }
+            else { .Fault }
+        },
+        .Active => {
+            if ev == DEV_EV_SUSPEND { .Suspended }
+            else if ev == DEV_EV_ACTIVATE { .Active }
+            else { .Fault }
+        },
+        .Suspended => {
+            if ev == DEV_EV_RESUME { .Active }
+            else { .Fault }
+        },
+        .Resetting => {
+            if ev == DEV_EV_RESET_DONE { .Probed }
+            else { .Resetting }
+        },
+        .Fault => .Fault,
+    }
+}
+
+pub fn dev_state_step(cur: u32, ev: u32) -> u32 {
+    let s = decode_dev_state(cur)
+    let nxt = dev_state_next(s, ev)
+    dev_state_tag(nxt)
+}
+
+pub fn ioctl_classify(cmd_nr: u32, rm_ctrl_cmd: u32, mut stats: NvOsStats) -> u32 {
+    stats.ioctl_total = stats.ioctl_total + 1u64
+    if cmd_nr == NV_ESC_RM_CONTROL {
+        stats.rm_control_calls = stats.rm_control_calls + 1u64
+        if rm_ctrl_cmd == NV2080_CTRL_CMD_EVENT_SET_TRIGGER_FIFO {
+            stats.trigger_fifo_0x20800308_calls = stats.trigger_fifo_0x20800308_calls + 1u64
+            return IOCTL_CLASS_RM_CONTROL_TRIGGER_FIFO
+        }
+        return IOCTL_CLASS_RM_CONTROL
+    }
+    if cmd_nr == NV_ESC_RM_ALLOC {
+        stats.rm_alloc_calls = stats.rm_alloc_calls + 1u64
+        return IOCTL_CLASS_RM_ALLOC
+    }
+    if cmd_nr == NV_ESC_RM_FREE {
+        stats.rm_free_calls = stats.rm_free_calls + 1u64
+        return IOCTL_CLASS_RM_FREE
+    }
+    IOCTL_CLASS_OTHER
+}
+
+pub fn note_dmabuf_export(mut stats: NvOsStats) {
+    stats.dmabuf_exports = stats.dmabuf_exports + 1u64
+}
+
+pub fn note_irq(mut stats: NvOsStats) {
+    stats.irq_total = stats.irq_total + 1u64
+}
+
+pub fn boot42_decode(boot0: u32, boot42: u32, mut rev_major: u32, mut rev_minor: u32) -> u32 {
+    rev_major = (boot42 >> 16u32) & 0xFu32
+    rev_minor = (boot42 >> 12u32) & 0xFu32
+    if boot0 == 0xFFFF_FFFFu32 || boot42 == 0xFFFF_FFFFu32 {
+        return 0u32
+    }
+    let arch_impl = (boot42 >> 20u32) & 0x1FFu32
+    if arch_impl == GB202_ARCH_IMPL_ID { 1u32 } else { 0u32 }
+}

@@ -1,0 +1,163 @@
+namespace forge_nv_core
+
+pub const MS_POWER_ACTIVE: u32 = 0u32
+pub const MS_POWER_SUSPENDED: u32 = 1u32
+pub const MS_POWER_UNLOADING: u32 = 2u32
+pub const MS_EV_SUSPEND: u32 = 1u32
+pub const MS_EV_RESUME: u32 = 2u32
+pub const MS_EV_UNLOAD: u32 = 3u32
+pub const MS_MAX_IOCTL_SIZE: u32 = 16u32 * 1024u32 * 1024u32
+pub const MS_REF_SLAB_CAP: u32 = 256u32
+pub const MS_REF_INVALID: u32 = 0xFFFF_FFFFu32
+
+@derive(Copy, Eq)
+pub enum ModesetPowerState {
+    Active,
+    Suspended,
+    Unloading,
+}
+
+pub fn ms_power_tag(s: ModesetPowerState) -> u32 {
+    match s {
+        .Active => MS_POWER_ACTIVE,
+        .Suspended => MS_POWER_SUSPENDED,
+        .Unloading => MS_POWER_UNLOADING,
+    }
+}
+
+pub fn ms_power_decode(tag: u32) -> ModesetPowerState {
+    if tag == MS_POWER_SUSPENDED { .Suspended }
+    else if tag == MS_POWER_UNLOADING { .Unloading }
+    else { .Active }
+}
+
+pub fn ms_power_transition(cur_tag: u32, event: u32) -> u32 {
+    let cur = ms_power_decode(cur_tag)
+    let nxt: ModesetPowerState = match cur {
+        .Active => if event == MS_EV_SUSPEND { .Suspended } else if event == MS_EV_UNLOAD { .Unloading } else { .Active },
+        .Suspended => if event == MS_EV_RESUME { .Active } else if event == MS_EV_UNLOAD { .Unloading } else { .Suspended },
+        .Unloading => .Unloading,
+    }
+    ms_power_tag(nxt)
+}
+
+@repr(C)
+pub struct ModesetTelemetry {
+    pub open_count: u64,
+    pub active_opens: u32,
+    pub ccd1_kthreads_pinned: u32,
+    pub ioctl_count: u64,
+    pub kapi_ioctl_count: u64,
+    pub timer_allocs: u64,
+    pub timer_fires: u64,
+    pub event_wakeups: u64,
+    pub ref_slab_used: u32,
+    pub ref_slab_peak: u32,
+    pub power_state_tag: u32,
+    pub _pad: u32,
+}
+
+@repr(C)
+@derive(Copy, Eq)
+pub struct RefPtrSlot {
+    pub ptr_val: u64,
+    pub refcount: u32,
+    pub in_use: u32,
+}
+
+@repr(C)
+pub struct RefPtrSlab {
+    pub slots: [RefPtrSlot; 256],
+    pub used: u32,
+    pub peak: u32,
+}
+
+pub fn ref_slab_new() -> RefPtrSlab {
+    RefPtrSlab {
+        slots: [RefPtrSlot { ptr_val: 0u64, refcount: 0u32, in_use: 0u32 }; 256],
+        used: 0u32,
+        peak: 0u32,
+    }
+}
+
+pub fn ref_slab_alloc(mut slab: RefPtrSlab, ptr_val: u64) -> u32 {
+    if slab.used >= MS_REF_SLAB_CAP {
+        return MS_REF_INVALID
+    }
+    let i: u32 = 0u32
+    while i < MS_REF_SLAB_CAP {
+        let idx = i.to_u64()
+        if slab.slots[idx].in_use == 0u32 {
+            slab.slots[idx].ptr_val = ptr_val
+            slab.slots[idx].refcount = 1u32
+            slab.slots[idx].in_use = 1u32
+            slab.used = slab.used + 1u32
+            if slab.used > slab.peak {
+                slab.peak = slab.used
+            }
+            return i
+        }
+        i = i + 1u32
+    }
+    MS_REF_INVALID
+}
+
+pub fn ref_slab_inc(mut slab: RefPtrSlab, slot_idx: u32) -> bool {
+    if slot_idx >= MS_REF_SLAB_CAP {
+        return false
+    }
+    let idx = slot_idx.to_u64()
+    if slab.slots[idx].in_use == 0u32 || slab.slots[idx].refcount == 0xFFFF_FFFFu32 {
+        return false
+    }
+    slab.slots[idx].refcount = slab.slots[idx].refcount + 1u32
+    true
+}
+
+// Returns (was_last_ref, ptr_val_to_clear_or_zero).
+pub fn ref_slab_dec(mut slab: RefPtrSlab, slot_idx: u32) -> (bool, u64) {
+    if slot_idx >= MS_REF_SLAB_CAP {
+        return (false, 0u64)
+    }
+    let idx = slot_idx.to_u64()
+    if slab.slots[idx].in_use == 0u32 || slab.slots[idx].refcount == 0u32 {
+        return (false, 0u64)
+    }
+    let rc = slab.slots[idx].refcount - 1u32
+    slab.slots[idx].refcount = rc
+    if rc == 0u32 {
+        let p = slab.slots[idx].ptr_val
+        slab.slots[idx].ptr_val = 0u64
+        return (true, p)
+    }
+    (false, 0u64)
+}
+
+pub fn ref_slab_free(mut slab: RefPtrSlab, slot_idx: u32) -> bool {
+    if slot_idx >= MS_REF_SLAB_CAP {
+        return false
+    }
+    let idx = slot_idx.to_u64()
+    if slab.slots[idx].in_use == 0u32 {
+        return false
+    }
+    slab.slots[idx].ptr_val = 0u64
+    slab.slots[idx].refcount = 0u32
+    slab.slots[idx].in_use = 0u32
+    slab.used = slab.used - 1u32
+    true
+}
+
+pub fn ms_max_bpc() -> u32 { 10u32 }
+pub fn ms_hdmi_deepcolor() -> u32 { 1u32 }
+pub fn ms_disable_vrr_memclk_switch() -> u32 { 1u32 }
+pub fn ms_opportunistic_flip_sync() -> u32 { 1u32 }
+pub fn ms_opportunistic_display_sync() -> u32 { 1u32 }
+pub fn ms_enable_overlay_layers() -> u32 { 1u32 }
+
+pub fn ms_validate_ioctl_cmd(_cmd: u32, size: u32, power_tag: u32) -> i32 {
+    if power_tag == MS_POWER_UNLOADING { return -19i32 }
+    if power_tag == MS_POWER_SUSPENDED { return -16i32 }
+    if size > MS_MAX_IOCTL_SIZE { return -22i32 }
+    0i32
+}

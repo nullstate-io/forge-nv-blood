@@ -1,0 +1,92 @@
+/// Pure unit tests for forge-nvenc GUIDs, ABI version macros, 10-bit HDR config math, and latency stats.
+namespace forge_nvenc_tests
+
+test "NVENCAPI_VERSION and struct version macros match nvEncodeAPI.h 12.1" {
+    assert forge_nvenc.NVENCAPI_MAJOR_VERSION == 12u32
+    assert forge_nvenc.NVENCAPI_MINOR_VERSION == 1u32
+    assert forge_nvenc.NVENCAPI_VERSION == 0x0100_000cu32
+    assert forge_nvenc.FN_LIST_VER == 0x7102_000cu32
+    assert forge_nvenc.OPEN_SESSION_EX_VER == 0x7101_000cu32
+    assert forge_nvenc.CAPS_PARAM_VER == 0x7101_000cu32
+    assert forge_nvenc.PRESET_CONFIG_VER == 0xf104_000cu32
+    assert forge_nvenc.CONFIG_VER == 0xf108_000cu32
+    assert forge_nvenc.INIT_PARAMS_VER == 0xf106_000cu32
+    assert forge_nvenc.CREATE_INPUT_BUF_VER == 0x7101_000cu32
+    assert forge_nvenc.CREATE_BITSTREAM_BUF_VER == 0x7101_000cu32
+    assert forge_nvenc.LOCK_INPUT_BUF_VER == 0x7101_000cu32
+    assert forge_nvenc.LOCK_BITSTREAM_VER == 0xf101_000cu32
+    assert forge_nvenc.PIC_PARAMS_VER == 0xf106_000cu32
+}
+
+test "GUID round-trip and codec/preset uniqueness" {
+    let buf: Vec<u8> = Vec.filled(32, 0u8)
+    let bs = buf.slice_mut(0, 32)
+    forge_nvenc.CODEC_HEVC.write_to(mut bs, 0)
+    forge_nvenc.CODEC_AV1.write_to(mut bs, 16)
+    let r_hevc = forge_nvenc.NvEncGuid.read_from(buf.view_of(), 0)
+    let r_av1 = forge_nvenc.NvEncGuid.read_from(buf.view_of(), 16)
+    assert r_hevc.eq(forge_nvenc.CODEC_HEVC)
+    assert r_av1.eq(forge_nvenc.CODEC_AV1)
+    assert !r_hevc.eq(r_av1)
+    assert forge_nvenc.preset_guid(1u32).eq(forge_nvenc.PRESET_P1)
+    assert forge_nvenc.preset_guid(4u32).eq(forge_nvenc.PRESET_P4)
+    assert forge_nvenc.preset_guid(7u32).eq(forge_nvenc.PRESET_P7)
+    assert forge_nvenc.CODEC_HEVC.lo_u64() == 0x4d7b_4522_790c_dc88u64
+    assert forge_nvenc.CODEC_AV1.lo_u64() == 0x4759_0aa7_0a35_2289u64
+}
+
+test "4K60, 4K120, and 4K240 HDR profiles enforce 10-bit P010, zero B-frames, ULL, and VBV math" {
+    let p60 = forge_nvenc.preset_4k60_hdr(.Hevc)
+    assert forge_nvenc.validate_hdr_profile(p60)
+    assert p60.width == 3840u32 && p60.height == 2160u32 && p60.fps == 60u32
+    assert p60.bit_depth == 10u32 && p60.frame_interval_p == 1i32
+    assert p60.vbv_buffer_bits == 1_000_000u32
+    assert p60.enable_intra_refresh && p60.intra_refresh_period == 120u32
+
+    let p120 = forge_nvenc.preset_4k120_hdr(.Av1)
+    assert forge_nvenc.validate_hdr_profile(p120)
+    assert p120.fps == 120u32 && p120.preset == 2u32
+    assert p120.vbv_buffer_bits == 100_000_000u32 / 120u32
+
+    let p240 = forge_nvenc.preset_4k240_hdr(.Av1)
+    assert forge_nvenc.validate_hdr_profile(p240)
+    assert p240.fps == 240u32 && p240.preset == 1u32
+    assert p240.intra_refresh_cnt == 60u32
+    assert p240.vbv_buffer_bits == 140_000_000u32 / 240u32
+}
+
+test "apply_to_nvenc_config patches exact HEVC and AV1 10-bit HDR ABI offsets and bitfields" {
+    let hevc_buf: Vec<u8> = Vec.filled(forge_nvenc.SZ_CONFIG, 0u8)
+    let hs = hevc_buf.slice_mut(0, forge_nvenc.SZ_CONFIG)
+    forge_nvenc.apply_to_nvenc_config(mut hs, forge_nvenc.preset_4k60_hdr(.Hevc))
+    assert forge_nvenc.get_u32(hevc_buf.view_of(), forge_nvenc.OFF_CFG_VERSION) == forge_nvenc.CONFIG_VER
+    assert forge_nvenc.get_i32(hevc_buf.view_of(), forge_nvenc.OFF_CFG_FRAME_INTERVAL_P) == 1i32
+    assert forge_nvenc.get_u32(hevc_buf.view_of(), forge_nvenc.OFF_CFG_RC_PARAMS + forge_nvenc.OFF_RC_MODE) == forge_nvenc.RC_CBR
+    let h_flags = forge_nvenc.get_u32(hevc_buf.view_of(), forge_nvenc.OFF_CFG_CODEC_CONFIG + forge_nvenc.OFF_HEVC_FLAGS)
+    assert (h_flags & forge_nvenc.HEVC_FLAG_ENABLE_IR) != 0u32
+    assert ((h_flags & forge_nvenc.HEVC_FLAG_BITDEPTH_MASK) >> forge_nvenc.HEVC_FLAG_BITDEPTH_SHIFT) == 2u32
+    let vui = forge_nvenc.OFF_CFG_CODEC_CONFIG + forge_nvenc.OFF_HEVC_VUI
+    assert forge_nvenc.get_u32(hevc_buf.view_of(), vui + forge_nvenc.OFF_HEVC_VUI_PRIMARIES) == 9u32
+    assert forge_nvenc.get_u32(hevc_buf.view_of(), vui + forge_nvenc.OFF_HEVC_VUI_TRANSFER) == 16u32
+    assert forge_nvenc.get_u32(hevc_buf.view_of(), vui + forge_nvenc.OFF_HEVC_VUI_MATRIX) == 9u32
+
+    let av1_buf: Vec<u8> = Vec.filled(forge_nvenc.SZ_CONFIG, 0u8)
+    let avs = av1_buf.slice_mut(0, forge_nvenc.SZ_CONFIG)
+    forge_nvenc.apply_to_nvenc_config(mut avs, forge_nvenc.preset_4k120_hdr(.Av1))
+    let a_flags = forge_nvenc.get_u32(av1_buf.view_of(), forge_nvenc.OFF_CFG_CODEC_CONFIG + forge_nvenc.OFF_AV1_FLAGS)
+    assert (a_flags & forge_nvenc.AV1_FLAG_ENABLE_IR) != 0u32
+    assert ((a_flags & forge_nvenc.AV1_FLAG_IN_BITDEPTH_MASK) >> forge_nvenc.AV1_FLAG_IN_BITDEPTH_SHIFT) == 2u32
+    assert ((a_flags & forge_nvenc.AV1_FLAG_OUT_BITDEPTH_MASK) >> forge_nvenc.AV1_FLAG_OUT_BITDEPTH_SHIFT) == 2u32
+    assert forge_nvenc.get_u32(av1_buf.view_of(), forge_nvenc.OFF_CFG_CODEC_CONFIG + forge_nvenc.OFF_AV1_TRANSFER) == 16u32
+}
+
+test "compute_latency_stats computes exact avg, p50, p99, min, and max in ms" {
+    let samples: [u64; 5] = [5_000_000u64, 1_000_000u64, 3_000_000u64, 4_000_000u64, 2_000_000u64]
+    let st = forge_nvenc.compute_latency_stats(samples)
+    assert st.count == 5u64
+    assert st.min_ms == 1.0
+    assert st.max_ms == 5.0
+    assert st.p50_ms == 3.0
+    assert st.p99_ms == 4.0
+    assert st.avg_ms == 3.0
+}

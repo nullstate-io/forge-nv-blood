@@ -1,0 +1,21 @@
+/// Direct Blackwell NVENC 10-bit HDR (P010 / HEVC Main10 & AV1 Main10) engine in pure Blood 0.0.26.
+Package {
+    name: "forge_nvenc"
+    version: "0.1.0"
+    src: "."
+    entry: "forge_nvenc.main"
+    caps: [.Stdio, .Fs, .Env, .Clock]
+    test_caps: []
+    ffi: Ffi {
+        symbols: [
+            "@indirect",
+            "dlopen",
+            "dlsym",
+            "dlclose",
+            "memcpy",
+            "memset",
+            "clock_gettime"
+        ]
+        linux: Link { libs: ["dl"] }
+    }
+}

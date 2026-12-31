@@ -1,0 +1,88 @@
+# SPDX-License-Identifier: GPL-2.0
+# Blood-native lean Linux 7.0.0-44-generic Kbuild for single-GPU GB202 (RTX 5090).
+# Sheds 34 dead stock .c files (14,732 LOC: SPDM, NVSwitch, NVLink, Tegra, BPMP,
+# Host1x, Cray, DSI, IMP, Clk, Carveout, Backlight, Rsync, IMEX).
+
+NV_STOCK_SRC ?= /usr/src/nvidia-620.70.10
+
+NV_LIVE_OBJECTS := \
+	nv.o \
+	nv-pci.o \
+	nv-dmabuf.o \
+	nv-nano-timer.o \
+	nv-acpi.o \
+	nv-dma.o \
+	nv-i2c.o \
+	nv-mmap.o \
+	nv-p2p.o \
+	nv-procfs.o \
+	nv-usermap.o \
+	nv-vm.o \
+	nv-vtophys.o \
+	os-interface.o \
+	os-mlock.o \
+	os-pci.o \
+	os-registry.o \
+	os-usermap.o \
+	nv-modeset-interface.o \
+	nv-pci-table.o \
+	nv-kthread-q.o \
+	nv-memdbg.o \
+	nv-report-err.o \
+	nv-report-gpu-op-event.o \
+	nv-msi.o \
+	nv-caps.o \
+	nv_uvm_interface.o
+
+obj-m += nvidia.o
+nvidia-y := $(NV_LIVE_OBJECTS)
+
+# Prebuilt core RM binary symlinked as nv-kernel.o (never copied or cleaned directly).
+NV_KERNEL_BIN := $(NV_STOCK_SRC)/nvidia/nv-kernel.o_binary
+targets += nv-kernel.o
+quiet_cmd_symlink = SYMLINK $@
+      cmd_symlink = ln -sf $(abspath $<) $@
+$(obj)/nv-kernel.o: $(NV_KERNEL_BIN) FORCE
+	$(call if_changed,symlink)
+nvidia-y += nv-kernel.o
+
+# Agent 5 Blood Ring-0 core object.
+FORGE_NV_CORE_SHIPPED := $(src)/../nv-core/build/forge_nv_os_core.o_shipped
+$(obj)/forge_nv_os_core.o: $(FORGE_NV_CORE_SHIPPED) FORCE
+	@cp $< $@
+	@printf "savedcmd_%s := cp %s %s\n" $@ $< $@ > $(dir $@).$(notdir $@).cmd
+nvidia-y += forge_nv_os_core.o
+
+# Agent 6 Blood dead-symbol stub object.
+FORGE_NV_STUBS_SHIPPED := $(src)/../nv-stubs/build/forge_nv_dead_stubs.o_shipped
+$(obj)/forge_nv_dead_stubs.o: $(FORGE_NV_STUBS_SHIPPED) FORCE
+	@cp $< $@
+	@printf "savedcmd_%s := cp %s %s\n" $@ $< $@ > $(dir $@).$(notdir $@).cmd
+nvidia-y += forge_nv_dead_stubs.o
+
+# Compiler version header required by nv-procfs.c.
+$(obj)/nv_compiler.h:
+	@echo "#define NV_COMPILER \"`$(CC) -v 2>&1 | tail -n 1`\"" > $@
+$(obj)/nv-procfs.o: $(obj)/nv_compiler.h
+clean-files += nv_compiler.h
+
+# Include paths: local conftest + local iface + stock headers (no duplicated header trees).
+ccflags-y += -I$(src)
+ccflags-y += -I$(NV_STOCK_SRC)/common/inc
+ccflags-y += -I$(NV_STOCK_SRC)/nvidia
+ccflags-y += -I$(NV_STOCK_SRC)
+
+ccflags-y += -Wall -Wno-cast-qual -Wno-format-extra-args -Wno-unused-function
+ccflags-y += -Wno-error
+ccflags-y += -D__KERNEL__ -DMODULE -DNVRM
+ccflags-y += -DNV_VERSION_STRING=\"620.70.10\"
+ccflags-y += -DNV_FILESYSTEM_ACCESS_AVAILABLE=1
+ccflags-y += -DNV_SPECTRE_V2=0
+ccflags-y += -DNV_UVM_ENABLE
+ccflags-y += -DNV_KERNEL_INTERFACE_LAYER
+ccflags-y += -DNVIDIA_UNDEF_LEGACY_BIT_MACROS
+ccflags-y += -DLIBSPDM_CONFIG=\"nvspdm_rmconfig.h\"
+ccflags-y += -UDEBUG -U_DEBUG -DNDEBUG
+ccflags-y += -Wuninitialized -fno-strict-aliasing -ffreestanding
+ccflags-y += -mno-red-zone -mcmodel=kernel
+ccflags-y += $(call cc-option,-Werror=undef,)

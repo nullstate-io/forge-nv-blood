@@ -1,0 +1,126 @@
+namespace forge_nv_drm_core
+
+@c_fn("forge_nv_drm_eval_commit", signal_safe: true)
+pub fn drm_eval_commit(
+    async_flip: u32,
+    vrr: u32,
+    width: u32,
+    height: u32,
+    refresh_mhz: u32,
+    hdr_eotf: u32,
+    mut out: CommitPlan,
+) -> i32 {
+    out = eval_commit(async_flip, vrr, width, height, refresh_mhz, hdr_eotf)
+    DRM_CORE_OK
+}
+
+@c_fn("forge_nv_drm_vblank_gate", signal_safe: true)
+pub fn drm_vblank_gate(event: u32, cur_waiters: u32, async_active: u32) -> u32 {
+    vblank_gate(event, cur_waiters, async_active)
+}
+
+@c_fn("forge_nv_drm_fence_alloc", signal_safe: true)
+pub fn drm_fence_alloc(mut slab: FenceTimelineSlab, initial_point: u64) -> u32 {
+    fence_alloc(mut slab, initial_point)
+}
+
+@c_fn("forge_nv_drm_fence_signal", signal_safe: true)
+pub fn drm_fence_signal(mut slab: FenceTimelineSlab, slot: u32, point: u64) -> i32 {
+    fence_signal(mut slab, slot, point)
+}
+
+@c_fn("forge_nv_drm_fence_query", signal_safe: true)
+pub fn drm_fence_query(slab: FenceTimelineSlab, slot: u32, mut out_point: u64) -> i32 {
+    fence_query(slab, slot, mut out_point)
+}
+
+@c_fn("forge_nv_drm_fence_free", signal_safe: true)
+pub fn drm_fence_free(mut slab: FenceTimelineSlab, slot: u32) -> i32 {
+    fence_free(mut slab, slot)
+}
+
+@c_fn("forge_nv_drm_scanout_record", signal_safe: true)
+pub fn drm_scanout_record(mut ring: ScanoutRing, snap: ScanoutSnapshot, is_async: u32) -> u64 {
+    scanout_record(mut ring, snap, is_async)
+}
+
+@c_fn("forge_nv_drm_scanout_latest", signal_safe: true)
+pub fn drm_scanout_latest(ring: ScanoutRing, mut out: ScanoutSnapshot) -> i32 {
+    scanout_latest(ring, mut out)
+}
+
+@c_fn("forge_nv_drm_stats_snapshot", signal_safe: true)
+pub fn drm_stats_snapshot(ring: ScanoutRing, mut out: FlipStats) -> i32 {
+    stats_snapshot(ring, mut out)
+}
+
+@c_fn("forge_nv_drm_note_vblank_suppressed", signal_safe: true)
+pub fn drm_note_vblank_suppressed(mut ring: ScanoutRing) {
+    note_vblank_suppressed(mut ring)
+}
+
+@c_fn("forge_nv_drm_note_export", signal_safe: true)
+pub fn drm_note_export(mut ring: ScanoutRing) {
+    note_export(mut ring)
+}
+
+@c_fn("forge_nv_drm_note_syncobj_fast", signal_safe: true)
+pub fn drm_note_syncobj_fast(mut ring: ScanoutRing) {
+    note_syncobj_fast(mut ring)
+}
+
+@c_fn("forge_nv_drm_ccd1_cpu_mask", signal_safe: true)
+pub fn drm_ccd1_cpu_mask() -> u64 {
+    ccd1_cpu_mask()
+}
+
+priv shareable extern service CoreSym {
+    @c_symbol("forge_nv_drm_eval_commit")
+    fn eval_commit_sym() -> std.ffi.CFn<fn(u32, u32, u32, u32, u32, u32, mut CommitPlan) -> i32>
+    @c_symbol("forge_nv_drm_vblank_gate")
+    fn vblank_gate_sym() -> std.ffi.CFn<fn(u32, u32, u32) -> u32>
+    @c_symbol("forge_nv_drm_fence_alloc")
+    fn fence_alloc_sym() -> std.ffi.CFn<fn(mut FenceTimelineSlab, u64) -> u32>
+    @c_symbol("forge_nv_drm_fence_signal")
+    fn fence_signal_sym() -> std.ffi.CFn<fn(mut FenceTimelineSlab, u32, u64) -> i32>
+    @c_symbol("forge_nv_drm_fence_query")
+    fn fence_query_sym() -> std.ffi.CFn<fn(FenceTimelineSlab, u32, mut u64) -> i32>
+    @c_symbol("forge_nv_drm_fence_free")
+    fn fence_free_sym() -> std.ffi.CFn<fn(mut FenceTimelineSlab, u32) -> i32>
+    @c_symbol("forge_nv_drm_scanout_record")
+    fn scanout_record_sym() -> std.ffi.CFn<fn(mut ScanoutRing, ScanoutSnapshot, u32) -> u64>
+    @c_symbol("forge_nv_drm_scanout_latest")
+    fn scanout_latest_sym() -> std.ffi.CFn<fn(ScanoutRing, mut ScanoutSnapshot) -> i32>
+    @c_symbol("forge_nv_drm_stats_snapshot")
+    fn stats_snapshot_sym() -> std.ffi.CFn<fn(ScanoutRing, mut FlipStats) -> i32>
+    @c_symbol("forge_nv_drm_note_vblank_suppressed")
+    fn note_vblank_suppressed_sym() -> std.ffi.CFn<fn(mut ScanoutRing)>
+    @c_symbol("forge_nv_drm_note_export")
+    fn note_export_sym() -> std.ffi.CFn<fn(mut ScanoutRing)>
+    @c_symbol("forge_nv_drm_note_syncobj_fast")
+    fn note_syncobj_fast_sym() -> std.ffi.CFn<fn(mut ScanoutRing)>
+    @c_symbol("forge_nv_drm_ccd1_cpu_mask")
+    fn ccd1_cpu_mask_sym() -> std.ffi.CFn<fn() -> u64>
+}
+
+pub fn main() -> u8 {
+    provide { CoreSym } {
+        let _f0 = CoreSym.eval_commit_sym()
+        let _f1 = CoreSym.vblank_gate_sym()
+        let _f2 = CoreSym.fence_alloc_sym()
+        let _f3 = CoreSym.fence_signal_sym()
+        let _f4 = CoreSym.fence_query_sym()
+        let _f5 = CoreSym.fence_free_sym()
+        let _f6 = CoreSym.scanout_record_sym()
+        let _f7 = CoreSym.scanout_latest_sym()
+        let _f8 = CoreSym.stats_snapshot_sym()
+        let _f9 = CoreSym.note_vblank_suppressed_sym()
+        let _f10 = CoreSym.note_export_sym()
+        let _f11 = CoreSym.note_syncobj_fast_sym()
+        let _f12 = CoreSym.ccd1_cpu_mask_sym()
+        let _slab = fence_slab_new()
+        let _ring = scanout_ring_new()
+        let plan = eval_commit(0u32, 1u32, 3840u32, 2160u32, 240004u32, HDR_EOTF_PQ)
+        if plan.refresh_mhz == 240004u32 && _slab.used == 0u32 && _ring.count == 0u64 { 0u8 } else { 1u8 }
+    }
+}

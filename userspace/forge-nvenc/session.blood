@@ -1,0 +1,667 @@
+/// Direct Blackwell NVENC 10-bit HDR runtime session via dlopen/dlsym/@indirect.
+/// Pure Blood 0.0.26 — zero C glue, zero link-time CUDA/NVENC library dependencies.
+namespace forge_nvenc
+
+pub shareable extern service NvEncDyn {
+    fn dlopen(path: std.ffi.CStr, flags: i32) -> u64 = "dlopen"
+    fn dlsym(lib: u64, name: std.ffi.CStr) -> u64 = "dlsym"
+    fn dlclose(lib: u64) -> i32 = "dlclose"
+    fn buf_addr(@ptr mut dst: [u8], byte: i32, n: u64) -> u64 = "memset"
+    fn memcpy_to_raw(dst: u64, @ptr src: [u8], n: u64) -> u64 = "memcpy"
+    fn memcpy_from_raw(@ptr mut dst: [u8], src: u64, n: u64) -> u64 = "memcpy"
+    fn clock_gettime_raw(clk_id: i32, @ptr mut ts: [i64]) -> i32 = "clock_gettime"
+
+    // libnvidia-encode.so.1 top-level exports
+    @indirect fn nvenc_get_max_ver(f: u64, @ptr mut out_ver: [u32]) -> i32
+    @indirect fn nvenc_create_instance(f: u64, @ptr mut fn_list: [u8]) -> i32
+
+    // libcuda.so.1 driver API exports
+    @indirect fn cu_init(f: u64, flags: u32) -> i32
+    @indirect fn cu_device_get(f: u64, @ptr mut dev: [i32], ordinal: i32) -> i32
+    @indirect fn cu_device_get_name(f: u64, @ptr mut name: [u8], len: i32, dev: i32) -> i32
+    @indirect fn cu_ctx_create(f: u64, @ptr mut ctx: [u64], flags: u32, dev: i32) -> i32
+    @indirect fn cu_ctx_destroy(f: u64, ctx: u64) -> i32
+
+    // NV_ENCODE_API_FUNCTION_LIST indirect calls (x86-64 SysV ABI)
+    @indirect fn nv_open_session_ex(f: u64, @ptr mut params: [u8], @ptr mut encoder: [u64]) -> i32
+    @indirect fn nv_destroy_encoder(f: u64, encoder: u64) -> i32
+    @indirect fn nv_get_guid_count(f: u64, encoder: u64, @ptr mut count: [u32]) -> i32
+    @indirect fn nv_get_guids(f: u64, encoder: u64, @ptr mut guids: [u8], arr_sz: u32, @ptr mut count: [u32]) -> i32
+    @indirect fn nv_get_profile_count(f: u64, encoder: u64, enc_lo: u64, enc_hi: u64, @ptr mut count: [u32]) -> i32
+    @indirect fn nv_get_profile_guids(f: u64, encoder: u64, enc_lo: u64, enc_hi: u64, @ptr mut guids: [u8], arr_sz: u32, @ptr mut count: [u32]) -> i32
+    @indirect fn nv_get_input_fmt_count(f: u64, encoder: u64, enc_lo: u64, enc_hi: u64, @ptr mut count: [u32]) -> i32
+    @indirect fn nv_get_input_fmts(f: u64, encoder: u64, enc_lo: u64, enc_hi: u64, @ptr mut fmts: [u32], arr_sz: u32, @ptr mut count: [u32]) -> i32
+    @indirect fn nv_get_caps(f: u64, encoder: u64, enc_lo: u64, enc_hi: u64, @ptr mut params: [u8], @ptr mut val: [i32]) -> i32
+    @indirect fn nv_get_preset_cfg_ex(f: u64, encoder: u64, enc_lo: u64, enc_hi: u64, pre_lo: u64, pre_hi: u64, tuning: u32, @ptr mut preset_cfg: [u8]) -> i32
+    @indirect fn nv_init_encoder(f: u64, encoder: u64, @ptr mut init_params: [u8]) -> i32
+    @indirect fn nv_create_input_buf(f: u64, encoder: u64, @ptr mut params: [u8]) -> i32
+    @indirect fn nv_destroy_input_buf(f: u64, encoder: u64, handle: u64) -> i32
+    @indirect fn nv_create_bitstream_buf(f: u64, encoder: u64, @ptr mut params: [u8]) -> i32
+    @indirect fn nv_destroy_bitstream_buf(f: u64, encoder: u64, handle: u64) -> i32
+    @indirect fn nv_lock_input_buf(f: u64, encoder: u64, @ptr mut params: [u8]) -> i32
+    @indirect fn nv_unlock_input_buf(f: u64, encoder: u64, handle: u64) -> i32
+    @indirect fn nv_encode_picture(f: u64, encoder: u64, @ptr mut pic_params: [u8]) -> i32
+    @indirect fn nv_lock_bitstream(f: u64, encoder: u64, @ptr mut lock_params: [u8]) -> i32
+    @indirect fn nv_unlock_bitstream(f: u64, encoder: u64, handle: u64) -> i32
+    @indirect fn nv_last_err(f: u64, encoder: u64) -> u64
+}
+
+const CLOCK_MONOTONIC: i32 = 1i32
+const RTLD_NOW: i32 = 2i32
+
+@derive(std.Show)
+pub struct NvEncError {
+    pub code: i32,
+    pub op: str,
+}
+
+pub struct CodecCaps {
+    pub codec: str,
+    pub supported: bool,
+    pub profile_10bit_supported: bool,
+    pub p010_input_supported: bool,
+    pub support_10bit_cap: i32,
+    pub max_bframes: i32,
+    pub width_max: i32,
+    pub height_max: i32,
+    pub mb_per_sec_max: i32,
+    pub intra_refresh: i32,
+    pub temporal_aq: i32,
+    pub dyn_bitrate: i32,
+    pub yuv444: i32,
+    pub lookahead: i32,
+    pub num_engines: i32,
+    pub rc_modes_mask: i32,
+}
+
+pub struct ProbeReport {
+    pub gpu_name: str,
+    pub driver_max_major: u32,
+    pub driver_max_minor: u32,
+    pub api_used_major: u32,
+    pub api_used_minor: u32,
+    pub encode_guid_count: u32,
+    pub hevc: CodecCaps,
+    pub av1: CodecCaps,
+}
+
+pub struct BenchResult {
+    pub codec: str,
+    pub profile: str,
+    pub preset: u32,
+    pub width: u32,
+    pub height: u32,
+    pub fps: u32,
+    pub bitrate_mbps: u32,
+    pub multipass: str,
+    pub frames: u32,
+    pub idr_frames: u32,
+    pub p_frames: u32,
+    pub total_bytes: u64,
+    pub avg_bytes_per_frame: u64,
+    pub stats: LatencyStats,
+    pub ok: bool,
+    pub err_op: str,
+    pub err_code: i32,
+}
+
+priv fn now_monotonic_ns() -> u64 needs { NvEncDyn } {
+    let ts: [i64; 2] = [0i64, 0i64]
+    let _ = NvEncDyn.clock_gettime_raw(CLOCK_MONOTONIC, mut ts)
+    (ts[0].to_u64() * 1_000_000_000u64) + ts[1].to_u64()
+}
+
+priv fn cstr_buf_to_str(buf: [u8]) -> str {
+    let end: u64 = 0
+    while end < buf.len() && buf[end] != 0u8 {
+        end += 1
+    }
+    let out: Vec<u8> = Vec.with_capacity(end)
+    for i in 0..end {
+        out.push(buf[i])
+    }
+    std.text.from_utf8(out) ?? "unknown"
+}
+
+priv struct LiveCtx {
+    cuda_lib: u64,
+    nvenc_lib: u64,
+    cu_ctx: u64,
+    cu_ctx_destroy_fn: u64,
+    encoder: u64,
+    fns: Vec<u8>,
+    gpu_name: str,
+    max_major: u32,
+    max_minor: u32,
+}
+
+priv fn open_live_ctx() -> LiveCtx needs { NvEncDyn } fails { NvEncError } {
+    let cuda_lib = NvEncDyn.dlopen(c"libcuda.so.1", RTLD_NOW)
+    if cuda_lib == 0 {
+        fail NvEncError { code: -1i32, op: "dlopen(libcuda.so.1)" }
+    }
+    let fn_cu_init = NvEncDyn.dlsym(cuda_lib, c"cuInit")
+    let fn_cu_dev_get = NvEncDyn.dlsym(cuda_lib, c"cuDeviceGet")
+    let fn_cu_dev_name = NvEncDyn.dlsym(cuda_lib, c"cuDeviceGetName")
+    let fn_cu_ctx_create = NvEncDyn.dlsym(cuda_lib, c"cuCtxCreate_v2")
+    let fn_cu_ctx_destroy = NvEncDyn.dlsym(cuda_lib, c"cuCtxDestroy_v2")
+    if fn_cu_init == 0 || fn_cu_dev_get == 0 || fn_cu_dev_name == 0 || fn_cu_ctx_create == 0 || fn_cu_ctx_destroy == 0 {
+        let _ = NvEncDyn.dlclose(cuda_lib)
+        fail NvEncError { code: -2i32, op: "dlsym(libcuda)" }
+    }
+
+    let st = NvEncDyn.cu_init(fn_cu_init, 0u32)
+    if st != 0i32 {
+        let _ = NvEncDyn.dlclose(cuda_lib)
+        fail NvEncError { code: st, op: "cuInit" }
+    }
+
+    let dev: [i32; 1] = [0i32]
+    let st2 = NvEncDyn.cu_device_get(fn_cu_dev_get, mut dev, 0i32)
+    if st2 != 0i32 {
+        let _ = NvEncDyn.dlclose(cuda_lib)
+        fail NvEncError { code: st2, op: "cuDeviceGet" }
+    }
+
+    let name_buf: [u8; 128] = [0u8; 128]
+    let _ = NvEncDyn.cu_device_get_name(fn_cu_dev_name, mut name_buf, 128i32, dev[0])
+    let gpu_name = cstr_buf_to_str(name_buf)
+
+    let ctx_out: [u64; 1] = [0u64]
+    let st3 = NvEncDyn.cu_ctx_create(fn_cu_ctx_create, mut ctx_out, 0u32, dev[0])
+    if st3 != 0i32 || ctx_out[0] == 0 {
+        let _ = NvEncDyn.dlclose(cuda_lib)
+        fail NvEncError { code: st3, op: "cuCtxCreate_v2" }
+    }
+    let cu_ctx = ctx_out[0]
+
+    let nvenc_lib = NvEncDyn.dlopen(c"libnvidia-encode.so.1", RTLD_NOW)
+    if nvenc_lib == 0 {
+        let _ = NvEncDyn.cu_ctx_destroy(fn_cu_ctx_destroy, cu_ctx)
+        let _ = NvEncDyn.dlclose(cuda_lib)
+        fail NvEncError { code: -3i32, op: "dlopen(libnvidia-encode.so.1)" }
+    }
+    let fn_max_ver = NvEncDyn.dlsym(nvenc_lib, c"NvEncodeAPIGetMaxSupportedVersion")
+    let fn_create = NvEncDyn.dlsym(nvenc_lib, c"NvEncodeAPICreateInstance")
+    if fn_max_ver == 0 || fn_create == 0 {
+        let _ = NvEncDyn.dlclose(nvenc_lib)
+        let _ = NvEncDyn.cu_ctx_destroy(fn_cu_ctx_destroy, cu_ctx)
+        let _ = NvEncDyn.dlclose(cuda_lib)
+        fail NvEncError { code: -4i32, op: "dlsym(libnvidia-encode)" }
+    }
+
+    let max_v: [u32; 1] = [0u32]
+    let st4 = NvEncDyn.nvenc_get_max_ver(fn_max_ver, mut max_v)
+    if st4 != NV_ENC_SUCCESS {
+        let _ = NvEncDyn.dlclose(nvenc_lib)
+        let _ = NvEncDyn.cu_ctx_destroy(fn_cu_ctx_destroy, cu_ctx)
+        let _ = NvEncDyn.dlclose(cuda_lib)
+        fail NvEncError { code: st4, op: "NvEncodeAPIGetMaxSupportedVersion" }
+    }
+
+    let fns: Vec<u8> = Vec.filled(SZ_FN_LIST, 0u8)
+    let fns_slice = fns.slice_mut(0, SZ_FN_LIST)
+    put_u32(mut fns_slice, 0, FN_LIST_VER)
+    let st5 = NvEncDyn.nvenc_create_instance(fn_create, mut fns_slice)
+    if st5 != NV_ENC_SUCCESS {
+        let _ = NvEncDyn.dlclose(nvenc_lib)
+        let _ = NvEncDyn.cu_ctx_destroy(fn_cu_ctx_destroy, cu_ctx)
+        let _ = NvEncDyn.dlclose(cuda_lib)
+        fail NvEncError { code: st5, op: "NvEncodeAPICreateInstance" }
+    }
+
+    let fn_open = get_u64(fns_slice, FN_OPEN_ENCODE_SESSION_EX)
+    let open_buf: Vec<u8> = Vec.filled(SZ_OPEN_SESSION_EX, 0u8)
+    let open_s = open_buf.slice_mut(0, SZ_OPEN_SESSION_EX)
+    put_u32(mut open_s, OFF_OPEN_VERSION, OPEN_SESSION_EX_VER)
+    put_u32(mut open_s, OFF_OPEN_DEV_TYPE, DEVICE_TYPE_CUDA)
+    put_u64(mut open_s, OFF_OPEN_DEVICE, cu_ctx)
+    put_u32(mut open_s, OFF_OPEN_API_VER, NVENCAPI_VERSION)
+
+    let enc_out: [u64; 1] = [0u64]
+    let st6 = NvEncDyn.nv_open_session_ex(fn_open, mut open_s, mut enc_out)
+    if st6 != NV_ENC_SUCCESS || enc_out[0] == 0 {
+        let _ = NvEncDyn.dlclose(nvenc_lib)
+        let _ = NvEncDyn.cu_ctx_destroy(fn_cu_ctx_destroy, cu_ctx)
+        let _ = NvEncDyn.dlclose(cuda_lib)
+        fail NvEncError { code: st6, op: "nvEncOpenEncodeSessionEx" }
+    }
+
+    LiveCtx {
+        cuda_lib,
+        nvenc_lib,
+        cu_ctx,
+        cu_ctx_destroy_fn: fn_cu_ctx_destroy,
+        encoder: enc_out[0],
+        fns,
+        gpu_name,
+        max_major: max_v[0] >> 4,
+        max_minor: max_v[0] & 0xfu32,
+    }
+}
+
+priv fn close_live_ctx(ctx: LiveCtx) needs { NvEncDyn } {
+    let fn_destroy = get_u64(ctx.fns.view_of(), FN_DESTROY_ENCODER)
+    if fn_destroy != 0 && ctx.encoder != 0 {
+        let _ = NvEncDyn.nv_destroy_encoder(fn_destroy, ctx.encoder)
+    }
+    let _ = NvEncDyn.dlclose(ctx.nvenc_lib)
+    let _ = NvEncDyn.cu_ctx_destroy(ctx.cu_ctx_destroy_fn, ctx.cu_ctx)
+    let _ = NvEncDyn.dlclose(ctx.cuda_lib)
+}
+
+priv fn query_cap(fn_caps: u64, encoder: u64, guid: NvEncGuid, cap_id: u32) -> i32 needs { NvEncDyn } {
+    let p: Vec<u8> = Vec.filled(SZ_CAPS_PARAM, 0u8)
+    let ps = p.slice_mut(0, SZ_CAPS_PARAM)
+    put_u32(mut ps, OFF_CAPS_VERSION, CAPS_PARAM_VER)
+    put_u32(mut ps, OFF_CAPS_TO_QUERY, cap_id)
+    let out: [i32; 1] = [0i32]
+    let st = NvEncDyn.nv_get_caps(fn_caps, encoder, guid.lo_u64(), guid.hi_u64(), mut ps, mut out)
+    if st == NV_ENC_SUCCESS { out[0] } else { -1i32 }
+}
+
+priv fn query_codec_caps(ctx: view LiveCtx, codec: NvEncCodec, guids_buf: [u8], guid_count: u32) -> CodecCaps needs { NvEncDyn } {
+    let cg = codec.codec_guid()
+    let supported = false
+    for i in 0..guid_count {
+        let g = NvEncGuid.read_from(guids_buf, i.to_u64() * 16)
+        if g.eq(cg) {
+            supported = true
+        }
+    }
+    if !supported {
+        return CodecCaps {
+            codec: codec.name(),
+            supported: false,
+            profile_10bit_supported: false,
+            p010_input_supported: false,
+            support_10bit_cap: 0i32,
+            max_bframes: 0i32,
+            width_max: 0i32,
+            height_max: 0i32,
+            mb_per_sec_max: 0i32,
+            intra_refresh: 0i32,
+            temporal_aq: 0i32,
+            dyn_bitrate: 0i32,
+            yuv444: 0i32,
+            lookahead: 0i32,
+            num_engines: 0i32,
+            rc_modes_mask: 0i32,
+        }
+    }
+
+    let fv = ctx.fns.view_of()
+    let fn_prof_cnt = get_u64(fv, FN_GET_ENCODE_PROFILE_COUNT)
+    let fn_prof_get = get_u64(fv, FN_GET_ENCODE_PROFILE_GUIDS)
+    let fn_fmt_cnt = get_u64(fv, FN_GET_INPUT_FORMAT_COUNT)
+    let fn_fmt_get = get_u64(fv, FN_GET_INPUT_FORMATS)
+    let fn_caps = get_u64(fv, FN_GET_ENCODE_CAPS)
+
+    let target_prof = codec.profile_guid()
+    let p_cnt: [u32; 1] = [0u32]
+    let prof_ok = false
+    if NvEncDyn.nv_get_profile_count(fn_prof_cnt, ctx.encoder, cg.lo_u64(), cg.hi_u64(), mut p_cnt) == NV_ENC_SUCCESS && p_cnt[0] > 0 {
+        let pbuf: Vec<u8> = Vec.filled(p_cnt[0].to_u64() * 16, 0u8)
+        let ps = pbuf.slice_mut(0, p_cnt[0].to_u64() * 16)
+        let got: [u32; 1] = [0u32]
+        if NvEncDyn.nv_get_profile_guids(fn_prof_get, ctx.encoder, cg.lo_u64(), cg.hi_u64(), mut ps, p_cnt[0], mut got) == NV_ENC_SUCCESS {
+            for i in 0..got[0] {
+                if NvEncGuid.read_from(pbuf.view_of(), i.to_u64() * 16).eq(target_prof) {
+                    prof_ok = true
+                }
+            }
+        }
+    }
+
+    let f_cnt: [u32; 1] = [0u32]
+    let p010_ok = false
+    if NvEncDyn.nv_get_input_fmt_count(fn_fmt_cnt, ctx.encoder, cg.lo_u64(), cg.hi_u64(), mut f_cnt) == NV_ENC_SUCCESS && f_cnt[0] > 0 {
+        let fbuf: Vec<u32> = Vec.filled(f_cnt[0].to_u64(), 0u32)
+        let fs = fbuf.slice_mut(0, f_cnt[0].to_u64())
+        let got: [u32; 1] = [0u32]
+        if NvEncDyn.nv_get_input_fmts(fn_fmt_get, ctx.encoder, cg.lo_u64(), cg.hi_u64(), mut fs, f_cnt[0], mut got) == NV_ENC_SUCCESS {
+            for i in 0..got[0] {
+                if fbuf[i.to_u64()] == FMT_YUV420_10BIT {
+                    p010_ok = true
+                }
+            }
+        }
+    }
+
+    CodecCaps {
+        codec: codec.name(),
+        supported: true,
+        profile_10bit_supported: prof_ok,
+        p010_input_supported: p010_ok,
+        support_10bit_cap: query_cap(fn_caps, ctx.encoder, cg, CAPS_SUPPORT_10BIT_ENCODE),
+        max_bframes: query_cap(fn_caps, ctx.encoder, cg, CAPS_NUM_MAX_BFRAMES),
+        width_max: query_cap(fn_caps, ctx.encoder, cg, CAPS_WIDTH_MAX),
+        height_max: query_cap(fn_caps, ctx.encoder, cg, CAPS_HEIGHT_MAX),
+        mb_per_sec_max: query_cap(fn_caps, ctx.encoder, cg, CAPS_MB_PER_SEC_MAX),
+        intra_refresh: query_cap(fn_caps, ctx.encoder, cg, CAPS_SUPPORT_INTRA_REFRESH),
+        temporal_aq: query_cap(fn_caps, ctx.encoder, cg, CAPS_SUPPORT_TEMPORAL_AQ),
+        dyn_bitrate: query_cap(fn_caps, ctx.encoder, cg, CAPS_SUPPORT_DYN_BITRATE),
+        yuv444: query_cap(fn_caps, ctx.encoder, cg, CAPS_SUPPORT_YUV444),
+        lookahead: query_cap(fn_caps, ctx.encoder, cg, CAPS_SUPPORT_LOOKAHEAD),
+        num_engines: query_cap(fn_caps, ctx.encoder, cg, CAPS_NUM_ENCODER_ENGINES),
+        rc_modes_mask: query_cap(fn_caps, ctx.encoder, cg, CAPS_SUPPORTED_RC_MODES),
+    }
+}
+
+pub fn probe_hardware() -> ProbeReport needs { NvEncDyn } fails { NvEncError } {
+    let ctx = open_live_ctx()?
+    let fv = ctx.fns.view_of()
+    let fn_gcnt = get_u64(fv, FN_GET_ENCODE_GUID_COUNT)
+    let fn_gget = get_u64(fv, FN_GET_ENCODE_GUIDS)
+    let g_cnt: [u32; 1] = [0u32]
+    let st = NvEncDyn.nv_get_guid_count(fn_gcnt, ctx.encoder, mut g_cnt)
+    if st != NV_ENC_SUCCESS {
+        close_live_ctx(ctx)
+        fail NvEncError { code: st, op: "nvEncGetEncodeGUIDCount" }
+    }
+    let gbuf: Vec<u8> = Vec.filled(g_cnt[0].to_u64() * 16, 0u8)
+    let gs = gbuf.slice_mut(0, g_cnt[0].to_u64() * 16)
+    let got: [u32; 1] = [0u32]
+    let st2 = NvEncDyn.nv_get_guids(fn_gget, ctx.encoder, mut gs, g_cnt[0], mut got)
+    if st2 != NV_ENC_SUCCESS {
+        close_live_ctx(ctx)
+        fail NvEncError { code: st2, op: "nvEncGetEncodeGUIDs" }
+    }
+
+    let hevc = query_codec_caps(ctx, .Hevc, gbuf.view_of(), got[0])
+    let av1 = query_codec_caps(ctx, .Av1, gbuf.view_of(), got[0])
+    let report = ProbeReport {
+        gpu_name: ctx.gpu_name.clone(),
+        driver_max_major: ctx.max_major,
+        driver_max_minor: ctx.max_minor,
+        api_used_major: NVENCAPI_MAJOR_VERSION,
+        api_used_minor: NVENCAPI_MINOR_VERSION,
+        encode_guid_count: got[0],
+        hevc,
+        av1,
+    }
+    close_live_ctx(ctx)
+    report
+}
+
+priv fn fill_p010_gradient(dst_ptr: u64, pitch: u32, width: u32, height: u32, frame_shift: u32) needs { NvEncDyn } {
+    let row_bytes = width.to_u64() * 2
+    let y_row: Vec<u8> = Vec.filled(row_bytes, 0u8)
+    let ys = y_row.slice_mut(0, row_bytes)
+    let uv_row: Vec<u8> = Vec.filled(row_bytes, 0u8)
+    let uvs = uv_row.slice_mut(0, row_bytes)
+
+    // Chroma around neutral 512 (P010 = 0x8000) with smooth horizontal ramp.
+    for x in 0..(width / 2) {
+        let u10 = 448u32 + ((x * 128u32) / (width / 2))
+        let v10 = 576u32 - ((x * 128u32) / (width / 2))
+        let u_p010 = (u10 & 0x3ffu32) << 6
+        let v_p010 = (v10 & 0x3ffu32) << 6
+        let off = x.to_u64() * 4
+        uvs[off] = (u_p010 & 0xffu32).to_u8()
+        uvs[off + 1] = ((u_p010 >> 8) & 0xffu32).to_u8()
+        uvs[off + 2] = (v_p010 & 0xffu32).to_u8()
+        uvs[off + 3] = ((v_p010 >> 8) & 0xffu32).to_u8()
+    }
+
+    // Luma 10-bit PQ ramp (64..940 shifted left 6).
+    for x in 0..width {
+        let y10 = 64u32 + (((x + frame_shift * 16u32) % width) * 876u32) / width
+        let y_p010 = (y10 & 0x3ffu32) << 6
+        let off = x.to_u64() * 2
+        ys[off] = (y_p010 & 0xffu32).to_u8()
+        ys[off + 1] = ((y_p010 >> 8) & 0xffu32).to_u8()
+    }
+
+    let p = pitch.to_u64()
+    for y in 0..height {
+        let _ = NvEncDyn.memcpy_to_raw(dst_ptr + y.to_u64() * p, y_row.view_of(), row_bytes)
+    }
+    let uv_base = dst_ptr + (p * height.to_u64())
+    for y in 0..(height / 2) {
+        let _ = NvEncDyn.memcpy_to_raw(uv_base + y.to_u64() * p, uv_row.view_of(), row_bytes)
+    }
+}
+
+priv fn update_p010_motion_band(dst_ptr: u64, pitch: u32, width: u32, height: u32, frame_idx: u32) needs { NvEncDyn } {
+    let row_bytes = width.to_u64() * 2
+    let band: Vec<u8> = Vec.filled(row_bytes, 0u8)
+    let bs = band.slice_mut(0, row_bytes)
+    let bar_x = (frame_idx * 96u32) % width
+    let bar_w = 192u32
+    for x in 0..width {
+        let dist = if x >= bar_x { x - bar_x } else { bar_x - x }
+        let y10 = if dist < bar_w { 880u32 } else { 128u32 + ((x * 512u32) / width) }
+        let y_p010 = (y10 & 0x3ffu32) << 6
+        let off = x.to_u64() * 2
+        bs[off] = (y_p010 & 0xffu32).to_u8()
+        bs[off + 1] = ((y_p010 >> 8) & 0xffu32).to_u8()
+    }
+    let start_y = (frame_idx * 40u32) % (height - 32u32)
+    let p = pitch.to_u64()
+    for dy in 0..32u32 {
+        let _ = NvEncDyn.memcpy_to_raw(dst_ptr + (start_y + dy).to_u64() * p, band.view_of(), row_bytes)
+    }
+}
+
+priv fn fail_bench(p: HdrEncodeProfile, frames: u32, move op: str, code: i32) -> BenchResult {
+    BenchResult {
+        codec: p.codec.name(),
+        profile: p.codec.profile_name(),
+        preset: p.preset,
+        width: p.width,
+        height: p.height,
+        fps: p.fps,
+        bitrate_mbps: p.bitrate_bps / 1_000_000u32,
+        multipass: p.multipass.name(),
+        frames,
+        idr_frames: 0,
+        p_frames: 0,
+        total_bytes: 0,
+        avg_bytes_per_frame: 0,
+        stats: LatencyStats { count: 0, avg_ms: 0.0, p50_ms: 0.0, p99_ms: 0.0, min_ms: 0.0, max_ms: 0.0 },
+        ok: false,
+        err_op: op,
+        err_code: code,
+    }
+}
+
+pub fn bench_profile(p: HdrEncodeProfile, frames: u32) -> BenchResult needs { NvEncDyn } {
+    let ctx = try { open_live_ctx()? } catch {
+        NvEncError { code, op } => { return fail_bench(p, frames, op, code) }
+    }
+    let fv = ctx.fns.view_of()
+    let fn_preset = get_u64(fv, FN_GET_PRESET_CONFIG_EX)
+    let fn_init = get_u64(fv, FN_INITIALIZE_ENCODER)
+    let fn_cib = get_u64(fv, FN_CREATE_INPUT_BUFFER)
+    let fn_dib = get_u64(fv, FN_DESTROY_INPUT_BUFFER)
+    let fn_cbb = get_u64(fv, FN_CREATE_BITSTREAM_BUFFER)
+    let fn_dbb = get_u64(fv, FN_DESTROY_BITSTREAM_BUFFER)
+    let fn_lib = get_u64(fv, FN_LOCK_INPUT_BUFFER)
+    let fn_uib = get_u64(fv, FN_UNLOCK_INPUT_BUFFER)
+    let fn_enc = get_u64(fv, FN_ENCODE_PICTURE)
+    let fn_lbs = get_u64(fv, FN_LOCK_BITSTREAM)
+    let fn_ubs = get_u64(fv, FN_UNLOCK_BITSTREAM)
+
+    let cg = p.codec.codec_guid()
+    let pg = preset_guid(p.preset)
+
+    let preset_buf: Vec<u8> = Vec.filled(SZ_PRESET_CONFIG, 0u8)
+    let ps = preset_buf.slice_mut(0, SZ_PRESET_CONFIG)
+    put_u32(mut ps, OFF_PRESET_VERSION, PRESET_CONFIG_VER)
+    put_u32(mut ps, OFF_PRESET_CFG + OFF_CFG_VERSION, CONFIG_VER)
+    let st_pre = NvEncDyn.nv_get_preset_cfg_ex(
+        fn_preset, ctx.encoder,
+        cg.lo_u64(), cg.hi_u64(),
+        pg.lo_u64(), pg.hi_u64(),
+        p.tuning_info, mut ps
+    )
+    if st_pre != NV_ENC_SUCCESS {
+        close_live_ctx(ctx)
+        return fail_bench(p, frames, "nvEncGetEncodePresetConfigEx", st_pre)
+    }
+
+    let cfg_buf: Vec<u8> = Vec.filled(SZ_CONFIG, 0u8)
+    let cs = cfg_buf.slice_mut(0, SZ_CONFIG)
+    for i in 0..SZ_CONFIG {
+        cs[i] = preset_buf[OFF_PRESET_CFG + i]
+    }
+    apply_to_nvenc_config(mut cs, p)
+    let cfg_ptr = NvEncDyn.buf_addr(mut cs, 0i32, 0)
+
+    let init_buf: Vec<u8> = Vec.filled(SZ_INIT_PARAMS, 0u8)
+    let is = init_buf.slice_mut(0, SZ_INIT_PARAMS)
+    populate_init_params(mut is, p, cfg_ptr)
+    let st_init = NvEncDyn.nv_init_encoder(fn_init, ctx.encoder, mut is)
+    if st_init != NV_ENC_SUCCESS {
+        let _keep_cv = get_u32(cs, 0)
+        let fn_err = get_u64(fv, FN_GET_LAST_ERROR_STRING)
+        let err_ptr = NvEncDyn.nv_last_err(fn_err, ctx.encoder)
+        let err_buf: [u8; 256] = [0u8; 256]
+        let err_s = if err_ptr != 0 {
+            let _ = NvEncDyn.memcpy_from_raw(mut err_buf, err_ptr, 255u64)
+            cstr_buf_to_str(err_buf)
+        } else {
+            "nvEncInitializeEncoder"
+        }
+        close_live_ctx(ctx)
+        return fail_bench(p, frames, move err_s, st_init)
+    }
+
+    let cib: Vec<u8> = Vec.filled(SZ_CREATE_INPUT_BUF, 0u8)
+    let cibs = cib.slice_mut(0, SZ_CREATE_INPUT_BUF)
+    put_u32(mut cibs, OFF_CIB_VERSION, CREATE_INPUT_BUF_VER)
+    put_u32(mut cibs, OFF_CIB_WIDTH, p.width)
+    put_u32(mut cibs, OFF_CIB_HEIGHT, p.height)
+    put_u32(mut cibs, OFF_CIB_FMT, p.buffer_format)
+    let st_cib = NvEncDyn.nv_create_input_buf(fn_cib, ctx.encoder, mut cibs)
+    if st_cib != NV_ENC_SUCCESS {
+        close_live_ctx(ctx)
+        return fail_bench(p, frames, "nvEncCreateInputBuffer", st_cib)
+    }
+    let in_handle = get_u64(cibs, OFF_CIB_HANDLE)
+
+    let cbb: Vec<u8> = Vec.filled(SZ_CREATE_BITSTREAM_BUF, 0u8)
+    let cbbs = cbb.slice_mut(0, SZ_CREATE_BITSTREAM_BUF)
+    put_u32(mut cbbs, OFF_CBB_VERSION, CREATE_BITSTREAM_BUF_VER)
+    let st_cbb = NvEncDyn.nv_create_bitstream_buf(fn_cbb, ctx.encoder, mut cbbs)
+    if st_cbb != NV_ENC_SUCCESS {
+        let _ = NvEncDyn.nv_destroy_input_buf(fn_dib, ctx.encoder, in_handle)
+        close_live_ctx(ctx)
+        return fail_bench(p, frames, "nvEncCreateBitstreamBuffer", st_cbb)
+    }
+    let bs_handle = get_u64(cbbs, OFF_CBB_HANDLE)
+
+    let lib: Vec<u8> = Vec.filled(SZ_LOCK_INPUT_BUF, 0u8)
+    let libs = lib.slice_mut(0, SZ_LOCK_INPUT_BUF)
+    put_u32(mut libs, OFF_LIB_VERSION, LOCK_INPUT_BUF_VER)
+    put_u64(mut libs, OFF_LIB_HANDLE, in_handle)
+    let st_lib = NvEncDyn.nv_lock_input_buf(fn_lib, ctx.encoder, mut libs)
+    if st_lib != NV_ENC_SUCCESS {
+        let _ = NvEncDyn.nv_destroy_bitstream_buf(fn_dbb, ctx.encoder, bs_handle)
+        let _ = NvEncDyn.nv_destroy_input_buf(fn_dib, ctx.encoder, in_handle)
+        close_live_ctx(ctx)
+        return fail_bench(p, frames, "nvEncLockInputBuffer", st_lib)
+    }
+    let init_ptr = get_u64(libs, OFF_LIB_DATA_PTR)
+    let pitch = get_u32(libs, OFF_LIB_PITCH)
+    fill_p010_gradient(init_ptr, pitch, p.width, p.height, 0u32)
+    let _ = NvEncDyn.nv_unlock_input_buf(fn_uib, ctx.encoder, in_handle)
+
+    let pic: Vec<u8> = Vec.filled(SZ_PIC_PARAMS, 0u8)
+    let pics = pic.slice_mut(0, SZ_PIC_PARAMS)
+    let lbs: Vec<u8> = Vec.filled(SZ_LOCK_BITSTREAM, 0u8)
+    let lbss = lbs.slice_mut(0, SZ_LOCK_BITSTREAM)
+
+    let warmup: u32 = 2u32
+    let total_iters = frames + warmup
+    let samples: Vec<u64> = Vec.with_capacity(frames.to_u64())
+    let total_bytes: u64 = 0
+    let idr_frames: u32 = 0
+    let p_frames: u32 = 0
+
+    for idx in 0..total_iters {
+        put_u32(mut libs, OFF_LIB_VERSION, LOCK_INPUT_BUF_VER)
+        put_u64(mut libs, OFF_LIB_HANDLE, in_handle)
+        if NvEncDyn.nv_lock_input_buf(fn_lib, ctx.encoder, mut libs) == NV_ENC_SUCCESS {
+            let ptr = get_u64(libs, OFF_LIB_DATA_PTR)
+            let cur_pitch = get_u32(libs, OFF_LIB_PITCH)
+            update_p010_motion_band(ptr, cur_pitch, p.width, p.height, idx)
+            let _ = NvEncDyn.nv_unlock_input_buf(fn_uib, ctx.encoder, in_handle)
+        }
+
+        for b in 0..128u64 { pics[b] = 0u8 }
+        put_u32(mut pics, OFF_PIC_VERSION, PIC_PARAMS_VER)
+        put_u32(mut pics, OFF_PIC_WIDTH, p.width)
+        put_u32(mut pics, OFF_PIC_HEIGHT, p.height)
+        put_u32(mut pics, OFF_PIC_PITCH, pitch)
+        let flags: u32 = if idx == 0 || idx == warmup { PIC_FLAG_FORCEIDR } else { 0u32 }
+        put_u32(mut pics, OFF_PIC_FLAGS, flags)
+        put_u32(mut pics, OFF_PIC_FRAME_IDX, idx)
+        put_u64(mut pics, OFF_PIC_TIMESTAMP, idx.to_u64())
+        put_u64(mut pics, OFF_PIC_INPUT_BUF, in_handle)
+        put_u64(mut pics, OFF_PIC_OUT_BITSTREAM, bs_handle)
+        put_u32(mut pics, OFF_PIC_BUF_FMT, p.buffer_format)
+        put_u32(mut pics, OFF_PIC_STRUCT, PIC_STRUCT_FRAME)
+
+        for b in 0..128u64 { lbss[b] = 0u8 }
+        put_u32(mut lbss, OFF_LBS_VERSION, LOCK_BITSTREAM_VER)
+        put_u64(mut lbss, OFF_LBS_OUT_BITSTREAM, bs_handle)
+
+        let t0 = now_monotonic_ns()
+        let st_enc = NvEncDyn.nv_encode_picture(fn_enc, ctx.encoder, mut pics)
+        if st_enc != NV_ENC_SUCCESS {
+            let _ = NvEncDyn.nv_destroy_bitstream_buf(fn_dbb, ctx.encoder, bs_handle)
+            let _ = NvEncDyn.nv_destroy_input_buf(fn_dib, ctx.encoder, in_handle)
+            close_live_ctx(ctx)
+            return fail_bench(p, frames, "nvEncEncodePicture", st_enc)
+        }
+        let st_lbs = NvEncDyn.nv_lock_bitstream(fn_lbs, ctx.encoder, mut lbss)
+        let t1 = now_monotonic_ns()
+        if st_lbs != NV_ENC_SUCCESS {
+            let _ = NvEncDyn.nv_destroy_bitstream_buf(fn_dbb, ctx.encoder, bs_handle)
+            let _ = NvEncDyn.nv_destroy_input_buf(fn_dib, ctx.encoder, in_handle)
+            close_live_ctx(ctx)
+            return fail_bench(p, frames, "nvEncLockBitstream", st_lbs)
+        }
+        let sz = get_u32(lbss, OFF_LBS_SIZE_BYTES).to_u64()
+        let pt = get_u32(lbss, OFF_LBS_PIC_TYPE)
+        let _ = NvEncDyn.nv_unlock_bitstream(fn_ubs, ctx.encoder, bs_handle)
+
+        if idx >= warmup {
+            samples.push(if t1 >= t0 { t1 - t0 } else { 0u64 })
+            total_bytes += sz
+            if pt == PIC_TYPE_IDR || pt == PIC_TYPE_I {
+                idr_frames += 1u32
+            } else {
+                p_frames += 1u32
+            }
+        }
+    }
+
+    let _ = NvEncDyn.nv_destroy_bitstream_buf(fn_dbb, ctx.encoder, bs_handle)
+    let _ = NvEncDyn.nv_destroy_input_buf(fn_dib, ctx.encoder, in_handle)
+    close_live_ctx(ctx)
+
+    let stats = compute_latency_stats(samples.view_of())
+    let avg_bytes = if frames > 0 { total_bytes / frames.to_u64() } else { 0u64 }
+    BenchResult {
+        codec: p.codec.name(),
+        profile: p.codec.profile_name(),
+        preset: p.preset,
+        width: p.width,
+        height: p.height,
+        fps: p.fps,
+        bitrate_mbps: p.bitrate_bps / 1_000_000u32,
+        multipass: p.multipass.name(),
+        frames,
+        idr_frames,
+        p_frames,
+        total_bytes,
+        avg_bytes_per_frame: avg_bytes,
+        stats,
+        ok: true,
+        err_op: "",
+        err_code: 0i32,
+    }
+}

@@ -1,0 +1,126 @@
+namespace drm_cli
+
+priv fn pack_fourcc(a: u8, b: u8, c: u8, d: u8) -> u32 {
+    a.to_u32() | (b.to_u32() << 8u32) | (c.to_u32() << 16u32) | (d.to_u32() << 24u32)
+}
+
+test "UAPI struct sizes and ioctl numbers match kernel ABI" {
+    assert std.mem.size_of<ScanoutSnapshot>() == 64u64
+    assert std.mem.size_of<FlipStats>() == 48u64
+    assert std.mem.size_of<ScanoutExportReq>() == 80u64
+    assert std.mem.size_of<FlipStatsResp>() == 112u64
+    assert DRM_IOCTL_NVIDIA_FORGE_SCANOUT_EXPORT == 0xC0506470u64
+    assert DRM_IOCTL_NVIDIA_FORGE_FLIP_STATS == 0x80706471u64
+    assert std.os.ENOTTY == 25i32
+}
+
+test "hex_u64 formats zero, small, ioctl, and max values" {
+    assert hex_u64(0u64) == "0x0"
+    assert hex_u64(0xFu64) == "0xf"
+    assert hex_u64(0x10u64) == "0x10"
+    assert hex_u64(0xC0506470u64) == "0xc0506470"
+    assert hex_u64(0x80706471u64) == "0x80706471"
+    assert hex_u64(0xFFFFFFFFFFFFFFFFu64) == "0xffffffffffffffff"
+}
+
+test "fourcc_decode handles XR24, AR24, XB30, AB30, NV12, P010 and edge cases" {
+    assert fourcc_decode(pack_fourcc(88u8, 82u8, 50u8, 52u8)) == "XR24"
+    assert fourcc_decode(pack_fourcc(65u8, 82u8, 50u8, 52u8)) == "AR24"
+    assert fourcc_decode(pack_fourcc(88u8, 66u8, 51u8, 48u8)) == "XB30"
+    assert fourcc_decode(pack_fourcc(65u8, 66u8, 51u8, 48u8)) == "AB30"
+    assert fourcc_decode(pack_fourcc(78u8, 86u8, 49u8, 50u8)) == "NV12"
+    assert fourcc_decode(pack_fourcc(80u8, 48u8, 49u8, 48u8)) == "P010"
+    assert fourcc_decode(0u32) == "0000"
+    assert fourcc_decode(pack_fourcc(1u8, 65u8, 0x7Fu8, 66u8)) == "?A?B"
+}
+
+test "json_escape and json_str escape quotes, slashes, and control characters" {
+    assert json_escape("/dev/dri/card1") == "/dev/dri/card1"
+    assert json_str("ok") == "\"ok\""
+    assert json_escape("a\"b\\c") == "a\\\"b\\\\c"
+    assert json_escape("line1\nline2\r\t") == "line1\\nline2\\r\\t"
+
+    let ctrl_bytes: std.bytes.Bytes = std.bytes.Bytes.new()
+    ctrl_bytes.push_byte(8u8)
+    ctrl_bytes.push_byte(12u8)
+    ctrl_bytes.push_byte(1u8)
+    ctrl_bytes.push_byte(0x1Fu8)
+    let ctrl_str = ctrl_bytes.to_str()?
+    assert json_escape(ctrl_str) == "\\b\\f\\u0001\\u001f"
+    assert json_bool(true) == "true"
+    assert json_bool(false) == "false"
+}
+
+test "format_flip_stats_json and format_scanout_json emit valid structured fields" {
+    let stats = FlipStats {
+        atomic_commits: 10u64,
+        async_flips: 3u64,
+        vblank_suppressed: 7u64,
+        scanout_exports: 2u64,
+        syncobj_fast_signals: 5u64,
+        fence_slab_hits: 9u64,
+    }
+    let stats_ok = format_flip_stats_json(true, 0i32, stats)
+    assert stats_ok == "{\"passed\": true, \"errno\": 0, \"error\": null, \"atomic_commits\": 10, \"async_flips\": 3, \"vblank_suppressed\": 7, \"scanout_exports\": 2, \"syncobj_fast_signals\": 5, \"fence_slab_hits\": 9}"
+
+    let stats_err = format_flip_stats_json(false, std.os.ENOTTY, zero_flip_stats())
+    assert stats_err == "{\"passed\": false, \"errno\": 25, \"error\": \"ENOTTY\", \"atomic_commits\": 0, \"async_flips\": 0, \"vblank_suppressed\": 0, \"scanout_exports\": 0, \"syncobj_fast_signals\": 0, \"fence_slab_hits\": 0}"
+
+    let snap = ScanoutSnapshot {
+        fb_id: 42u32,
+        gem_handle: 7u32,
+        width: 3840u32,
+        height: 2160u32,
+        pitch: 15360u32,
+        fourcc: pack_fourcc(88u8, 82u8, 50u8, 52u8),
+        modifier: 0x0300000000000014u64,
+        hdr_eotf: 2u32,
+        colorspace: 1u32,
+        flip_seq: 99u64,
+        flip_ktime_ns: 123456789u64,
+        timeline_point: 11u64,
+    }
+    let snap_json = format_scanout_json(snap)
+    assert snap_json == "{\"fb_id\": 42, \"gem_handle\": 7, \"width\": 3840, \"height\": 2160, \"pitch\": 15360, \"fourcc\": \"XR24\", \"fourcc_raw\": \"0x34325258\", \"modifier\": \"0x300000000000014\", \"hdr_eotf\": 2, \"colorspace\": 1, \"flip_seq\": 99, \"flip_ktime_ns\": 123456789, \"timeline_point\": 11}"
+}
+
+test "parse_cli_args handles defaults, flags, and rejects bad input" {
+    let empty: [str] = []
+    let c0 = parse_cli_args(empty)?
+    assert c0.device_path == "/dev/dri/card1"
+    assert !c0.no_export
+
+    let c1 = parse_cli_args(["--no-export"])?
+    assert c1.device_path == "/dev/dri/card1"
+    assert c1.no_export
+
+    let c2 = parse_cli_args(["/dev/dri/card2", "--no-export"])?
+    assert c2.device_path == "/dev/dri/card2"
+    assert c2.no_export
+
+    let c3 = parse_cli_args(["--no-export", "/dev/dri/renderD128"])?
+    assert c3.device_path == "/dev/dri/renderD128"
+    assert c3.no_export
+
+    let bad_flag = match try parse_cli_args(["--bogus"]) {
+        .Ok(_) => false,
+        .Err(CliError.BadArgs { .. }) => true,
+    }
+    assert bad_flag
+
+    let extra_arg = match try parse_cli_args(["/dev/dri/card1", "/dev/dri/card2"]) {
+        .Ok(_) => false,
+        .Err(CliError.BadArgs { .. }) => true,
+    }
+    assert extra_arg
+}
+
+test "errno_name maps common Linux errnos" {
+    assert errno_name(0i32) == "OK"
+    assert errno_name(std.os.ENOTTY) == "ENOTTY"
+    assert errno_name(std.os.EACCES) == "EACCES"
+    assert errno_name(std.os.ENOENT) == "ENOENT"
+    assert errno_name(std.os.EINVAL) == "EINVAL"
+    assert errno_name(19i32) == "ENODEV"
+    assert errno_name(999i32) == "ERRNO"
+}

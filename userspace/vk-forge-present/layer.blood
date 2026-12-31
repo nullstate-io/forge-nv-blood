@@ -1,0 +1,1032 @@
+namespace vk_forge_present
+
+// ── Khronos Vulkan 1.3/1.4 x86_64 LP64 ABI constants & structs ──────────────────
+// Note: /usr/include/vulkan/{vulkan_core,vk_layer}.h were absent on Forge at
+// build time (libvulkan-dev not installed). Layouts below match System V AMD64
+// LP64 Khronos Vulkan 1.3/1.4 spec and are verified by size assertions in tests.
+
+pub const VK_SUCCESS: i32 = 0i32
+pub const VK_ERROR_OUT_OF_HOST_MEMORY: i32 = -1i32
+pub const VK_ERROR_INITIALIZATION_FAILED: i32 = -3i32
+pub const VK_ERROR_LAYER_NOT_PRESENT: i32 = -6i32
+pub const VK_SUBOPTIMAL_KHR: i32 = 1000001003i32
+pub const VK_ERROR_OUT_OF_DATE_KHR: i32 = -1000001004i32
+
+pub const VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO: i32 = 1i32
+pub const VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO: i32 = 3i32
+pub const VK_STRUCTURE_TYPE_LOADER_INSTANCE_CREATE_INFO: i32 = 47i32
+pub const VK_STRUCTURE_TYPE_LOADER_DEVICE_CREATE_INFO: i32 = 48i32
+pub const VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR: i32 = 1000001000i32
+pub const VK_STRUCTURE_TYPE_PRESENT_INFO_KHR: i32 = 1000001001i32
+
+pub const LAYER_NEGOTIATE_INTERFACE_STRUCT: i32 = 1i32
+pub const CURRENT_LOADER_LAYER_INTERFACE_VERSION: u32 = 2u32
+pub const MIN_SUPPORTED_LOADER_LAYER_INTERFACE_VERSION: u32 = 1u32
+pub const VK_LAYER_LINK_INFO: i32 = 0i32
+
+/// `VkNegotiateLayerInterface` (48 bytes, align 8 on x86_64 LP64).
+@repr(C)
+@derive(Copy, Eq)
+pub struct VkNegotiateLayerInterface {
+    pub s_type: i32,
+    pub _pad0: i32,
+    pub p_next: u64,
+    pub loader_layer_interface_version: u32,
+    pub _pad1: u32,
+    pub pfn_get_instance_proc_addr: u64,
+    pub pfn_get_device_proc_addr: u64,
+    pub pfn_get_physical_device_proc_addr: u64,
+}
+
+/// `VkLayerInstanceLink` (24 bytes, align 8).
+@repr(C)
+@derive(Copy, Eq)
+pub struct VkLayerInstanceLink {
+    pub p_next: u64,
+    pub pfn_next_get_instance_proc_addr: u64,
+    pub pfn_next_get_physical_device_proc_addr: u64,
+}
+
+/// `VkLayerInstanceCreateInfo` (32 bytes, align 8).
+@repr(C)
+@derive(Copy, Eq)
+pub struct VkLayerInstanceCreateInfo {
+    pub s_type: i32,
+    pub _pad0: i32,
+    pub p_next: u64,
+    pub function: i32,
+    pub _pad1: i32,
+    pub p_layer_info: u64,
+}
+
+/// `VkLayerDeviceLink` (24 bytes, align 8).
+@repr(C)
+@derive(Copy, Eq)
+pub struct VkLayerDeviceLink {
+    pub p_next: u64,
+    pub pfn_next_get_instance_proc_addr: u64,
+    pub pfn_next_get_device_proc_addr: u64,
+}
+
+/// `VkLayerDeviceCreateInfo` (32 bytes, align 8).
+@repr(C)
+@derive(Copy, Eq)
+pub struct VkLayerDeviceCreateInfo {
+    pub s_type: i32,
+    pub _pad0: i32,
+    pub p_next: u64,
+    pub function: i32,
+    pub _pad1: i32,
+    pub p_layer_info: u64,
+}
+
+/// `VkExtent2D` (8 bytes, align 4).
+@repr(C)
+@derive(Copy, Eq)
+pub struct VkExtent2D {
+    pub width: u32,
+    pub height: u32,
+}
+
+/// `VkSwapchainCreateInfoKHR` (104 bytes, align 8 on x86_64 LP64).
+@repr(C)
+@derive(Copy, Eq)
+pub struct VkSwapchainCreateInfoKHR {
+    pub s_type: i32,
+    pub _pad0: i32,
+    pub p_next: u64,
+    pub flags: u32,
+    pub _pad1: u32,
+    pub surface: u64,
+    pub min_image_count: u32,
+    pub image_format: i32,
+    pub image_color_space: i32,
+    pub image_extent: VkExtent2D,
+    pub image_array_layers: u32,
+    pub image_usage: u32,
+    pub image_sharing_mode: i32,
+    pub queue_family_index_count: u32,
+    pub _pad2: u32,
+    pub p_queue_family_indices: u64,
+    pub pre_transform: i32,
+    pub composite_alpha: i32,
+    pub present_mode: i32,
+    pub clipped: u32,
+    pub old_swapchain: u64,
+}
+
+/// `VkPresentInfoKHR` (64 bytes, align 8 on x86_64 LP64).
+@repr(C)
+@derive(Copy, Eq)
+pub struct VkPresentInfoKHR {
+    pub s_type: i32,
+    pub _pad0: i32,
+    pub p_next: u64,
+    pub wait_semaphore_count: u32,
+    pub _pad1: u32,
+    pub p_wait_semaphores: u64,
+    pub swapchain_count: u32,
+    pub _pad2: u32,
+    pub p_swapchains: u64,
+    pub p_image_indices: u64,
+    pub p_results: u64,
+}
+
+/// Diagnostic snapshot exported by `forge_present_get_stats`.
+@repr(C)
+@derive(Copy, Eq)
+pub struct ForgePresentStats {
+    pub total_presents: u64,
+    pub last_present_ns: u64,
+    pub last_frame_seq: u64,
+    pub min_ns: u64,
+    pub p50_ns: u64,
+    pub p99_ns: u64,
+    pub p999_ns: u64,
+    pub max_ns: u64,
+    pub one_pct_low_ns: u64,
+    pub ring_count: u32,
+    pub active_swapchains: u32,
+    pub last_swapchain_width: u32,
+    pub last_swapchain_height: u32,
+    pub last_swapchain_format: i32,
+    pub last_swapchain_present_mode: i32,
+}
+
+// ── Static .bss state slab layout (9,664 bytes <= 16,384 bytes) ─────────────────
+priv const OFF_TOTAL_PRESENTS: u64 = 0x0000u64
+priv const OFF_LAST_PRESENT_NS: u64 = 0x0008u64
+priv const OFF_RING_HEAD: u64 = 0x0010u64
+priv const OFF_RING_COUNT: u64 = 0x0014u64
+priv const OFF_ACTIVE_SWAPCHAINS: u64 = 0x0018u64
+priv const OFF_LAST_SC_WIDTH: u64 = 0x001Cu64
+priv const OFF_LAST_SC_HEIGHT: u64 = 0x0020u64
+priv const OFF_LAST_SC_FORMAT: u64 = 0x0024u64
+priv const OFF_LAST_SC_PRESENT_MODE: u64 = 0x0028u64
+priv const OFF_LAST_SC_COLORSPACE: u64 = 0x002Cu64
+priv const OFF_LAST_SC_IMAGE_COUNT: u64 = 0x0030u64
+priv const OFF_INIT_COUNT: u64 = 0x0034u64
+priv const OFF_LAST_FRAME_SEQ: u64 = 0x0038u64
+
+priv const OFF_RING_SAMPLES: u64 = 0x0040u64
+priv const OFF_SC_TABLE: u64 = 0x2040u64
+priv const SC_ENTRY_STRIDE: u64 = 48u64
+priv const OFF_INST_TABLE: u64 = 0x2340u64
+priv const INST_ENTRY_STRIDE: u64 = 32u64
+priv const INST_TABLE_CAP: u64 = 8u64
+priv const OFF_DEV_TABLE: u64 = 0x2440u64
+priv const DEV_ENTRY_STRIDE: u64 = 48u64
+priv const DEV_TABLE_CAP: u64 = 8u64
+
+// ── External C anchor + indirect Vulkan dispatch ────────────────────────────────
+priv extern service Anchor {
+    fn base() -> u64 = "forge_present_anchor_base"
+    fn lock() = "forge_present_anchor_lock"
+    fn unlock() = "forge_present_anchor_unlock"
+    fn clock_ns() -> u64 = "forge_present_clock_ns"
+    fn reset() = "forge_present_anchor_reset"
+}
+
+priv extern service VkDispatch {
+    @indirect fn get_proc_addr(fp: u64, handle: u64, name: u64) -> u64
+    @indirect fn create_instance(fp: u64, p_create_info: u64, p_alloc: u64, p_instance: u64) -> i32
+    @indirect fn destroy_instance(fp: u64, instance: u64, p_alloc: u64)
+    @indirect fn create_device(fp: u64, phys_dev: u64, p_create_info: u64, p_alloc: u64, p_device: u64) -> i32
+    @indirect fn destroy_device(fp: u64, device: u64, p_alloc: u64)
+    @indirect fn create_swapchain(fp: u64, device: u64, p_create_info: u64, p_alloc: u64, p_swapchain: u64) -> i32
+    @indirect fn destroy_swapchain(fp: u64, device: u64, swapchain: u64, p_alloc: u64)
+    @indirect fn queue_present(fp: u64, queue: u64, p_present_info: u64) -> i32
+}
+
+priv extern service LayerSyms {
+    @c_symbol("vkGetInstanceProcAddr")
+    fn get_instance_proc_addr() -> std.ffi.CFn<u64>
+    @c_symbol("vkGetDeviceProcAddr")
+    fn get_device_proc_addr() -> std.ffi.CFn<u64>
+    @c_symbol("vkCreateInstance")
+    fn create_instance() -> std.ffi.CFn<u64>
+    @c_symbol("vkDestroyInstance")
+    fn destroy_instance() -> std.ffi.CFn<u64>
+    @c_symbol("vkCreateDevice")
+    fn create_device() -> std.ffi.CFn<u64>
+    @c_symbol("vkDestroyDevice")
+    fn destroy_device() -> std.ffi.CFn<u64>
+    @c_symbol("vkCreateSwapchainKHR")
+    fn create_swapchain() -> std.ffi.CFn<u64>
+    @c_symbol("vkDestroySwapchainKHR")
+    fn destroy_swapchain() -> std.ffi.CFn<u64>
+    @c_symbol("vkQueuePresentKHR")
+    fn queue_present() -> std.ffi.CFn<u64>
+    @c_symbol("forge_present_get_stats")
+    fn get_stats() -> std.ffi.CFn<u64>
+}
+
+// ── Low-level typed raw memory helpers (zero-alloc) ─────────────────────────────
+priv fn rd_u64(addr: u64) -> u64 needs { std.Unsafe } {
+    std.ffi.Ptr.from_raw<u64>(addr).read()
+}
+priv fn wr_u64(addr: u64, v: u64) needs { std.Unsafe } {
+    std.ffi.MutPtr.from_raw<u64>(addr).write(v)
+}
+priv fn rd_u32(addr: u64) -> u32 needs { std.Unsafe } {
+    std.ffi.Ptr.from_raw<u32>(addr).read()
+}
+priv fn wr_u32(addr: u64, v: u32) needs { std.Unsafe } {
+    std.ffi.MutPtr.from_raw<u32>(addr).write(v)
+}
+priv fn rd_i32(addr: u64) -> i32 needs { std.Unsafe } {
+    std.ffi.Ptr.from_raw<i32>(addr).read()
+}
+priv fn wr_i32(addr: u64, v: i32) needs { std.Unsafe } {
+    std.ffi.MutPtr.from_raw<i32>(addr).write(v)
+}
+priv fn rd_u8(addr: u64) -> u8 needs { std.Unsafe } {
+    std.ffi.Ptr.from_raw<u8>(addr).read()
+}
+
+priv fn dispatch_key_of(handle: u64) -> u64 needs { std.Unsafe } {
+    if handle == 0u64 { 0u64 } else { rd_u64(handle) }
+}
+
+priv fn cstr_eq_lit(cstr_addr: u64, lit: str) -> bool needs { std.Unsafe } {
+    if cstr_addr == 0u64 {
+        return false
+    }
+    let bytes: [u8] = lit
+    let n: u64 = bytes.len()
+    let i: u64 = 0u64
+    while i < n {
+        if rd_u8(cstr_addr + i) != bytes[i] {
+            return false
+        }
+        i = i + 1u64
+    }
+    rd_u8(cstr_addr + n) == 0u8
+}
+
+// ── Instance & device dispatch tables in static .bss ────────────────────────────
+priv fn inst_slot_find(base: u64, key: u64) -> u64 needs { std.Unsafe } {
+    if key == 0u64 {
+        return INST_TABLE_CAP
+    }
+    let i: u64 = 0u64
+    while i < INST_TABLE_CAP {
+        let slot: u64 = base + OFF_INST_TABLE + i * INST_ENTRY_STRIDE
+        if rd_u64(slot) == key {
+            return i
+        }
+        i = i + 1u64
+    }
+    INST_TABLE_CAP
+}
+
+priv fn inst_slot_put(base: u64, key: u64, next_gipa: u64, next_destroy: u64, next_pdpa: u64) needs { std.Unsafe } {
+    if key == 0u64 {
+        return ()
+    }
+    let idx: u64 = inst_slot_find(base, key)
+    if idx == INST_TABLE_CAP {
+        let i: u64 = 0u64
+        while i < INST_TABLE_CAP {
+            let slot: u64 = base + OFF_INST_TABLE + i * INST_ENTRY_STRIDE
+            if rd_u64(slot) == 0u64 {
+                idx = i
+                break ()
+            }
+            i = i + 1u64
+        }
+    }
+    if idx < INST_TABLE_CAP {
+        let slot: u64 = base + OFF_INST_TABLE + idx * INST_ENTRY_STRIDE
+        wr_u64(slot + 0u64, key)
+        wr_u64(slot + 8u64, next_gipa)
+        wr_u64(slot + 16u64, next_destroy)
+        wr_u64(slot + 24u64, next_pdpa)
+    }
+}
+
+priv fn inst_slot_remove(base: u64, key: u64) -> u64 needs { std.Unsafe } {
+    let idx: u64 = inst_slot_find(base, key)
+    if idx >= INST_TABLE_CAP {
+        return 0u64
+    }
+    let slot: u64 = base + OFF_INST_TABLE + idx * INST_ENTRY_STRIDE
+    let next_destroy: u64 = rd_u64(slot + 16u64)
+    wr_u64(slot + 0u64, 0u64)
+    wr_u64(slot + 8u64, 0u64)
+    wr_u64(slot + 16u64, 0u64)
+    wr_u64(slot + 24u64, 0u64)
+    next_destroy
+}
+
+priv fn dev_slot_find(base: u64, key: u64) -> u64 needs { std.Unsafe } {
+    if key == 0u64 {
+        return DEV_TABLE_CAP
+    }
+    let i: u64 = 0u64
+    while i < DEV_TABLE_CAP {
+        let slot: u64 = base + OFF_DEV_TABLE + i * DEV_ENTRY_STRIDE
+        if rd_u64(slot) == key {
+            return i
+        }
+        i = i + 1u64
+    }
+    DEV_TABLE_CAP
+}
+
+priv fn dev_slot_put(
+    base: u64,
+    key: u64,
+    next_gdpa: u64,
+    next_destroy: u64,
+    next_create_sc: u64,
+    next_destroy_sc: u64,
+    next_present: u64,
+) needs { std.Unsafe } {
+    if key == 0u64 {
+        return ()
+    }
+    let idx: u64 = dev_slot_find(base, key)
+    if idx == DEV_TABLE_CAP {
+        let i: u64 = 0u64
+        while i < DEV_TABLE_CAP {
+            let slot: u64 = base + OFF_DEV_TABLE + i * DEV_ENTRY_STRIDE
+            if rd_u64(slot) == 0u64 {
+                idx = i
+                break ()
+            }
+            i = i + 1u64
+        }
+    }
+    if idx < DEV_TABLE_CAP {
+        let slot: u64 = base + OFF_DEV_TABLE + idx * DEV_ENTRY_STRIDE
+        wr_u64(slot + 0u64, key)
+        wr_u64(slot + 8u64, next_gdpa)
+        wr_u64(slot + 16u64, next_destroy)
+        wr_u64(slot + 24u64, next_create_sc)
+        wr_u64(slot + 32u64, next_destroy_sc)
+        wr_u64(slot + 40u64, next_present)
+    }
+}
+
+priv fn dev_slot_remove(base: u64, key: u64) -> u64 needs { std.Unsafe } {
+    let idx: u64 = dev_slot_find(base, key)
+    if idx >= DEV_TABLE_CAP {
+        return 0u64
+    }
+    let slot: u64 = base + OFF_DEV_TABLE + idx * DEV_ENTRY_STRIDE
+    let next_destroy: u64 = rd_u64(slot + 16u64)
+    wr_u64(slot + 0u64, 0u64)
+    wr_u64(slot + 8u64, 0u64)
+    wr_u64(slot + 16u64, 0u64)
+    wr_u64(slot + 24u64, 0u64)
+    wr_u64(slot + 32u64, 0u64)
+    wr_u64(slot + 40u64, 0u64)
+    next_destroy
+}
+
+// ── Swapchain & latency ring in static .bss (zero 8 KiB copy on hot path) ───────
+priv fn sc_bss_find(base: u64, handle: u64) -> u64 needs { std.Unsafe } {
+    if handle == 0u64 {
+        return SWAPCHAIN_TABLE_CAP
+    }
+    let i: u64 = 0u64
+    while i < SWAPCHAIN_TABLE_CAP {
+        let slot: u64 = base + OFF_SC_TABLE + i * SC_ENTRY_STRIDE
+        if rd_u32(slot + 40u64) != 0u32 && rd_u64(slot + 0u64) == handle {
+            return i
+        }
+        i = i + 1u64
+    }
+    SWAPCHAIN_TABLE_CAP
+}
+
+priv fn sc_bss_put(
+    base: u64,
+    handle: u64,
+    width: u32,
+    height: u32,
+    format: i32,
+    colorspace: i32,
+    present_mode: i32,
+    image_count: u32,
+) needs { std.Unsafe } {
+    if handle == 0u64 {
+        return ()
+    }
+    let idx: u64 = sc_bss_find(base, handle)
+    let is_new: bool = idx == SWAPCHAIN_TABLE_CAP
+    if is_new {
+        let i: u64 = 0u64
+        while i < SWAPCHAIN_TABLE_CAP {
+            let slot: u64 = base + OFF_SC_TABLE + i * SC_ENTRY_STRIDE
+            if rd_u32(slot + 40u64) == 0u32 {
+                idx = i
+                break ()
+            }
+            i = i + 1u64
+        }
+    }
+    if idx < SWAPCHAIN_TABLE_CAP {
+        let slot: u64 = base + OFF_SC_TABLE + idx * SC_ENTRY_STRIDE
+        let seq: u64 = if is_new { 0u64 } else { rd_u64(slot + 8u64) }
+        wr_u64(slot + 0u64, handle)
+        wr_u64(slot + 8u64, seq)
+        wr_u32(slot + 16u64, width)
+        wr_u32(slot + 20u64, height)
+        wr_i32(slot + 24u64, format)
+        wr_i32(slot + 28u64, colorspace)
+        wr_i32(slot + 32u64, present_mode)
+        wr_u32(slot + 36u64, image_count)
+        wr_u32(slot + 40u64, 1u32)
+        wr_u32(slot + 44u64, 0u32)
+        if is_new {
+            let active: u32 = rd_u32(base + OFF_ACTIVE_SWAPCHAINS)
+            wr_u32(base + OFF_ACTIVE_SWAPCHAINS, active + 1u32)
+        }
+        wr_u32(base + OFF_LAST_SC_WIDTH, width)
+        wr_u32(base + OFF_LAST_SC_HEIGHT, height)
+        wr_i32(base + OFF_LAST_SC_FORMAT, format)
+        wr_i32(base + OFF_LAST_SC_PRESENT_MODE, present_mode)
+        wr_i32(base + OFF_LAST_SC_COLORSPACE, colorspace)
+        wr_u32(base + OFF_LAST_SC_IMAGE_COUNT, image_count)
+    }
+}
+
+priv fn sc_bss_remove(base: u64, handle: u64) needs { std.Unsafe } {
+    let idx: u64 = sc_bss_find(base, handle)
+    if idx >= SWAPCHAIN_TABLE_CAP {
+        return ()
+    }
+    let slot: u64 = base + OFF_SC_TABLE + idx * SC_ENTRY_STRIDE
+    wr_u64(slot + 0u64, 0u64)
+    wr_u64(slot + 8u64, 0u64)
+    wr_u32(slot + 16u64, 0u32)
+    wr_u32(slot + 20u64, 0u32)
+    wr_i32(slot + 24u64, 0i32)
+    wr_i32(slot + 28u64, 0i32)
+    wr_i32(slot + 32u64, 0i32)
+    wr_u32(slot + 36u64, 0u32)
+    wr_u32(slot + 40u64, 0u32)
+    let active: u32 = rd_u32(base + OFF_ACTIVE_SWAPCHAINS)
+    if active > 0u32 {
+        wr_u32(base + OFF_ACTIVE_SWAPCHAINS, active - 1u32)
+    }
+}
+
+priv fn sc_bss_bump_present(base: u64, handle: u64) -> u64 needs { std.Unsafe } {
+    let idx: u64 = sc_bss_find(base, handle)
+    if idx >= SWAPCHAIN_TABLE_CAP {
+        return 0u64
+    }
+    let slot: u64 = base + OFF_SC_TABLE + idx * SC_ENTRY_STRIDE
+    let seq: u64 = rd_u64(slot + 8u64) + 1u64
+    wr_u64(slot + 8u64, seq)
+    wr_u64(base + OFF_LAST_FRAME_SEQ, seq)
+    seq
+}
+
+priv fn ring_bss_record_timestamp(base: u64, now_ns: u64) needs { std.Unsafe } {
+    let prev_ns: u64 = rd_u64(base + OFF_LAST_PRESENT_NS)
+    let total: u64 = rd_u64(base + OFF_TOTAL_PRESENTS) + 1u64
+    wr_u64(base + OFF_TOTAL_PRESENTS, total)
+    wr_u64(base + OFF_LAST_PRESENT_NS, now_ns)
+    if prev_ns == 0u64 {
+        return ()
+    }
+    let delta: u64 = if now_ns >= prev_ns { now_ns - prev_ns } else { 0u64 }
+    let head: u32 = rd_u32(base + OFF_RING_HEAD)
+    let idx: u64 = (head & LATENCY_RING_MASK).to_u64()
+    wr_u64(base + OFF_RING_SAMPLES + idx * 8u64, delta)
+    wr_u32(base + OFF_RING_HEAD, (head + 1u32) & LATENCY_RING_MASK)
+    let count: u32 = rd_u32(base + OFF_RING_COUNT)
+    if count < LATENCY_RING_CAP_U32 {
+        wr_u32(base + OFF_RING_COUNT, count + 1u32)
+    }
+}
+
+priv fn find_loader_link_info(p_create_info: u64, expected_stype: i32) -> u64 needs { std.Unsafe } {
+    if p_create_info == 0u64 {
+        return 0u64
+    }
+    let node: u64 = rd_u64(p_create_info + 8u64)
+    let steps: u32 = 0u32
+    while node != 0u64 && steps < 64u32 {
+        let s_type: i32 = rd_i32(node + 0u64)
+        let func: i32 = rd_i32(node + 16u64)
+        if s_type == expected_stype && func == VK_LAYER_LINK_INFO {
+            return node
+        }
+        node = rd_u64(node + 8u64)
+        steps = steps + 1u32
+    }
+    0u64
+}
+
+// ── Plain Blood helpers (shared by @export roots and tests) ─────────────────────
+pub fn negotiate_impl(mut vs: VkNegotiateLayerInterface) -> i32 needs { LayerSyms } {
+    if vs.s_type != LAYER_NEGOTIATE_INTERFACE_STRUCT {
+        return VK_ERROR_INITIALIZATION_FAILED
+    }
+    if vs.loader_layer_interface_version < MIN_SUPPORTED_LOADER_LAYER_INTERFACE_VERSION {
+        return VK_ERROR_INITIALIZATION_FAILED
+    }
+    if vs.loader_layer_interface_version > CURRENT_LOADER_LAYER_INTERFACE_VERSION {
+        vs.loader_layer_interface_version = CURRENT_LOADER_LAYER_INTERFACE_VERSION
+    }
+    vs.pfn_get_instance_proc_addr = LayerSyms.get_instance_proc_addr().raw()
+    vs.pfn_get_device_proc_addr = LayerSyms.get_device_proc_addr().raw()
+    vs.pfn_get_physical_device_proc_addr = 0u64
+    VK_SUCCESS
+}
+
+pub fn queue_present_impl(queue: u64, p_present_info: u64) -> i32 needs { std.Unsafe, Anchor, VkDispatch } {
+    let key: u64 = dispatch_key_of(queue)
+    let next_present: u64 = 0u64
+    Anchor.lock()
+    let base0: u64 = Anchor.base()
+    let idx: u64 = dev_slot_find(base0, key)
+    if idx < DEV_TABLE_CAP {
+        next_present = rd_u64(base0 + OFF_DEV_TABLE + idx * DEV_ENTRY_STRIDE + 40u64)
+    }
+    Anchor.unlock()
+    // Forward unlocked to avoid deadlock if next layer blocks or re-enters.
+    let res: i32 = if next_present != 0u64 {
+        VkDispatch.queue_present(next_present, queue, p_present_info)
+    } else {
+        VK_SUCCESS
+    }
+    let now_ns: u64 = Anchor.clock_ns()
+    Anchor.lock()
+    let base1: u64 = Anchor.base()
+    ring_bss_record_timestamp(base1, now_ns)
+    if p_present_info != 0u64 {
+        let sc_count: u32 = rd_u32(p_present_info + 32u64)
+        let p_swapchains: u64 = rd_u64(p_present_info + 40u64)
+        if p_swapchains != 0u64 {
+            let i: u32 = 0u32
+            while i < sc_count && i < SWAPCHAIN_TABLE_CAP_U32 {
+                let sc_handle: u64 = rd_u64(p_swapchains + i.to_u64() * 8u64)
+                let _ = sc_bss_bump_present(base1, sc_handle)
+                i = i + 1u32
+            }
+        }
+    }
+    Anchor.unlock()
+    res
+}
+
+pub fn get_stats_impl(mut out: ForgePresentStats) -> i32 needs { std.Unsafe, Anchor } {
+    let scratch: [u64; 1024] = [0u64; 1024]
+    let total_presents: u64 = 0u64
+    let last_present_ns: u64 = 0u64
+    let last_frame_seq: u64 = 0u64
+    let ring_count: u32 = 0u32
+    let active_swapchains: u32 = 0u32
+    let last_w: u32 = 0u32
+    let last_h: u32 = 0u32
+    let last_fmt: i32 = 0i32
+    let last_pm: i32 = 0i32
+    Anchor.lock()
+    let base: u64 = Anchor.base()
+    total_presents = rd_u64(base + OFF_TOTAL_PRESENTS)
+    last_present_ns = rd_u64(base + OFF_LAST_PRESENT_NS)
+    last_frame_seq = rd_u64(base + OFF_LAST_FRAME_SEQ)
+    ring_count = rd_u32(base + OFF_RING_COUNT)
+    active_swapchains = rd_u32(base + OFF_ACTIVE_SWAPCHAINS)
+    last_w = rd_u32(base + OFF_LAST_SC_WIDTH)
+    last_h = rd_u32(base + OFF_LAST_SC_HEIGHT)
+    last_fmt = rd_i32(base + OFF_LAST_SC_FORMAT)
+    last_pm = rd_i32(base + OFF_LAST_SC_PRESENT_MODE)
+    let n: u64 = if ring_count.to_u64() > LATENCY_RING_CAP { LATENCY_RING_CAP } else { ring_count.to_u64() }
+    let i: u64 = 0u64
+    while i < n {
+        scratch[i] = rd_u64(base + OFF_RING_SAMPLES + i * 8u64)
+        i = i + 1u64
+    }
+    Anchor.unlock()
+    let st: LatencyStats = compute_stats_from_scratch(mut scratch, ring_count, total_presents)
+    out = ForgePresentStats {
+        total_presents: total_presents,
+        last_present_ns: last_present_ns,
+        last_frame_seq: last_frame_seq,
+        min_ns: st.min_ns,
+        p50_ns: st.p50_ns,
+        p99_ns: st.p99_ns,
+        p999_ns: st.p999_ns,
+        max_ns: st.max_ns,
+        one_pct_low_ns: st.one_pct_low_ns,
+        ring_count: st.count,
+        active_swapchains: active_swapchains,
+        last_swapchain_width: last_w,
+        last_swapchain_height: last_h,
+        last_swapchain_format: last_fmt,
+        last_swapchain_present_mode: last_pm,
+    }
+    VK_SUCCESS
+}
+
+pub fn reset_layer_state_for_test() needs { Anchor } {
+    Anchor.reset()
+}
+
+pub fn register_device_dispatch_for_test(key: u64, next_gdpa: u64, next_present: u64) needs { std.Unsafe, Anchor } {
+    Anchor.lock()
+    let base: u64 = Anchor.base()
+    dev_slot_put(base, key, next_gdpa, 0u64, 0u64, 0u64, next_present)
+    Anchor.unlock()
+}
+
+pub fn register_swapchain_for_test(
+    handle: u64,
+    width: u32,
+    height: u32,
+    format: i32,
+    colorspace: i32,
+    present_mode: i32,
+    image_count: u32,
+) needs { std.Unsafe, Anchor } {
+    Anchor.lock()
+    let base: u64 = Anchor.base()
+    sc_bss_put(base, handle, width, height, format, colorspace, present_mode, image_count)
+    Anchor.unlock()
+}
+
+pub fn get_proc_addr_inst_impl(instance: u64, name_addr: u64) -> u64 needs { std.Unsafe, Anchor, LayerSyms, VkDispatch } {
+    if name_addr == 0u64 { return 0u64 }
+    if cstr_eq_lit(name_addr, "vkGetInstanceProcAddr") { return LayerSyms.get_instance_proc_addr().raw() }
+    if cstr_eq_lit(name_addr, "vkCreateInstance") { return LayerSyms.create_instance().raw() }
+    if cstr_eq_lit(name_addr, "vkDestroyInstance") { return LayerSyms.destroy_instance().raw() }
+    if cstr_eq_lit(name_addr, "vkCreateDevice") { return LayerSyms.create_device().raw() }
+    if cstr_eq_lit(name_addr, "vkGetDeviceProcAddr") { return LayerSyms.get_device_proc_addr().raw() }
+    if cstr_eq_lit(name_addr, "vkDestroyDevice") { return LayerSyms.destroy_device().raw() }
+    if cstr_eq_lit(name_addr, "vkCreateSwapchainKHR") { return LayerSyms.create_swapchain().raw() }
+    if cstr_eq_lit(name_addr, "vkDestroySwapchainKHR") { return LayerSyms.destroy_swapchain().raw() }
+    if cstr_eq_lit(name_addr, "vkQueuePresentKHR") { return LayerSyms.queue_present().raw() }
+    if cstr_eq_lit(name_addr, "forge_present_get_stats") { return LayerSyms.get_stats().raw() }
+    let key: u64 = dispatch_key_of(instance)
+    let next_gipa: u64 = 0u64
+    Anchor.lock()
+    let base: u64 = Anchor.base()
+    let idx: u64 = inst_slot_find(base, key)
+    if idx < INST_TABLE_CAP {
+        next_gipa = rd_u64(base + OFF_INST_TABLE + idx * INST_ENTRY_STRIDE + 8u64)
+    }
+    Anchor.unlock()
+    if next_gipa == 0u64 {
+        return 0u64
+    }
+    VkDispatch.get_proc_addr(next_gipa, instance, name_addr)
+}
+
+pub fn get_proc_addr_dev_impl(device: u64, name_addr: u64) -> u64 needs { std.Unsafe, Anchor, LayerSyms, VkDispatch } {
+    if name_addr == 0u64 { return 0u64 }
+    if cstr_eq_lit(name_addr, "vkGetDeviceProcAddr") { return LayerSyms.get_device_proc_addr().raw() }
+    if cstr_eq_lit(name_addr, "vkDestroyDevice") { return LayerSyms.destroy_device().raw() }
+    if cstr_eq_lit(name_addr, "vkCreateSwapchainKHR") { return LayerSyms.create_swapchain().raw() }
+    if cstr_eq_lit(name_addr, "vkDestroySwapchainKHR") { return LayerSyms.destroy_swapchain().raw() }
+    if cstr_eq_lit(name_addr, "vkQueuePresentKHR") { return LayerSyms.queue_present().raw() }
+    if cstr_eq_lit(name_addr, "forge_present_get_stats") { return LayerSyms.get_stats().raw() }
+    let key: u64 = dispatch_key_of(device)
+    let next_gdpa: u64 = 0u64
+    Anchor.lock()
+    let base: u64 = Anchor.base()
+    let idx: u64 = dev_slot_find(base, key)
+    if idx < DEV_TABLE_CAP {
+        next_gdpa = rd_u64(base + OFF_DEV_TABLE + idx * DEV_ENTRY_STRIDE + 8u64)
+    }
+    Anchor.unlock()
+    if next_gdpa == 0u64 {
+        return 0u64
+    }
+    VkDispatch.get_proc_addr(next_gdpa, device, name_addr)
+}
+
+// ── Exported Vulkan layer entry points ──────────────────────────────────────────
+
+@export("vkNegotiateLoaderLayerInterfaceVersion")
+pub fn vk_negotiate_loader_layer_interface_version(p_version_struct: Option<std.ffi.MutPtr<VkNegotiateLayerInterface>>) -> i32 {
+    match p_version_struct {
+        .None => VK_ERROR_INITIALIZATION_FAILED,
+        .Some(ptr) => {
+            provide { std.Unsafe } {
+                let vs: VkNegotiateLayerInterface = ptr.read()
+                let rc: i32 = provide { LayerSyms } { negotiate_impl(mut vs) }
+                if rc == VK_SUCCESS {
+                    ptr.write(vs)
+                }
+                rc
+            }
+        }
+    }
+}
+
+@export("vkGetInstanceProcAddr")
+pub fn vk_get_instance_proc_addr(instance: u64, p_name: Option<std.ffi.CStr>) -> u64 {
+    let name_addr: u64 = match p_name {
+        .None => { return 0u64 },
+        .Some(cs) => cs.as_ptr(),
+    }
+    provide { std.Unsafe } {
+        provide { LayerSyms } {
+            if cstr_eq_lit(name_addr, "vkGetInstanceProcAddr") { return LayerSyms.get_instance_proc_addr().raw() }
+            if cstr_eq_lit(name_addr, "vkCreateInstance") { return LayerSyms.create_instance().raw() }
+            if cstr_eq_lit(name_addr, "vkDestroyInstance") { return LayerSyms.destroy_instance().raw() }
+            if cstr_eq_lit(name_addr, "vkCreateDevice") { return LayerSyms.create_device().raw() }
+            if cstr_eq_lit(name_addr, "vkGetDeviceProcAddr") { return LayerSyms.get_device_proc_addr().raw() }
+            if cstr_eq_lit(name_addr, "vkDestroyDevice") { return LayerSyms.destroy_device().raw() }
+            if cstr_eq_lit(name_addr, "vkCreateSwapchainKHR") { return LayerSyms.create_swapchain().raw() }
+            if cstr_eq_lit(name_addr, "vkDestroySwapchainKHR") { return LayerSyms.destroy_swapchain().raw() }
+            if cstr_eq_lit(name_addr, "vkQueuePresentKHR") { return LayerSyms.queue_present().raw() }
+            if cstr_eq_lit(name_addr, "forge_present_get_stats") { return LayerSyms.get_stats().raw() }
+        }
+        let key: u64 = dispatch_key_of(instance)
+        let next_gipa: u64 = 0u64
+        provide { Anchor } {
+            Anchor.lock()
+            let base: u64 = Anchor.base()
+            let idx: u64 = inst_slot_find(base, key)
+            if idx < INST_TABLE_CAP {
+                next_gipa = rd_u64(base + OFF_INST_TABLE + idx * INST_ENTRY_STRIDE + 8u64)
+            }
+            Anchor.unlock()
+        }
+        if next_gipa == 0u64 {
+            return 0u64
+        }
+        provide { VkDispatch } { VkDispatch.get_proc_addr(next_gipa, instance, name_addr) }
+    }
+}
+
+@export("vkGetDeviceProcAddr")
+pub fn vk_get_device_proc_addr(device: u64, p_name: Option<std.ffi.CStr>) -> u64 {
+    let name_addr: u64 = match p_name {
+        .None => { return 0u64 },
+        .Some(cs) => cs.as_ptr(),
+    }
+    provide { std.Unsafe } {
+        provide { LayerSyms } {
+            if cstr_eq_lit(name_addr, "vkGetDeviceProcAddr") { return LayerSyms.get_device_proc_addr().raw() }
+            if cstr_eq_lit(name_addr, "vkDestroyDevice") { return LayerSyms.destroy_device().raw() }
+            if cstr_eq_lit(name_addr, "vkCreateSwapchainKHR") { return LayerSyms.create_swapchain().raw() }
+            if cstr_eq_lit(name_addr, "vkDestroySwapchainKHR") { return LayerSyms.destroy_swapchain().raw() }
+            if cstr_eq_lit(name_addr, "vkQueuePresentKHR") { return LayerSyms.queue_present().raw() }
+            if cstr_eq_lit(name_addr, "forge_present_get_stats") { return LayerSyms.get_stats().raw() }
+        }
+        let key: u64 = dispatch_key_of(device)
+        let next_gdpa: u64 = 0u64
+        provide { Anchor } {
+            Anchor.lock()
+            let base: u64 = Anchor.base()
+            let idx: u64 = dev_slot_find(base, key)
+            if idx < DEV_TABLE_CAP {
+                next_gdpa = rd_u64(base + OFF_DEV_TABLE + idx * DEV_ENTRY_STRIDE + 8u64)
+            }
+            Anchor.unlock()
+        }
+        if next_gdpa == 0u64 {
+            return 0u64
+        }
+        provide { VkDispatch } { VkDispatch.get_proc_addr(next_gdpa, device, name_addr) }
+    }
+}
+
+@export("vkCreateInstance")
+pub fn vk_create_instance(p_create_info: u64, p_allocator: u64, p_instance: u64) -> i32 {
+    provide { std.Unsafe } {
+        let link_node: u64 = find_loader_link_info(p_create_info, VK_STRUCTURE_TYPE_LOADER_INSTANCE_CREATE_INFO)
+        if link_node == 0u64 {
+            return VK_ERROR_INITIALIZATION_FAILED
+        }
+        let layer_info: u64 = rd_u64(link_node + 24u64)
+        if layer_info == 0u64 {
+            return VK_ERROR_INITIALIZATION_FAILED
+        }
+        let next_gipa: u64 = rd_u64(layer_info + 8u64)
+        let next_pdpa: u64 = rd_u64(layer_info + 16u64)
+        // Advance loader chain for the next layer/ICD.
+        wr_u64(link_node + 24u64, rd_u64(layer_info + 0u64))
+        if next_gipa == 0u64 {
+            return VK_ERROR_INITIALIZATION_FAILED
+        }
+        let next_create: u64 = provide { VkDispatch } {
+            VkDispatch.get_proc_addr(next_gipa, 0u64, c"vkCreateInstance".as_ptr())
+        }
+        if next_create == 0u64 {
+            return VK_ERROR_INITIALIZATION_FAILED
+        }
+        let res: i32 = provide { VkDispatch } {
+            VkDispatch.create_instance(next_create, p_create_info, p_allocator, p_instance)
+        }
+        if res == VK_SUCCESS && p_instance != 0u64 {
+            let inst: u64 = rd_u64(p_instance)
+            let key: u64 = dispatch_key_of(inst)
+            let next_destroy: u64 = provide { VkDispatch } {
+                VkDispatch.get_proc_addr(next_gipa, inst, c"vkDestroyInstance".as_ptr())
+            }
+            provide { Anchor } {
+                Anchor.lock()
+                let base: u64 = Anchor.base()
+                inst_slot_put(base, key, next_gipa, next_destroy, next_pdpa)
+                let cnt: u32 = rd_u32(base + OFF_INIT_COUNT)
+                wr_u32(base + OFF_INIT_COUNT, cnt + 1u32)
+                Anchor.unlock()
+            }
+        }
+        res
+    }
+}
+
+@export("vkDestroyInstance")
+pub fn vk_destroy_instance(instance: u64, p_allocator: u64) {
+    if instance == 0u64 {
+        return ()
+    }
+    provide { std.Unsafe } {
+        let key: u64 = dispatch_key_of(instance)
+        let next_destroy: u64 = 0u64
+        provide { Anchor } {
+            Anchor.lock()
+            next_destroy = inst_slot_remove(Anchor.base(), key)
+            Anchor.unlock()
+        }
+        if next_destroy != 0u64 {
+            provide { VkDispatch } { VkDispatch.destroy_instance(next_destroy, instance, p_allocator) }
+        }
+    }
+}
+
+@export("vkCreateDevice")
+pub fn vk_create_device(physical_device: u64, p_create_info: u64, p_allocator: u64, p_device: u64) -> i32 {
+    provide { std.Unsafe } {
+        let link_node: u64 = find_loader_link_info(p_create_info, VK_STRUCTURE_TYPE_LOADER_DEVICE_CREATE_INFO)
+        if link_node == 0u64 {
+            return VK_ERROR_INITIALIZATION_FAILED
+        }
+        let layer_info: u64 = rd_u64(link_node + 24u64)
+        if layer_info == 0u64 {
+            return VK_ERROR_INITIALIZATION_FAILED
+        }
+        let next_gipa: u64 = rd_u64(layer_info + 8u64)
+        let next_gdpa: u64 = rd_u64(layer_info + 16u64)
+        wr_u64(link_node + 24u64, rd_u64(layer_info + 0u64))
+        if next_gipa == 0u64 || next_gdpa == 0u64 {
+            return VK_ERROR_INITIALIZATION_FAILED
+        }
+        let next_create_dev: u64 = provide { VkDispatch } {
+            VkDispatch.get_proc_addr(next_gipa, 0u64, c"vkCreateDevice".as_ptr())
+        }
+        if next_create_dev == 0u64 {
+            return VK_ERROR_INITIALIZATION_FAILED
+        }
+        let res: i32 = provide { VkDispatch } {
+            VkDispatch.create_device(next_create_dev, physical_device, p_create_info, p_allocator, p_device)
+        }
+        if res == VK_SUCCESS && p_device != 0u64 {
+            let dev: u64 = rd_u64(p_device)
+            let key: u64 = dispatch_key_of(dev)
+            let next_destroy: u64 = provide { VkDispatch } {
+                VkDispatch.get_proc_addr(next_gdpa, dev, c"vkDestroyDevice".as_ptr())
+            }
+            let next_create_sc: u64 = provide { VkDispatch } {
+                VkDispatch.get_proc_addr(next_gdpa, dev, c"vkCreateSwapchainKHR".as_ptr())
+            }
+            let next_destroy_sc: u64 = provide { VkDispatch } {
+                VkDispatch.get_proc_addr(next_gdpa, dev, c"vkDestroySwapchainKHR".as_ptr())
+            }
+            let next_present: u64 = provide { VkDispatch } {
+                VkDispatch.get_proc_addr(next_gdpa, dev, c"vkQueuePresentKHR".as_ptr())
+            }
+            provide { Anchor } {
+                Anchor.lock()
+                dev_slot_put(Anchor.base(), key, next_gdpa, next_destroy, next_create_sc, next_destroy_sc, next_present)
+                Anchor.unlock()
+            }
+        }
+        res
+    }
+}
+
+@export("vkDestroyDevice")
+pub fn vk_destroy_device(device: u64, p_allocator: u64) {
+    if device == 0u64 {
+        return ()
+    }
+    provide { std.Unsafe } {
+        let key: u64 = dispatch_key_of(device)
+        let next_destroy: u64 = 0u64
+        provide { Anchor } {
+            Anchor.lock()
+            next_destroy = dev_slot_remove(Anchor.base(), key)
+            Anchor.unlock()
+        }
+        if next_destroy != 0u64 {
+            provide { VkDispatch } { VkDispatch.destroy_device(next_destroy, device, p_allocator) }
+        }
+    }
+}
+
+@export("vkCreateSwapchainKHR")
+pub fn vk_create_swapchain_khr(device: u64, p_create_info: u64, p_allocator: u64, p_swapchain: u64) -> i32 {
+    provide { std.Unsafe } {
+        let key: u64 = dispatch_key_of(device)
+        let next_create_sc: u64 = 0u64
+        provide { Anchor } {
+            Anchor.lock()
+            let base: u64 = Anchor.base()
+            let idx: u64 = dev_slot_find(base, key)
+            if idx < DEV_TABLE_CAP {
+                next_create_sc = rd_u64(base + OFF_DEV_TABLE + idx * DEV_ENTRY_STRIDE + 24u64)
+            }
+            Anchor.unlock()
+        }
+        let res: i32 = if next_create_sc != 0u64 {
+            provide { VkDispatch } { VkDispatch.create_swapchain(next_create_sc, device, p_create_info, p_allocator, p_swapchain) }
+        } else {
+            VK_SUCCESS
+        }
+        if (res == VK_SUCCESS || res == VK_SUBOPTIMAL_KHR) && p_create_info != 0u64 && p_swapchain != 0u64 {
+            let handle: u64 = rd_u64(p_swapchain)
+            let ci: VkSwapchainCreateInfoKHR = std.ffi.Ptr.from_raw<VkSwapchainCreateInfoKHR>(p_create_info).read()
+            provide { Anchor } {
+                Anchor.lock()
+                sc_bss_put(
+                    Anchor.base(),
+                    handle,
+                    ci.image_extent.width,
+                    ci.image_extent.height,
+                    ci.image_format,
+                    ci.image_color_space,
+                    ci.present_mode,
+                    ci.min_image_count,
+                )
+                Anchor.unlock()
+            }
+        }
+        res
+    }
+}
+
+@export("vkDestroySwapchainKHR")
+pub fn vk_destroy_swapchain_khr(device: u64, swapchain: u64, p_allocator: u64) {
+    provide { std.Unsafe } {
+        let key: u64 = dispatch_key_of(device)
+        let next_destroy_sc: u64 = 0u64
+        provide { Anchor } {
+            Anchor.lock()
+            let base: u64 = Anchor.base()
+            let idx: u64 = dev_slot_find(base, key)
+            if idx < DEV_TABLE_CAP {
+                next_destroy_sc = rd_u64(base + OFF_DEV_TABLE + idx * DEV_ENTRY_STRIDE + 32u64)
+            }
+            sc_bss_remove(base, swapchain)
+            Anchor.unlock()
+        }
+        if next_destroy_sc != 0u64 {
+            provide { VkDispatch } { VkDispatch.destroy_swapchain(next_destroy_sc, device, swapchain, p_allocator) }
+        }
+    }
+}
+
+/// Hot-path present hook: zero heap allocations, lock never held across next-layer call.
+@export("vkQueuePresentKHR")
+pub fn vk_queue_present_khr(queue: u64, p_present_info: u64) -> i32 {
+    provide { std.Unsafe } {
+        provide { Anchor } {
+            provide { VkDispatch } {
+                queue_present_impl(queue, p_present_info)
+            }
+        }
+    }
+}
+
+/// Snapshot current telemetry & latency percentiles (zero heap allocations).
+@export("forge_present_get_stats")
+pub fn forge_present_get_stats(p_out: Option<std.ffi.MutPtr<ForgePresentStats>>) -> i32 {
+    let out_ptr: std.ffi.MutPtr<ForgePresentStats> = match p_out {
+        .None => { return VK_ERROR_INITIALIZATION_FAILED },
+        .Some(p) => p,
+    }
+    provide { std.Unsafe } {
+        let snap: ForgePresentStats = ForgePresentStats {
+            total_presents: 0u64,
+            last_present_ns: 0u64,
+            last_frame_seq: 0u64,
+            min_ns: 0u64,
+            p50_ns: 0u64,
+            p99_ns: 0u64,
+            p999_ns: 0u64,
+            max_ns: 0u64,
+            one_pct_low_ns: 0u64,
+            ring_count: 0u32,
+            active_swapchains: 0u32,
+            last_swapchain_width: 0u32,
+            last_swapchain_height: 0u32,
+            last_swapchain_format: 0i32,
+            last_swapchain_present_mode: 0i32,
+        }
+        let rc: i32 = provide { Anchor } { get_stats_impl(mut snap) }
+        out_ptr.write(snap)
+        rc
+    }
+}

@@ -1,0 +1,107 @@
+namespace forge_nv_drm_core
+
+pub const FENCE_SLAB_CAP: u32 = 256u32
+pub const FENCE_SLOT_INVALID: u32 = 0xFFFF_FFFFu32
+
+pub const DRM_CORE_OK: i32 = 0i32
+pub const DRM_CORE_ENOENT: i32 = -2i32
+pub const DRM_CORE_EINVAL: i32 = -22i32
+
+@repr(C)
+@derive(Copy, Eq)
+pub struct FenceTimelineSlot {
+    pub point: u64,
+    pub generation: u32,
+    pub in_use: u32,
+}
+
+@repr(C)
+pub struct FenceTimelineSlab {
+    pub slots: [FenceTimelineSlot; 256],
+    pub used: u32,
+    pub peak: u32,
+    pub next_gen: u32,
+    pub alloc_hits: u32,
+}
+
+pub fn fence_slab_new() -> FenceTimelineSlab {
+    FenceTimelineSlab {
+        slots: [FenceTimelineSlot { point: 0u64, generation: 0u32, in_use: 0u32 }; 256],
+        used: 0u32,
+        peak: 0u32,
+        next_gen: 1u32,
+        alloc_hits: 0u32,
+    }
+}
+
+@overflow(wrap)
+pub fn fence_alloc(mut slab: FenceTimelineSlab, initial_point: u64) -> u32 {
+    if slab.used >= FENCE_SLAB_CAP {
+        return FENCE_SLOT_INVALID
+    }
+    let i: u32 = 0u32
+    while i < FENCE_SLAB_CAP {
+        let idx = i.to_u64()
+        if slab.slots[idx].in_use == 0u32 {
+            let gen = slab.next_gen
+            slab.next_gen = gen + 1u32
+            slab.slots[idx].point = initial_point
+            slab.slots[idx].generation = gen
+            slab.slots[idx].in_use = 1u32
+            std.sync.fence(.Release)
+            slab.used = slab.used + 1u32
+            slab.alloc_hits = slab.alloc_hits + 1u32
+            if slab.used > slab.peak {
+                slab.peak = slab.used
+            }
+            return i
+        }
+        i = i + 1u32
+    }
+    FENCE_SLOT_INVALID
+}
+
+pub fn fence_signal(mut slab: FenceTimelineSlab, slot: u32, point: u64) -> i32 {
+    if slot >= FENCE_SLAB_CAP {
+        return DRM_CORE_EINVAL
+    }
+    let idx = slot.to_u64()
+    if slab.slots[idx].in_use == 0u32 {
+        return DRM_CORE_ENOENT
+    }
+    if point <= slab.slots[idx].point {
+        return DRM_CORE_EINVAL
+    }
+    slab.slots[idx].point = point
+    std.sync.fence(.Release)
+    DRM_CORE_OK
+}
+
+pub fn fence_query(slab: FenceTimelineSlab, slot: u32, mut out_point: u64) -> i32 {
+    if slot >= FENCE_SLAB_CAP {
+        return DRM_CORE_EINVAL
+    }
+    std.sync.fence(.Acquire)
+    let idx = slot.to_u64()
+    if slab.slots[idx].in_use == 0u32 {
+        return DRM_CORE_ENOENT
+    }
+    out_point = slab.slots[idx].point
+    DRM_CORE_OK
+}
+
+pub fn fence_free(mut slab: FenceTimelineSlab, slot: u32) -> i32 {
+    if slot >= FENCE_SLAB_CAP {
+        return DRM_CORE_EINVAL
+    }
+    let idx = slot.to_u64()
+    if slab.slots[idx].in_use == 0u32 {
+        return DRM_CORE_ENOENT
+    }
+    slab.slots[idx].point = 0u64
+    slab.slots[idx].generation = 0u32
+    slab.slots[idx].in_use = 0u32
+    std.sync.fence(.Release)
+    slab.used = slab.used - 1u32
+    DRM_CORE_OK
+}

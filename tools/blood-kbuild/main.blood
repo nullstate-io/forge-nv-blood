@@ -132,6 +132,7 @@ priv fn run_build(cfg: Config) -> str needs { std.sys.Fs, std.sys.Process } fail
         "-x", "ir", lowered_path, "-c", "-O2",
         "--target=x86_64-unknown-linux-gnu",
         "-mcmodel=kernel",
+        "-mllvm", "-enable-shrink-wrap=false",
         "-Wno-override-module",
         "-o", cfg.out_obj.clone(),
     ])?

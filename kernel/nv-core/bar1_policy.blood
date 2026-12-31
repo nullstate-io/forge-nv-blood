@@ -1,0 +1,67 @@
+namespace forge_nv_os_core
+
+// Single-GPU RTX 5090 (GB202) fixed BAR map from Stage 0 live hardware probe.
+pub const GB202_BAR0_PHYS: u64 = 0xD800_0000u64
+pub const GB202_BAR1_PHYS: u64 = 0x1800_0000_00u64
+pub const GB202_BAR1_SIZE: u64 = 0x8_0000_0000u64
+
+pub const PAGE_SIZE_4K: u64 = 0x1000u64
+pub const PAGE_MASK_4K: u64 = 0xFFFu64
+const U64_MAX: u64 = 0xFFFF_FFFF_FFFF_FFFFu64
+
+pub const BAR1_OK: i32 = 0i32
+pub const BAR1_ERR_INVAL: i32 = -22i32
+pub const BAR1_ERR_RANGE: i32 = -34i32
+pub const BAR1_ERR_OVERFLOW: i32 = -75i32
+
+// GB202 single-workstation registry key IDs.
+pub const REGKEY_ENABLE_RESIZABLE_BAR: u32 = 1u32
+pub const REGKEY_ENABLE_PCIE_RELAXED_ORDERING: u32 = 2u32
+pub const REGKEY_INIT_SYSMEM_ALLOCATIONS: u32 = 3u32
+pub const REGKEY_ENABLE_GPU_FW_LOGS: u32 = 4u32
+pub const REGKEY_DYNAMIC_POWER_MANAGEMENT: u32 = 5u32
+pub const REGKEY_USE_PAGE_ATTRIBUTE_TABLE: u32 = 6u32
+pub const REGKEY_UNKNOWN: u32 = 0xFFFF_FFFFu32
+
+// Validates a BAR1 mmap request without performing checked addition that could trap.
+pub fn validate_bar1_mmap(offset: u64, len: u64, _is_write_combine: u32) -> i32 {
+    if len == 0u64 {
+        return BAR1_ERR_INVAL
+    }
+    if (offset & PAGE_MASK_4K) != 0u64 {
+        return BAR1_ERR_INVAL
+    }
+    if (len & PAGE_MASK_4K) != 0u64 {
+        return BAR1_ERR_INVAL
+    }
+    if len > (U64_MAX - offset) {
+        return BAR1_ERR_OVERFLOW
+    }
+    if offset > GB202_BAR1_SIZE {
+        return BAR1_ERR_RANGE
+    }
+    if len > (GB202_BAR1_SIZE - offset) {
+        return BAR1_ERR_RANGE
+    }
+    BAR1_OK
+}
+
+pub fn validate_bar1_mmap_counted(offset: u64, len: u64, is_wc: u32, mut stats: NvOsStats) -> i32 {
+    let rc = validate_bar1_mmap(offset, len, is_wc)
+    if rc == BAR1_OK {
+        stats.bar1_mmaps = stats.bar1_mmaps + 1u64
+    } else {
+        stats.bar1_rejected = stats.bar1_rejected + 1u64
+    }
+    rc
+}
+
+pub fn get_regkey_default(key_id: u32) -> u32 {
+    if key_id == REGKEY_ENABLE_RESIZABLE_BAR { 1u32 }
+    else if key_id == REGKEY_ENABLE_PCIE_RELAXED_ORDERING { 1u32 }
+    else if key_id == REGKEY_INIT_SYSMEM_ALLOCATIONS { 0u32 }
+    else if key_id == REGKEY_ENABLE_GPU_FW_LOGS { 0u32 }
+    else if key_id == REGKEY_DYNAMIC_POWER_MANAGEMENT { 3u32 }
+    else if key_id == REGKEY_USE_PAGE_ATTRIBUTE_TABLE { 1u32 }
+    else { REGKEY_UNKNOWN }
+}

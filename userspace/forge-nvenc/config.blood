@@ -1,0 +1,301 @@
+/// Pure-Blood Blackwell NVENC 10-bit HDR (P010 / HEVC Main10 & AV1 Main10) configuration builder.
+namespace forge_nvenc
+
+@derive(std.Eq, Copy)
+pub enum NvEncCodec {
+    Hevc,
+    Av1,
+}
+
+pub fn NvEncCodec.name(c: NvEncCodec) -> str {
+    match c {
+        .Hevc => "hevc",
+        .Av1 => "av1",
+    }
+}
+
+pub fn NvEncCodec.profile_name(c: NvEncCodec) -> str {
+    match c {
+        .Hevc => "Main10",
+        .Av1 => "Main",
+    }
+}
+
+pub fn NvEncCodec.codec_guid(c: NvEncCodec) -> NvEncGuid {
+    match c {
+        .Hevc => CODEC_HEVC,
+        .Av1 => CODEC_AV1,
+    }
+}
+
+pub fn NvEncCodec.profile_guid(c: NvEncCodec) -> NvEncGuid {
+    match c {
+        .Hevc => PROFILE_HEVC_MAIN10,
+        .Av1 => PROFILE_AV1_MAIN,
+    }
+}
+
+@derive(std.Eq, Copy)
+pub enum MultiPassMode {
+    Disabled,
+    QuarterRes,
+    FullRes,
+}
+
+pub fn MultiPassMode.nvenc_value(m: MultiPassMode) -> u32 {
+    match m {
+        .Disabled => MULTI_PASS_DISABLED,
+        .QuarterRes => TWO_PASS_QUARTER_RES,
+        .FullRes => TWO_PASS_FULL_RES,
+    }
+}
+
+pub fn MultiPassMode.name(m: MultiPassMode) -> str {
+    match m {
+        .Disabled => "disabled",
+        .QuarterRes => "quarter_res",
+        .FullRes => "full_res",
+    }
+}
+
+@derive(Copy)
+pub struct HdrEncodeProfile {
+    pub codec: NvEncCodec,
+    pub preset: u32,
+    pub width: u32,
+    pub height: u32,
+    pub fps: u32,
+    pub bitrate_bps: u32,
+    pub vbv_buffer_bytes: u32,
+    pub vbv_buffer_bits: u32,
+    pub gop_length: u32,
+    pub frame_interval_p: i32,
+    pub bit_depth: u32,
+    pub enable_intra_refresh: bool,
+    pub intra_refresh_period: u32,
+    pub intra_refresh_cnt: u32,
+    pub enable_spatial_aq: bool,
+    pub enable_temporal_aq: bool,
+    pub aq_strength: u32,
+    pub multipass: MultiPassMode,
+    pub tuning_info: u32,
+    pub buffer_format: u32,
+    pub color_primaries: u32,
+    pub transfer_char: u32,
+    pub matrix_coeffs: u32,
+    pub full_range: bool,
+}
+
+pub fn default_hdr_profile(
+    codec: NvEncCodec,
+    preset: u32,
+    width: u32,
+    height: u32,
+    fps: u32,
+    bitrate_mbps: u32,
+    multipass: MultiPassMode
+) -> HdrEncodeProfile {
+    let clamped_preset = if preset < 1 { 1u32 } else if preset > 7 { 7u32 } else { preset }
+    let safe_fps = if fps == 0 { 60u32 } else { fps }
+    let bitrate_bps = bitrate_mbps * 1_000_000u32
+    // Single-frame VBV buffer minimizes end-to-end streaming glass-to-glass latency.
+    let vbv_bits = bitrate_bps / safe_fps
+    let vbv_bytes = vbv_bits / 8u32
+    // Intra-refresh spreads I-slices over ~1/4 second to avoid frame-size spikes.
+    let ir_cnt = if safe_fps >= 120 { safe_fps / 4u32 } else { 15u32 }
+    let ir_period = safe_fps * 2u32
+
+    HdrEncodeProfile {
+        codec,
+        preset: clamped_preset,
+        width,
+        height,
+        fps: safe_fps,
+        bitrate_bps,
+        vbv_buffer_bytes: vbv_bytes,
+        vbv_buffer_bits: vbv_bits,
+        gop_length: 0xffff_ffffu32, // infinite GOP with periodic intra-refresh
+        frame_interval_p: 1i32,     // zero B-frames
+        bit_depth: 10u32,
+        enable_intra_refresh: true,
+        intra_refresh_period: ir_period,
+        intra_refresh_cnt: ir_cnt,
+        enable_spatial_aq: true,
+        enable_temporal_aq: false,  // temporal AQ requires lookahead; off for ULL
+        aq_strength: 8u32,
+        multipass,
+        tuning_info: TUNING_ULTRA_LOW_LATENCY,
+        buffer_format: FMT_YUV420_10BIT,
+        color_primaries: COLOR_PRIMARIES_BT2020,
+        transfer_char: TRANSFER_SMPTE2084_PQ,
+        matrix_coeffs: MATRIX_BT2020_NCL,
+        full_range: false,
+    }
+}
+
+pub fn preset_4k60_hdr(codec: NvEncCodec) -> HdrEncodeProfile {
+    default_hdr_profile(codec, 4u32, 3840u32, 2160u32, 60u32, 60u32, .QuarterRes)
+}
+
+pub fn preset_4k120_hdr(codec: NvEncCodec) -> HdrEncodeProfile {
+    default_hdr_profile(codec, 2u32, 3840u32, 2160u32, 120u32, 100u32, .Disabled)
+}
+
+pub fn preset_4k240_hdr(codec: NvEncCodec) -> HdrEncodeProfile {
+    default_hdr_profile(codec, 1u32, 3840u32, 2160u32, 240u32, 140u32, .Disabled)
+}
+
+pub fn validate_hdr_profile(p: HdrEncodeProfile) -> bool {
+    p.bit_depth == 10u32
+        && p.frame_interval_p == 1i32
+        && p.buffer_format == FMT_YUV420_10BIT
+        && p.tuning_info == TUNING_ULTRA_LOW_LATENCY
+        && p.color_primaries == COLOR_PRIMARIES_BT2020
+        && p.transfer_char == TRANSFER_SMPTE2084_PQ
+        && p.matrix_coeffs == MATRIX_BT2020_NCL
+        && p.width >= 256u32
+        && p.height >= 144u32
+        && p.fps >= 1u32
+        && p.bitrate_bps > 0u32
+        && p.vbv_buffer_bits == (p.bitrate_bps / p.fps)
+        && p.aq_strength >= 1u32 && p.aq_strength <= 15u32
+}
+
+/// Apply `HdrEncodeProfile` into a raw `NV_ENC_CONFIG` buffer (already populated by preset config).
+pub fn apply_to_nvenc_config(mut cfg: [u8], p: HdrEncodeProfile) {
+    put_u32(mut cfg, OFF_CFG_VERSION, CONFIG_VER)
+    p.codec.profile_guid().write_to(mut cfg, OFF_CFG_PROFILE_GUID)
+    put_u32(mut cfg, OFF_CFG_GOP_LENGTH, p.gop_length)
+    put_i32(mut cfg, OFF_CFG_FRAME_INTERVAL_P, p.frame_interval_p)
+    put_u32(mut cfg, OFF_CFG_FRAME_FIELD_MODE, FRAME_FIELD_MODE_FRAME)
+
+    // Rate control: CBR ultra-low-latency with single-frame VBV
+    let rc = OFF_CFG_RC_PARAMS
+    put_u32(mut cfg, rc + OFF_RC_VERSION, RC_PARAMS_VER)
+    put_u32(mut cfg, rc + OFF_RC_MODE, RC_CBR)
+    put_u32(mut cfg, rc + OFF_RC_AVG_BITRATE, p.bitrate_bps)
+    put_u32(mut cfg, rc + OFF_RC_MAX_BITRATE, p.bitrate_bps)
+    put_u32(mut cfg, rc + OFF_RC_VBV_BUF_SIZE, p.vbv_buffer_bits)
+    put_u32(mut cfg, rc + OFF_RC_VBV_INIT_DELAY, p.vbv_buffer_bits)
+    cfg[rc + OFF_RC_LOW_DELAY_KF_SCALE] = 1u8
+    put_u32(mut cfg, rc + OFF_RC_MULTIPASS, p.multipass.nvenc_value())
+
+    let rc_clear = RC_FLAG_ENABLE_AQ | RC_FLAG_ENABLE_TEMPORAL_AQ | RC_FLAG_ZERO_REORDER_DELAY | RC_FLAG_AQ_STRENGTH_MASK
+    let rc_set: u32 = RC_FLAG_ZERO_REORDER_DELAY
+        | (if p.enable_spatial_aq { RC_FLAG_ENABLE_AQ } else { 0u32 })
+        | (if p.enable_temporal_aq { RC_FLAG_ENABLE_TEMPORAL_AQ } else { 0u32 })
+        | ((p.aq_strength & 0xfu32) << RC_FLAG_AQ_STRENGTH_SHIFT)
+    patch_bits(mut cfg, rc + OFF_RC_FLAGS, rc_clear, rc_set)
+
+    let cc = OFF_CFG_CODEC_CONFIG
+    let bitdepth_m8 = p.bit_depth - 8u32
+    match p.codec {
+        .Hevc => {
+            put_u32(mut cfg, cc + OFF_HEVC_LEVEL, LEVEL_AUTOSELECT)
+            put_u32(mut cfg, cc + OFF_HEVC_TIER, TIER_HEVC_HIGH)
+            put_u32(mut cfg, cc + OFF_HEVC_IDR_PERIOD, p.gop_length)
+            put_u32(mut cfg, cc + OFF_HEVC_IR_PERIOD, p.intra_refresh_period)
+            put_u32(mut cfg, cc + OFF_HEVC_IR_CNT, p.intra_refresh_cnt)
+
+            let h_clear = HEVC_FLAG_REPEAT_SPSPPS | HEVC_FLAG_ENABLE_IR | HEVC_FLAG_CHROMA_MASK | HEVC_FLAG_BITDEPTH_MASK
+            let h_set: u32 = HEVC_FLAG_REPEAT_SPSPPS
+                | (if p.enable_intra_refresh { HEVC_FLAG_ENABLE_IR } else { 0u32 })
+                | (1u32 << HEVC_FLAG_CHROMA_SHIFT) // 4:2:0
+                | ((bitdepth_m8 & 0x7u32) << HEVC_FLAG_BITDEPTH_SHIFT)
+            patch_bits(mut cfg, cc + OFF_HEVC_FLAGS, h_clear, h_set)
+
+            // VUI BT.2020 / PQ metadata
+            let vui = cc + OFF_HEVC_VUI
+            patch_bits(mut cfg, vui + OFF_HEVC_VUI_SIG_TYPE_FLAG, 1u32, 1u32)
+            patch_bits(mut cfg, vui + OFF_HEVC_VUI_COL_DESC_FLAG, 1u32, 1u32)
+            put_u32(mut cfg, vui + OFF_HEVC_VUI_PRIMARIES, p.color_primaries)
+            put_u32(mut cfg, vui + OFF_HEVC_VUI_TRANSFER, p.transfer_char)
+            put_u32(mut cfg, vui + OFF_HEVC_VUI_MATRIX, p.matrix_coeffs)
+        }
+        .Av1 => {
+            put_u32(mut cfg, cc + OFF_AV1_LEVEL, LEVEL_AV1_AUTOSELECT)
+            put_u32(mut cfg, cc + OFF_AV1_TIER, TIER_AV1_1)
+            put_u32(mut cfg, cc + OFF_AV1_IDR_PERIOD, p.gop_length)
+            put_u32(mut cfg, cc + OFF_AV1_IR_PERIOD, p.intra_refresh_period)
+            put_u32(mut cfg, cc + OFF_AV1_IR_CNT, p.intra_refresh_cnt)
+
+            let a_clear = AV1_FLAG_REPEAT_SEQ_HDR | AV1_FLAG_ENABLE_IR | AV1_FLAG_CHROMA_MASK | AV1_FLAG_IN_BITDEPTH_MASK | AV1_FLAG_OUT_BITDEPTH_MASK
+            let a_set: u32 = AV1_FLAG_REPEAT_SEQ_HDR
+                | (if p.enable_intra_refresh { AV1_FLAG_ENABLE_IR } else { 0u32 })
+                | (1u32 << AV1_FLAG_CHROMA_SHIFT) // 4:2:0
+                | ((bitdepth_m8 & 0x7u32) << AV1_FLAG_IN_BITDEPTH_SHIFT)
+                | ((bitdepth_m8 & 0x7u32) << AV1_FLAG_OUT_BITDEPTH_SHIFT)
+            patch_bits(mut cfg, cc + OFF_AV1_FLAGS, a_clear, a_set)
+
+            put_u32(mut cfg, cc + OFF_AV1_PRIMARIES, p.color_primaries)
+            put_u32(mut cfg, cc + OFF_AV1_TRANSFER, p.transfer_char)
+            put_u32(mut cfg, cc + OFF_AV1_MATRIX, p.matrix_coeffs)
+            put_u32(mut cfg, cc + OFF_AV1_COLOR_RANGE, if p.full_range { 1u32 } else { 0u32 })
+        }
+    }
+}
+
+/// Populate `NV_ENC_INITIALIZE_PARAMS` from `HdrEncodeProfile` and pointer to `NV_ENC_CONFIG`.
+pub fn populate_init_params(mut init: [u8], p: HdrEncodeProfile, cfg_ptr: u64) {
+    put_u32(mut init, OFF_INIT_VERSION, INIT_PARAMS_VER)
+    p.codec.codec_guid().write_to(mut init, OFF_INIT_ENCODE_GUID)
+    preset_guid(p.preset).write_to(mut init, OFF_INIT_PRESET_GUID)
+    put_u32(mut init, OFF_INIT_WIDTH, p.width)
+    put_u32(mut init, OFF_INIT_HEIGHT, p.height)
+    put_u32(mut init, OFF_INIT_DAR_W, p.width)
+    put_u32(mut init, OFF_INIT_DAR_H, p.height)
+    put_u32(mut init, OFF_INIT_FPS_NUM, p.fps)
+    put_u32(mut init, OFF_INIT_FPS_DEN, 1u32)
+    put_u32(mut init, OFF_INIT_ASYNC, 0u32)
+    put_u32(mut init, OFF_INIT_ENABLE_PTD, 1u32)
+    put_u64(mut init, OFF_INIT_ENCODE_CFG, cfg_ptr)
+    put_u32(mut init, OFF_INIT_MAX_W, p.width)
+    put_u32(mut init, OFF_INIT_MAX_H, p.height)
+    put_u32(mut init, OFF_INIT_TUNING, p.tuning_info)
+    put_u32(mut init, OFF_INIT_BUF_FMT, p.buffer_format)
+}
+
+@derive(Copy)
+pub struct LatencyStats {
+    pub count: u64,
+    pub avg_ms: f64,
+    pub p50_ms: f64,
+    pub p99_ms: f64,
+    pub min_ms: f64,
+    pub max_ms: f64,
+}
+
+pub fn compute_latency_stats(samples_ns: [u64]) -> LatencyStats {
+    let n = samples_ns.len()
+    if n == 0 {
+        return LatencyStats { count: 0, avg_ms: 0.0, p50_ms: 0.0, p99_ms: 0.0, min_ms: 0.0, max_ms: 0.0 }
+    }
+    let sorted: Vec<u64> = Vec.with_capacity(n)
+    let sum_ns: u64 = 0
+    for i in 0..n {
+        let v = samples_ns[i]
+        sorted.push(v)
+        sum_ns += v
+    }
+    // Insertion sort (tiny N, typically 30..240 frames)
+    for i in 1..n {
+        let key = sorted[i]
+        let j = i
+        while j > 0 && sorted[j - 1] > key {
+            sorted[j] = sorted[j - 1]
+            j -= 1
+        }
+        sorted[j] = key
+    }
+    let p50_idx = (n - 1) / 2
+    let p99_idx = ((n - 1) * 99) / 100
+    let scale = 1_000_000.0
+    LatencyStats {
+        count: n,
+        avg_ms: (sum_ns.to_f64() / n.to_f64()) / scale,
+        p50_ms: sorted[p50_idx].to_f64() / scale,
+        p99_ms: sorted[p99_idx].to_f64() / scale,
+        min_ms: sorted[0].to_f64() / scale,
+        max_ms: sorted[n - 1].to_f64() / scale,
+    }
+}

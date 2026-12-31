@@ -1,0 +1,202 @@
+namespace vk_forge_present
+
+pub const LATENCY_RING_CAP: u64 = 1024u64
+pub const LATENCY_RING_CAP_U32: u32 = 1024u32
+pub const LATENCY_RING_MASK: u32 = 1023u32
+
+@repr(C)
+@derive(Copy, Eq)
+pub struct LatencyStats {
+    pub count: u32,
+    pub _pad: u32,
+    pub min_ns: u64,
+    pub p50_ns: u64,
+    pub p99_ns: u64,
+    pub p999_ns: u64,
+    pub max_ns: u64,
+    pub one_pct_low_ns: u64,
+    pub total_presents: u64,
+}
+
+pub struct PresentLatencyRing {
+    pub samples: [u64; 1024],
+    pub head: u32,
+    pub count: u32,
+    pub last_present_ns: u64,
+    pub total_presents: u64,
+}
+
+pub fn latency_ring_new() -> PresentLatencyRing {
+    PresentLatencyRing {
+        samples: [0u64; 1024],
+        head: 0u32,
+        count: 0u32,
+        last_present_ns: 0u64,
+        total_presents: 0u64,
+    }
+}
+
+pub fn latency_ring_reset(mut r: PresentLatencyRing) {
+    r.head = 0u32
+    r.count = 0u32
+    r.last_present_ns = 0u64
+    r.total_presents = 0u64
+}
+
+/// Push a single frametime sample in nanoseconds. Zero-alloc, O(1).
+pub fn latency_ring_push(mut r: PresentLatencyRing, delta_ns: u64) {
+    let idx: u64 = (r.head & LATENCY_RING_MASK).to_u64()
+    r.samples[idx] = delta_ns
+    r.head = (r.head + 1u32) & LATENCY_RING_MASK
+    if r.count < LATENCY_RING_CAP_U32 {
+        r.count = r.count + 1u32
+    }
+    r.total_presents = r.total_presents + 1u64
+}
+
+/// Record a monotonic present timestamp (ns). The first timestamp seeds `last_present_ns`;
+/// subsequent timestamps push `now_ns - last_present_ns` if monotonic. Returns delta_ns (0 if seeded).
+pub fn latency_ring_push_timestamp(mut r: PresentLatencyRing, now_ns: u64) -> u64 {
+    if r.last_present_ns == 0u64 {
+        r.last_present_ns = now_ns
+        r.total_presents = r.total_presents + 1u64
+        return 0u64
+    }
+    let delta: u64 = if now_ns >= r.last_present_ns {
+        now_ns - r.last_present_ns
+    } else {
+        0u64
+    }
+    r.last_present_ns = now_ns
+    let idx: u64 = (r.head & LATENCY_RING_MASK).to_u64()
+    r.samples[idx] = delta
+    r.head = (r.head + 1u32) & LATENCY_RING_MASK
+    if r.count < LATENCY_RING_CAP_U32 {
+        r.count = r.count + 1u32
+    }
+    r.total_presents = r.total_presents + 1u64
+    delta
+}
+
+/// In-place Shell sort on `buf[0..n]` using Knuth-family gaps (bounded, non-recursive, zero-heap).
+pub fn sort_u64_bounded(mut buf: [u64; 1024], n: u64) {
+    if n <= 1u64 {
+        return ()
+    }
+    let gaps: [u64; 7] = [701u64, 301u64, 132u64, 57u64, 23u64, 10u64, 4u64]
+    let g_idx: u64 = 0u64
+    while g_idx < 7u64 {
+        let gap: u64 = gaps[g_idx]
+        if gap < n {
+            let i: u64 = gap
+            while i < n {
+                let tmp: u64 = buf[i]
+                let j: u64 = i
+                while j >= gap && buf[j - gap] > tmp {
+                    buf[j] = buf[j - gap]
+                    j = j - gap
+                }
+                buf[j] = tmp
+                i = i + 1u64
+            }
+        }
+        g_idx = g_idx + 1u64
+    }
+    // Final gap=1 insertion pass guarantees total order.
+    let i: u64 = 1u64
+    while i < n {
+        let tmp: u64 = buf[i]
+        let j: u64 = i
+        while j > 0u64 && buf[j - 1u64] > tmp {
+            buf[j] = buf[j - 1u64]
+            j = j - 1u64
+        }
+        buf[j] = tmp
+        i = i + 1u64
+    }
+}
+
+/// Nearest-rank percentile index (0-based) for `n >= 1`, `num / den` in `(0, 1]`.
+pub fn percentile_index(n: u64, num: u64, den: u64) -> u64 {
+    if n <= 1u64 {
+        return 0u64
+    }
+    let rank: u64 = (n * num + den - 1u64) / den
+    if rank == 0u64 {
+        0u64
+    } else if rank >= n {
+        n - 1u64
+    } else {
+        rank - 1u64
+    }
+}
+
+/// Overflow-safe integer mean of `buf[start..n]`.
+pub fn mean_slice_u64(buf: [u64; 1024], start: u64, n: u64) -> u64 {
+    if start >= n {
+        return 0u64
+    }
+    let k: u64 = n - start
+    let q_sum: u64 = 0u64
+    let r_sum: u64 = 0u64
+    let i: u64 = start
+    while i < n {
+        let v: u64 = buf[i]
+        q_sum = q_sum + (v / k)
+        r_sum = r_sum + (v % k)
+        if r_sum >= k {
+            q_sum = q_sum + (r_sum / k)
+            r_sum = r_sum % k
+        }
+        i = i + 1u64
+    }
+    q_sum
+}
+
+/// Compute summary statistics from a stack-copied sorted buffer of `count` samples.
+/// Zero heap allocations.
+pub fn compute_stats_from_scratch(mut scratch: [u64; 1024], count: u32, total_presents: u64) -> LatencyStats {
+    let n: u64 = if count.to_u64() > LATENCY_RING_CAP { LATENCY_RING_CAP } else { count.to_u64() }
+    if n == 0u64 {
+        return LatencyStats {
+            count: 0u32,
+            _pad: 0u32,
+            min_ns: 0u64,
+            p50_ns: 0u64,
+            p99_ns: 0u64,
+            p999_ns: 0u64,
+            max_ns: 0u64,
+            one_pct_low_ns: 0u64,
+            total_presents: total_presents,
+        }
+    }
+    sort_u64_bounded(mut scratch, n)
+    let p50_i: u64 = percentile_index(n, 50u64, 100u64)
+    let p99_i: u64 = percentile_index(n, 99u64, 100u64)
+    let p999_i: u64 = percentile_index(n, 999u64, 1000u64)
+    let slow_k_raw: u64 = (n + 99u64) / 100u64
+    let slow_k: u64 = if slow_k_raw == 0u64 { 1u64 } else if slow_k_raw > n { n } else { slow_k_raw }
+    let one_pct_low: u64 = mean_slice_u64(scratch, n - slow_k, n)
+    LatencyStats {
+        count: n.to_u32(),
+        _pad: 0u32,
+        min_ns: scratch[0u64],
+        p50_ns: scratch[p50_i],
+        p99_ns: scratch[p99_i],
+        p999_ns: scratch[p999_i],
+        max_ns: scratch[n - 1u64],
+        one_pct_low_ns: one_pct_low,
+        total_presents: total_presents,
+    }
+}
+
+pub fn latency_ring_stats(r: PresentLatencyRing) -> LatencyStats {
+    let scratch: [u64; 1024] = [0u64; 1024]
+    let n: u64 = r.count.to_u64()
+    let i: u64 = 0u64
+    while i < n && i < LATENCY_RING_CAP {
+        scratch[i] = r.samples[i]
+        i = i + 1u64
+    }
+    compute_stats_from_scratch(mut scratch, r.count, r.total_presents)
+}

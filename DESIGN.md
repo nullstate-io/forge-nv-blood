@@ -157,3 +157,42 @@ Tested directly on Forge with Blood `0.0.26` (`~/.blood/toolchains/v0.0.26/blood
 
 ### Known Stage 1 Finding Queued for Stage 2A
 - Live `NV_PMC_BOOT_42` read `0x1b2a1000`: `mmio.blood` currently decodes `rev_major` from `[15:12]` (`1`) and `rev_minor` from `[11:8]` (`0`). On Blackwell `GB202`, `A1` stepping sits at `[19:16]=0xA` and `[15:12]=0x1` (matching `boot0_raw=0x1b2000a1`). Fix bit shifts in Stage 2A and add unit test with `0x1b2a1000`.
+
+---
+
+## 8. Stage 2A Live Stack + Stage 2B/3 Blood Foundations (12-Agent Blitz, 2026-12-31)
+
+**Ian's words (quoted verbatim):**
+- `"I'm ready. Let's go"` (2026-12-31)
+- `"Put a dozen agents on this."` (2026-12-31)
+
+**Suggestions, not Ian's words:**
+- Fixed `tools/blood-kbuild/` shrink-wrap (`-mllvm -enable-shrink-wrap=false`, eliminating `objtool` stack state mismatch) and localized `@blood$std.*` helpers (`define internal`) so multiple Blood Ring-0 objects link cleanly into `nvidia.ko`.
+- Fixed `kernel/core/mmio.blood` `NV_PMC_BOOT_42` stepping decode (`rev_major` `[19:16]`, `rev_minor` `[15:12]`), verified against live silicon (`0x1b2000a1` / `0x1b2a1000` -> `0xA` / `0x1`).
+- Regenerated `kernel/drm/conftest/` with real `/usr/src/nvidia-620.70.10/conftest.sh` (`91/91` tests -> `NV_DRM_MODESET_LOCK_ALL_END_ARGUMENT_COUNT 3`), fixing the `drm_modeset_lock` self-deadlock caught during the first `load-drm` attempt (watchdog recovered Forge cleanly to stock `620.70.10` in ~1 min).
+- Switched CCD1 kthread pinning to `set_cpus_allowed_ptr(current, mask)` inside kthread entry functions (because `kthread_bind_mask` is not exported on Ubuntu `7.0.0-44-generic`) and verified all `nv_queue`, `nvkms-ccd1/*`, `nvidia-drm-vblank-notification`, and `nvidia-drm/timeline-*` kthreads natively pin to `8-15,24-31` and MSI-X IRQs `184..191` natively pin to `8..15` with zero external `taskset`.
+- Moved modeset telemetry procfs entry to `/proc/driver/forge-nv-modeset` to avoid colliding with `kernel/nv` `proc_mkdir("driver/forge-nv")`, giving zero `dmesg` warnings.
+- Left the verified full Stage 2A Blood stack live on Forge (`600.00 W`, `P0`, PCIe Gen 5 x16, `3840x2160 @ 240Hz`, `ColorSpace=1`), never installed to `/lib/modules`, initramfs, or `/etc/modprobe.d`.
+
+### Live Stage 2A Driver Stack (Modules & Resident Memory vs Stock `620.70.10`)
+| Module | Stock Resident (B) | Stage 2A Resident (B) | Delta | Blood Object(s) | CRC / Link Status |
+|---|---:|---:|---:|---|---|
+| `nvidia.ko` | `16,875,520` | **`16,769,024`** | **-106,496 B** | `forge_nv_os_core.o_shipped` (`4.4K`, 9 syms) + `forge_nv_dead_stubs.o_shipped` (`45K`, 169 stubs, **34 dead C files / 14,732 LOC shed**) | `0x076341e1 nvidia_get_rm_ops`, **79/79** `nvUvmInterface*` CRCs match |
+| `nvidia-modeset.ko` | `1,638,400` | `1,642,496` | +4,096 B | `forge_nv_core.o_shipped` (`11K`, 20 syms) + `forge_nv_modeset_shim.c` (`1,107` lines vs `2,619` stock) | **8/8** `nvKmsKapi*` CRCs match, 0 shim/core `objtool` warnings |
+| `nvidia-drm.ko` | `167,936` | `180,224` | +12,288 B | `forge_nv_drm_core.o_shipped` (`5.8K`, 13 syms) + `0x30`/`0x31` fast ioctls + `vblank_gate` + `ScanoutRing` | **8/8** `nvKmsKapi*` CRCs match, 0 CC/`modpost` warnings |
+| `nvidia-uvm.ko` | `2,068,480` | `2,068,480` (stock) | 0 | — | Clean bind against Blood `nvidia.ko` |
+
+### Live Blood Ring-0 Telemetry Across Full Benchmark Window
+- `/proc/driver/forge-nv/stats`: **`3,197,799` ioctls**, **`2,181,285` `RM_CONTROL`** (**`1,856,765` `0x20800308` trigger-FIFO = 85.1%**), `32,445` `RM_ALLOC`, `121,182` `RM_FREE`, **`4,143` BAR1 mmaps (`0` rejected)**, **`18,673,335` IRQs**, `msix_vectors_pinned=8`, `ccd1_kthreads_pinned=8`.
+- `/proc/driver/forge-nv-modeset`: `1,740` opens, `7` active opens, **`565,542` ioctls**, `232` KAPI ioctls, `ccd1_kthreads_pinned=2`, **`ref_slab_used=34 == peak=34` (0 leaks)**.
+- `kernel/drm-cli /dev/dri/card0 --no-export`: `all_passed: true` (`atomic_commits=8`, `3840x2160 XR24`). Note: `scanout_export` returned `ENOENT` on fbcon FB `1245` because Xorg presents via NVKMS rather than DRM atomic GEM FB (Stage 3 direct bridge target).
+- Compatibility: `CUDA_OK devices=1`, `forged`/`aquinas`/`gpu-vram` pass, `99-verify-forge.sh` **`46 PASS · 4 WARN · 12 FAIL`** (vs Stage 0 `45 PASS · 3 WARN · 14 FAIL`).
+- Rollback proof: `sudo safety/swap-stage2a.sh restore-stock --arm` unloaded all custom modules on attempt 1 and restored stock `620.70.10` cleanly; `load-all --arm` reloaded cleanly with zero `dmesg` warnings.
+
+### Stage 2B & Stage 3 Blood Foundations Built & Verified (Ready to Wire)
+| Component | Path | Size / Tests | Key Verified Result |
+|---|---|---|---|
+| Stage 2B GSP-RPC Core | `kernel/gsp-rpc/` | `5,192 B` `.o_shipped` · `7/7` tests · 0 lint · 0 `objtool` | WPR2, libos, `MsgqElementHeader`, SPSC ring, fake-hw boot handshake (`guess:` wire offsets tagged) |
+| Stage 2B VRAM & FIFO Engine | `kernel/vram-fifo/` | `7,432 B` `.o_shipped` · `4/4` tests · 0 lint · 0 `objtool` | 32,607 MiB buddy allocator, 5-level GMMU, 64 TSG / 256 channel / GPFIFO (`guess:` bits tagged) |
+| Stage 3 Blood Vulkan Present Layer | `userspace/vk-forge-present/` | `87K` `.so` (only `libc.so.6`) · `8/8` tests | 11/11 `vk*` exports, `dlopen` smoke pass, **~350 ns** zero-alloc hot present |
+| Stage 3 Direct Blackwell NVENC 10-bit HDR | `userspace/forge-nvenc/` | `162K` binary (only `libc.so.6`) · `5/5` tests | **Live RTX 5090 4K P010 10-bit HDR (3 NVENC engines):** AV1 Main10 P1 **2.673 ms/frame** (~374 FPS), P2 `2.768 ms`, P3 `3.412 ms`, P4 `3.836 ms`; HEVC Main10 P1 **2.684 ms/frame** — proving native Main10 HDR works directly on Blackwell, bypassing Sunshine's broken `cuda::cuda_t` 8-bit fallback! |

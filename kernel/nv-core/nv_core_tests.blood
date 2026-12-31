@@ -1,0 +1,134 @@
+namespace forge_nv_os_core
+
+@budget(max_heap_allocs: 0)
+priv fn bench_state_machine() -> u32 {
+    let s = DEV_STATE_INIT
+    s = dev_state_step(s, DEV_EV_PROBE)
+    if s != DEV_STATE_PROBED { return 0u32 }
+    s = dev_state_step(s, DEV_EV_GSP_READY)
+    if s != DEV_STATE_GSP_READY { return 0u32 }
+    s = dev_state_step(s, DEV_EV_ACTIVATE)
+    if s != DEV_STATE_ACTIVE { return 0u32 }
+    s = dev_state_step(s, DEV_EV_ACTIVATE)
+    if s != DEV_STATE_ACTIVE { return 0u32 }
+    s = dev_state_step(s, DEV_EV_SUSPEND)
+    if s != DEV_STATE_SUSPENDED { return 0u32 }
+    s = dev_state_step(s, DEV_EV_RESUME)
+    if s != DEV_STATE_ACTIVE { return 0u32 }
+    s = dev_state_step(s, DEV_EV_RESET_REQ)
+    if s != DEV_STATE_RESETTING { return 0u32 }
+    s = dev_state_step(s, DEV_EV_SUSPEND)
+    if s != DEV_STATE_RESETTING { return 0u32 }
+    s = dev_state_step(s, DEV_EV_RESET_DONE)
+    if s != DEV_STATE_PROBED { return 0u32 }
+    // Illegal transition from Probed -> Fault; Fault stays Fault unless reset requested.
+    s = dev_state_step(s, DEV_EV_ACTIVATE)
+    if s != DEV_STATE_FAULT { return 0u32 }
+    s = dev_state_step(s, DEV_EV_PROBE)
+    if s != DEV_STATE_FAULT { return 0u32 }
+    s = dev_state_step(s, DEV_EV_RESET_REQ)
+    if s != DEV_STATE_RESETTING { return 0u32 }
+    // Unknown state tag decodes to Fault; explicit fault event always yields Fault.
+    if dev_state_step(99u32, DEV_EV_PROBE) != DEV_STATE_FAULT { return 0u32 }
+    if dev_state_step(DEV_STATE_ACTIVE, DEV_EV_FAULT) != DEV_STATE_FAULT { return 0u32 }
+    if dev_state_step(DEV_STATE_GSP_READY, DEV_EV_SUSPEND) != DEV_STATE_SUSPENDED { return 0u32 }
+    1u32
+}
+
+@budget(max_heap_allocs: 0)
+priv fn bench_ioctl_and_notes() -> u32 {
+    let stats = nv_os_stats_zero()
+    let c0 = ioctl_classify(NV_ESC_RM_CONTROL, NV2080_CTRL_CMD_EVENT_SET_TRIGGER_FIFO, mut stats)
+    let c1 = ioctl_classify(NV_ESC_RM_CONTROL, NV2080_CTRL_CMD_EVENT_SET_TRIGGER_FIFO, mut stats)
+    let c2 = ioctl_classify(NV_ESC_RM_CONTROL, 0x20800101u32, mut stats)
+    let c3 = ioctl_classify(NV_ESC_RM_ALLOC, 0u32, mut stats)
+    let c4 = ioctl_classify(NV_ESC_RM_FREE, 0u32, mut stats)
+    let c5 = ioctl_classify(0x99u32, 0u32, mut stats)
+    if c0 != IOCTL_CLASS_RM_CONTROL_TRIGGER_FIFO { return 0u32 }
+    if c1 != IOCTL_CLASS_RM_CONTROL_TRIGGER_FIFO { return 0u32 }
+    if c2 != IOCTL_CLASS_RM_CONTROL { return 0u32 }
+    if c3 != IOCTL_CLASS_RM_ALLOC { return 0u32 }
+    if c4 != IOCTL_CLASS_RM_FREE { return 0u32 }
+    if c5 != IOCTL_CLASS_OTHER { return 0u32 }
+    note_dmabuf_export(mut stats)
+    note_dmabuf_export(mut stats)
+    note_irq(mut stats)
+    note_irq(mut stats)
+    note_irq(mut stats)
+    if stats.ioctl_total != 6u64 { return 0u32 }
+    if stats.rm_control_calls != 3u64 { return 0u32 }
+    if stats.trigger_fifo_0x20800308_calls != 2u64 { return 0u32 }
+    if stats.rm_alloc_calls != 1u64 { return 0u32 }
+    if stats.rm_free_calls != 1u64 { return 0u32 }
+    if stats.dmabuf_exports != 2u64 { return 0u32 }
+    if stats.irq_total != 3u64 { return 0u32 }
+    1u32
+}
+
+@budget(max_heap_allocs: 0)
+priv fn bench_bar1_and_regkeys() -> u32 {
+    if GB202_BAR0_PHYS != 0xD800_0000u64 { return 0u32 }
+    if GB202_BAR1_PHYS != 0x1800_0000_00u64 { return 0u32 }
+    if GB202_BAR1_SIZE != 0x8_0000_0000u64 { return 0u32 }
+    let stats = nv_os_stats_zero()
+    // Valid mappings
+    if validate_bar1_mmap_counted(0u64, 0x1000u64, 1u32, mut stats) != BAR1_OK { return 0u32 }
+    if validate_bar1_mmap_counted(0u64, GB202_BAR1_SIZE, 1u32, mut stats) != BAR1_OK { return 0u32 }
+    if validate_bar1_mmap_counted(GB202_BAR1_SIZE - 0x1000u64, 0x1000u64, 0u32, mut stats) != BAR1_OK { return 0u32 }
+    // Zero len, unaligned offset, unaligned len
+    if validate_bar1_mmap_counted(0u64, 0u64, 1u32, mut stats) != BAR1_ERR_INVAL { return 0u32 }
+    if validate_bar1_mmap_counted(0x100u64, 0x1000u64, 1u32, mut stats) != BAR1_ERR_INVAL { return 0u32 }
+    if validate_bar1_mmap_counted(0u64, 0x1800u64, 1u32, mut stats) != BAR1_ERR_INVAL { return 0u32 }
+    // u64 overflow
+    if validate_bar1_mmap_counted(0xFFFF_FFFF_FFFF_F000u64, 0x2000u64, 1u32, mut stats) != BAR1_ERR_OVERFLOW { return 0u32 }
+    // Out of 32 GiB range
+    if validate_bar1_mmap_counted(GB202_BAR1_SIZE, 0x1000u64, 1u32, mut stats) != BAR1_ERR_RANGE { return 0u32 }
+    if validate_bar1_mmap_counted(GB202_BAR1_SIZE - 0x1000u64, 0x2000u64, 1u32, mut stats) != BAR1_ERR_RANGE { return 0u32 }
+    if validate_bar1_mmap_counted(GB202_BAR1_SIZE + 0x1000u64, 0x1000u64, 1u32, mut stats) != BAR1_ERR_RANGE { return 0u32 }
+    if stats.bar1_mmaps != 3u64 { return 0u32 }
+    if stats.bar1_rejected != 7u64 { return 0u32 }
+    // Workstation regkey defaults
+    if get_regkey_default(REGKEY_ENABLE_RESIZABLE_BAR) != 1u32 { return 0u32 }
+    if get_regkey_default(REGKEY_ENABLE_PCIE_RELAXED_ORDERING) != 1u32 { return 0u32 }
+    if get_regkey_default(REGKEY_INIT_SYSMEM_ALLOCATIONS) != 0u32 { return 0u32 }
+    if get_regkey_default(REGKEY_ENABLE_GPU_FW_LOGS) != 0u32 { return 0u32 }
+    if get_regkey_default(REGKEY_DYNAMIC_POWER_MANAGEMENT) != 3u32 { return 0u32 }
+    if get_regkey_default(REGKEY_USE_PAGE_ATTRIBUTE_TABLE) != 1u32 { return 0u32 }
+    if get_regkey_default(99u32) != REGKEY_UNKNOWN { return 0u32 }
+    1u32
+}
+
+@budget(max_heap_allocs: 0)
+priv fn bench_ccd_msix_and_boot42() -> u32 {
+    if ccd1_cpu_mask() != 0xFF00_FF00u64 { return 0u32 }
+    if (CCD0_VCACHE_MASK & CCD1_DRIVER_MASK) != 0u64 { return 0u32 }
+    if msix_target_cpu(0u32) != 8u32 { return 0u32 }
+    if msix_target_cpu(7u32) != 15u32 { return 0u32 }
+    if msix_target_cpu(8u32) != 8u32 { return 0u32 }
+    if msix_target_cpu(13u32) != 13u32 { return 0u32 }
+    let maj: u32 = 0u32
+    let min: u32 = 0u32
+    let is_gb = boot42_decode(0x1b2000a1u32, 0x1b2a1000u32, mut maj, mut min)
+    if is_gb != 1u32 || maj != 0xAu32 || min != 0x1u32 { return 0u32 }
+    let is_other = boot42_decode(0x192000a1u32, 0x192a1000u32, mut maj, mut min)
+    if is_other != 0u32 { return 0u32 }
+    let is_dead = boot42_decode(0xFFFF_FFFFu32, 0xFFFF_FFFFu32, mut maj, mut min)
+    if is_dead != 0u32 { return 0u32 }
+    1u32
+}
+
+test "Gb202DevState transitions pass with zero heap allocs" {
+    assert bench_state_machine() == 1u32
+}
+
+test "ioctl classification and event counters pass with zero heap allocs" {
+    assert bench_ioctl_and_notes() == 1u32
+}
+
+test "BAR1 32 GiB mmap policy and regkey defaults pass with zero heap allocs" {
+    assert bench_bar1_and_regkeys() == 1u32
+}
+
+test "CCD1 affinity, MSI-X pinning, and BOOT42 GB202 decode pass with zero heap allocs" {
+    assert bench_ccd_msix_and_boot42() == 1u32
+}

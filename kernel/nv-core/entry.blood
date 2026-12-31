@@ -1,0 +1,83 @@
+namespace forge_nv_os_core
+
+@c_fn("forge_nv_os_state_step", signal_safe: true)
+pub fn os_state_step(cur: u32, ev: u32) -> u32 {
+    dev_state_step(cur, ev)
+}
+
+@c_fn("forge_nv_os_ioctl_classify", signal_safe: true)
+pub fn os_ioctl_classify(cmd_nr: u32, rm_ctrl_cmd: u32, mut stats: NvOsStats) -> u32 {
+    ioctl_classify(cmd_nr, rm_ctrl_cmd, mut stats)
+}
+
+@c_fn("forge_nv_os_validate_bar1_mmap", signal_safe: true)
+pub fn os_validate_bar1_mmap(offset: u64, len: u64, is_wc: u32, mut stats: NvOsStats) -> i32 {
+    validate_bar1_mmap_counted(offset, len, is_wc, mut stats)
+}
+
+@c_fn("forge_nv_os_note_dmabuf_export", signal_safe: true)
+pub fn os_note_dmabuf_export(mut stats: NvOsStats) {
+    note_dmabuf_export(mut stats)
+}
+
+@c_fn("forge_nv_os_note_irq", signal_safe: true)
+pub fn os_note_irq(mut stats: NvOsStats) {
+    note_irq(mut stats)
+}
+
+@c_fn("forge_nv_os_regkey_default", signal_safe: true)
+pub fn os_regkey_default(key_id: u32) -> u32 {
+    get_regkey_default(key_id)
+}
+
+@c_fn("forge_nv_os_ccd1_cpu_mask", signal_safe: true)
+pub fn os_ccd1_cpu_mask() -> u64 {
+    ccd1_cpu_mask()
+}
+
+@c_fn("forge_nv_os_msix_target_cpu", signal_safe: true)
+pub fn os_msix_target_cpu(vec: u32) -> u32 {
+    msix_target_cpu(vec)
+}
+
+@c_fn("forge_nv_os_boot42_decode", signal_safe: true)
+pub fn os_boot42_decode(boot0: u32, boot42: u32, mut rev_major: u32, mut rev_minor: u32) -> u32 {
+    boot42_decode(boot0, boot42, mut rev_major, mut rev_minor)
+}
+
+priv shareable extern service CoreSym {
+    @c_symbol("forge_nv_os_state_step")
+    fn state_step() -> std.ffi.CFn<fn(u32, u32) -> u32>
+    @c_symbol("forge_nv_os_ioctl_classify")
+    fn ioctl_classify() -> std.ffi.CFn<fn(u32, u32, mut NvOsStats) -> u32>
+    @c_symbol("forge_nv_os_validate_bar1_mmap")
+    fn validate_bar1_mmap() -> std.ffi.CFn<fn(u64, u64, u32, mut NvOsStats) -> i32>
+    @c_symbol("forge_nv_os_note_dmabuf_export")
+    fn note_dmabuf_export() -> std.ffi.CFn<fn(mut NvOsStats)>
+    @c_symbol("forge_nv_os_note_irq")
+    fn note_irq() -> std.ffi.CFn<fn(mut NvOsStats)>
+    @c_symbol("forge_nv_os_regkey_default")
+    fn regkey_default() -> std.ffi.CFn<fn(u32) -> u32>
+    @c_symbol("forge_nv_os_ccd1_cpu_mask")
+    fn ccd1_cpu_mask() -> std.ffi.CFn<fn() -> u64>
+    @c_symbol("forge_nv_os_msix_target_cpu")
+    fn msix_target_cpu() -> std.ffi.CFn<fn(u32) -> u32>
+    @c_symbol("forge_nv_os_boot42_decode")
+    fn boot42_decode() -> std.ffi.CFn<fn(u32, u32, mut u32, mut u32) -> u32>
+}
+
+pub fn main() -> u8 {
+    provide { CoreSym } {
+        let _f0 = CoreSym.state_step()
+        let _f1 = CoreSym.ioctl_classify()
+        let _f2 = CoreSym.validate_bar1_mmap()
+        let _f3 = CoreSym.note_dmabuf_export()
+        let _f4 = CoreSym.note_irq()
+        let _f5 = CoreSym.regkey_default()
+        let _f6 = CoreSym.ccd1_cpu_mask()
+        let _f7 = CoreSym.msix_target_cpu()
+        let _f8 = CoreSym.boot42_decode()
+        let stats = nv_os_stats_zero()
+        if stats.ioctl_total == 0u64 && ccd1_cpu_mask() == CCD1_DRIVER_MASK { 0u8 } else { 1u8 }
+    }
+}

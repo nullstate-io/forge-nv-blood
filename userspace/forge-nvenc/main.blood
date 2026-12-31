@@ -1,0 +1,135 @@
+/// CLI for `forge-nvenc`: direct Blackwell NVENC 10-bit HDR probe & synthetic benchmark (JSON).
+namespace forge_nvenc
+
+priv fn json_esc(s: str) -> str {
+    let out: Vec<u8> = Vec.with_capacity(s.len())
+    let bytes = std.bytes.of_str(s)
+    for i in 0..bytes.len() {
+        let b = bytes[i]
+        if b == 34u8 {
+            out.push(92u8); out.push(34u8)
+        } else if b == 92u8 {
+            out.push(92u8); out.push(92u8)
+        } else if b < 32u8 {
+            out.push(32u8)
+        } else {
+            out.push(b)
+        }
+    }
+    std.text.from_utf8(out) ?? ""
+}
+
+priv fn fmt_ms(v: f64) -> str {
+    let scaled = (v * 1000.0 + 0.5).to_u64()
+    let whole = scaled / 1000u64
+    let frac = scaled % 1000u64
+    let pad = if frac < 10u64 { "00" } else if frac < 100u64 { "0" } else { "" }
+    "$whole.$pad$frac"
+}
+
+priv fn codec_caps_json(c: CodecCaps) -> str {
+    let sup = if c.supported { "true" } else { "false" }
+    let prof = if c.profile_10bit_supported { "true" } else { "false" }
+    let p010 = if c.p010_input_supported { "true" } else { "false" }
+    "{\"codec\":\"${c.codec}\",\"supported\":$sup,\"profile_10bit\":$prof,\"p010_input\":$p010,\"support_10bit_cap\":${c.support_10bit_cap},\"max_bframes\":${c.max_bframes},\"width_max\":${c.width_max},\"height_max\":${c.height_max},\"mb_per_sec_max\":${c.mb_per_sec_max},\"intra_refresh\":${c.intra_refresh},\"temporal_aq\":${c.temporal_aq},\"dyn_bitrate\":${c.dyn_bitrate},\"yuv444\":${c.yuv444},\"lookahead\":${c.lookahead},\"num_engines\":${c.num_engines},\"rc_modes_mask\":${c.rc_modes_mask}}"
+}
+
+priv fn bench_json(r: BenchResult) -> str {
+    let ok = if r.ok { "true" } else { "false" }
+    if r.ok {
+        "{\"ok\":$ok,\"codec\":\"${r.codec}\",\"profile\":\"${r.profile}\",\"preset\":\"P${r.preset}\",\"width\":${r.width},\"height\":${r.height},\"fps\":${r.fps},\"bitrate_mbps\":${r.bitrate_mbps},\"multipass\":\"${r.multipass}\",\"frames\":${r.frames},\"idr_frames\":${r.idr_frames},\"p_frames\":${r.p_frames},\"total_bytes\":${r.total_bytes},\"avg_bytes_per_frame\":${r.avg_bytes_per_frame},\"avg_ms\":${fmt_ms(r.stats.avg_ms)},\"p50_ms\":${fmt_ms(r.stats.p50_ms)},\"p99_ms\":${fmt_ms(r.stats.p99_ms)},\"min_ms\":${fmt_ms(r.stats.min_ms)},\"max_ms\":${fmt_ms(r.stats.max_ms)}}"
+    } else {
+        "{\"ok\":$ok,\"codec\":\"${r.codec}\",\"profile\":\"${r.profile}\",\"preset\":\"P${r.preset}\",\"err_op\":\"${json_esc(r.err_op)}\",\"err_code\":${r.err_code}}"
+    }
+}
+
+priv fn parse_u32_simple(s: str, fallback: u32) -> u32 {
+    let bytes = std.bytes.of_str(s)
+    if bytes.len() == 0 { return fallback }
+    let acc: u32 = 0u32
+    for i in 0..bytes.len() {
+        let b = bytes[i]
+        if b < 48u8 || b > 57u8 { return fallback }
+        acc = acc * 10u32 + (b - 48u8).to_u32()
+    }
+    acc
+}
+
+priv fn write_line(s: str) needs { std.sys.Stdio } {
+    try { std.sys.Stdio.write_out("$s\n")? } catch { std.sys.IoError { .. } => () }
+}
+
+priv fn run_cli(args: [str]) -> u8 needs { NvEncDyn, std.sys.Stdio } {
+    let do_bench = false
+    let frames: u32 = 30u32
+    let width: u32 = 3840u32
+    let height: u32 = 2160u32
+    let fps: u32 = 60u32
+    let bitrate_mbps: u32 = 60u32
+    let i: u64 = 0
+    while i < args.len() {
+        let a = args[i]
+        if a == "--bench" {
+            do_bench = true
+        } else if a == "--probe" {
+            do_bench = false
+        } else if a == "--frames" && i + 1 < args.len() {
+            frames = parse_u32_simple(args[i + 1], 30u32)
+            i += 1
+        } else if a == "--width" && i + 1 < args.len() {
+            width = parse_u32_simple(args[i + 1], 3840u32)
+            i += 1
+        } else if a == "--height" && i + 1 < args.len() {
+            height = parse_u32_simple(args[i + 1], 2160u32)
+            i += 1
+        } else if a == "--fps" && i + 1 < args.len() {
+            fps = parse_u32_simple(args[i + 1], 60u32)
+            i += 1
+        } else if a == "--bitrate" && i + 1 < args.len() {
+            bitrate_mbps = parse_u32_simple(args[i + 1], 60u32)
+            i += 1
+        }
+        i += 1
+    }
+
+    if !do_bench {
+        let rep = try { probe_hardware()? } catch {
+            NvEncError { code, op } => {
+                write_line("{\"ok\":false,\"mode\":\"probe\",\"err_op\":\"${json_esc(op)}\",\"err_code\":$code}")
+                return 1u8
+            }
+        }
+        let j = "{\"ok\":true,\"mode\":\"probe\",\"gpu\":\"${json_esc(rep.gpu_name)}\",\"driver_max_api\":\"${rep.driver_max_major}.${rep.driver_max_minor}\",\"api_used\":\"${rep.api_used_major}.${rep.api_used_minor}\",\"encode_guid_count\":${rep.encode_guid_count},\"hevc\":${codec_caps_json(rep.hevc)},\"av1\":${codec_caps_json(rep.av1)}}"
+        write_line(j)
+        return 0u8
+    }
+
+    let results: Vec<str> = Vec.with_capacity(8)
+    let any_fail = false
+    for c_idx in 0..2 {
+        let codec: NvEncCodec = if c_idx == 0 { .Hevc } else { .Av1 }
+        for preset in 1u32..5u32 {
+            let prof = default_hdr_profile(codec, preset, width, height, fps, bitrate_mbps, .Disabled)
+            let r = bench_profile(prof, frames)
+            if !r.ok { any_fail = true }
+            results.push(bench_json(r))
+        }
+    }
+    let body = ""
+    for k in 0..results.len() {
+        if k > 0 { body = "$body," }
+        body = "$body${results[k]}"
+    }
+    let ok_all = if any_fail { "false" } else { "true" }
+    write_line("{\"ok\":$ok_all,\"mode\":\"bench\",\"format\":\"P010_10BIT_HDR\",\"tuning\":\"ULTRA_LOW_LATENCY\",\"zero_bframes\":true,\"intra_refresh\":true,\"color\":\"BT2020_PQ\",\"results\":[$body]}")
+    if any_fail { 1u8 } else { 0u8 }
+}
+
+pub fn main() -> u8 {
+    provide { std.Unsafe } {
+        provide { NvEncDyn, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemStdio, std.sys.Clock.Live } {
+            let args = std.os.args()
+            run_cli(args.view_of())
+        }
+    }
+}

@@ -1,0 +1,14 @@
+Package {
+    name: "forge_nv_gsp_rpc"
+    version: "0.1.0"
+    src: "."
+    entry: "forge_nv_gsp_rpc.main"
+    caps: []
+    test_caps: []
+    ffi: Ffi { symbols: [
+        "forge_nv_gsp_wpr2_compute",
+        "forge_nv_gsp_checksum",
+        "forge_nv_gsp_boot_step",
+        "forge_nv_gsp_cmdq_push_hdr",
+    ] }
+}

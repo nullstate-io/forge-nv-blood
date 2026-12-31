@@ -1,0 +1,356 @@
+namespace forge_nv_gsp_rpc
+
+@derive(Copy)
+priv struct FakeGspHwState {
+    boot0: u32,
+    boot42: u32,
+    wpr2_lo: u32,
+    wpr2_hi: u32,
+    mailbox0: u32,
+    mailbox1: u32,
+    cpuctl: u32,
+    os_ready_val: u32,
+    os_ready_delay: u32,
+    os_ready_polls: u32,
+    fences: u32,
+}
+
+priv layer GspFakeHw: GspHwBus {
+    let hw: std.sync.Shared<std.sync.Mutex<FakeGspHwState>> = std.sync.Shared.new_mutex<FakeGspHwState>(FakeGspHwState {
+        boot0: 0x1B2000A1u32,
+        boot42: 0x1B2A1000u32,
+        wpr2_lo: 0u32,
+        wpr2_hi: 0u32,
+        mailbox0: 0u32,
+        mailbox1: 0u32,
+        cpuctl: 0u32,
+        os_ready_val: GSP_MAILBOX_READY_MAGIC,
+        os_ready_delay: 2u32,
+        os_ready_polls: 0u32,
+        fences: 0u32,
+    })
+
+    fn r32(offset: u32) -> u32 {
+        std.sync.Shared.with_mutex(hw) { mut st =>
+            if offset == GSP_REG_PMC_BOOT_0 { st.boot0 }
+            else if offset == GSP_REG_PMC_BOOT_42 { st.boot42 }
+            else if offset == GSP_REG_WPR2_ADDR_LO { st.wpr2_lo }
+            else if offset == GSP_REG_WPR2_ADDR_HI { st.wpr2_hi }
+            else if offset == GSP_REG_FALCON_MAILBOX0 { st.mailbox0 }
+            else if offset == GSP_REG_FALCON_MAILBOX1 { st.mailbox1 }
+            else if offset == GSP_REG_FALCON_CPUCTL { st.cpuctl }
+            else if offset == GSP_REG_FALCON_OS_READY {
+                st.os_ready_polls = st.os_ready_polls + 1u32
+                if st.os_ready_polls > st.os_ready_delay { st.os_ready_val } else { 0u32 }
+            }
+            else { 0u32 }
+        }
+    }
+
+    fn w32(offset: u32, val: u32) {
+        std.sync.Shared.with_mutex(hw) { mut st =>
+            if offset == GSP_REG_WPR2_ADDR_LO { st.wpr2_lo = val }
+            else if offset == GSP_REG_WPR2_ADDR_HI { st.wpr2_hi = val }
+            else if offset == GSP_REG_FALCON_MAILBOX0 { st.mailbox0 = val }
+            else if offset == GSP_REG_FALCON_MAILBOX1 { st.mailbox1 = val }
+            else if offset == GSP_REG_FALCON_CPUCTL { st.cpuctl = val }
+        }
+    }
+
+    fn fence_mb() {
+        std.sync.Shared.with_mutex(hw) { mut st =>
+            st.fences = st.fences + 1u32
+        }
+    }
+}
+
+priv layer GspFakeHwNonGb202: GspHwBus {
+    fn r32(offset: u32) -> u32 {
+        if offset == GSP_REG_PMC_BOOT_0 { 0x192000A1u32 }
+        else if offset == GSP_REG_PMC_BOOT_42 { 0x192000A1u32 }
+        else { 0u32 }
+    }
+    fn w32(_offset: u32, _val: u32) {}
+    fn fence_mb() {}
+}
+
+priv layer GspFakeHwTimeout: GspHwBus {
+    fn r32(offset: u32) -> u32 {
+        if offset == GSP_REG_PMC_BOOT_0 { 0x1B2000A1u32 }
+        else if offset == GSP_REG_PMC_BOOT_42 { 0x1B2A1000u32 }
+        else { 0u32 }
+    }
+    fn w32(_offset: u32, _val: u32) {}
+    fn fence_mb() {}
+}
+
+@budget(max_heap_allocs: 0)
+priv fn zero_alloc_wpr2_check() -> i32 {
+    let (rc, layout) = wpr2_compute(
+        GB202_FB_SIZE_BYTES,
+        18874368u64,
+        WPR2_DEFAULT_BOOT_SIZE,
+        WPR2_DEFAULT_HEAP_SIZE,
+        WPR2_DEFAULT_TOP_RESERVE,
+    )
+    if rc != WPR2_OK { return rc }
+    wpr2_validate(layout)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn zero_alloc_libos_fsm_check() -> u32 {
+    let s: GspFwStatus = .Unloaded
+    s = gsp_fw_status_next(s, GSP_EV_PARSE_FW)
+    s = gsp_fw_status_next(s, GSP_EV_CONFIG_WPR2)
+    s = gsp_fw_status_next(s, GSP_EV_BOOT_FALCON)
+    s = gsp_fw_status_next(s, GSP_EV_INIT_DONE)
+    s = gsp_fw_status_next(s, GSP_EV_MARK_READY)
+    gsp_fw_status_tag(s)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn zero_alloc_ring_wrap_check() -> u32 {
+    let r = gsp_ring_init()
+    let ok_count: u32 = 0u32
+    let i: u32 = 0u32
+    while i < 52u32 {
+        let prc = gsp_ring_push(mut r, GSP_OP_RM_CONTROL, GSP_RPC_FLAG_NONE, i, i ^ 0xA5A5u32)
+        if prc != GSP_RPC_OK { return 0u32 }
+        let (pop_rc, slot) = gsp_ring_pop(mut r)
+        if pop_rc != GSP_RPC_OK || slot.payload0 != i { return 0u32 }
+        ok_count = ok_count + 1u32
+        i = i + 1u32
+    }
+    if r.wraps >= 3u32 && ok_count == 52u32 { ok_count } else { 0u32 }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn zero_alloc_boot_step_check() -> u32 {
+    let ctx = gsp_boot_context_new()
+    let _r1 = gsp_boot_step(mut ctx, GSP_EV_PARSE_FW)
+    let _r2 = gsp_boot_step(mut ctx, GSP_EV_CONFIG_WPR2)
+    let _r3 = gsp_boot_step(mut ctx, GSP_EV_BOOT_FALCON)
+    let _r4 = gsp_boot_step(mut ctx, GSP_EV_INIT_DONE)
+    let _r5 = gsp_boot_step(mut ctx, GSP_EV_MARK_READY)
+    ctx.status_tag
+}
+
+test "WPR2 layout for 32607 MiB GB202 GDDR7 obeys alignment and bounds with zero allocs" {
+    assert zero_alloc_wpr2_check() == WPR2_OK
+    let (rc, l) = wpr2_compute(
+        GB202_FB_SIZE_BYTES,
+        18000001u64,
+        200001u64,
+        WPR2_DEFAULT_HEAP_SIZE,
+        WPR2_DEFAULT_TOP_RESERVE,
+    )
+    assert rc == WPR2_OK
+    assert is_aligned(l.heap_addr, WPR2_ALIGN_1M)
+    assert is_aligned(l.heap_size, WPR2_ALIGN_1M)
+    assert is_aligned(l.boot_addr, WPR2_ALIGN_128K)
+    assert is_aligned(l.boot_size, WPR2_ALIGN_128K)
+    assert is_aligned(l.elf_addr, WPR2_ALIGN_128K)
+    assert is_aligned(l.elf_size, WPR2_ALIGN_128K)
+    assert is_aligned(l.wpr_end, WPR2_ALIGN_1M)
+    assert l.heap_addr + l.heap_size <= l.boot_addr
+    assert l.boot_addr + l.boot_size <= l.elf_addr
+    assert l.elf_addr + l.elf_size <= l.wpr_end
+    assert l.wpr_end <= l.fb_size
+    assert wpr2_lo_reg(l.heap_addr) < wpr2_hi_reg(l.wpr_end)
+}
+
+test "WPR2 rejects zero sizes, small FB, overflow, misalignment, and overlap" {
+    let (zrc, _) = wpr2_compute(GB202_FB_SIZE_BYTES, 0u64, 524288u64, 134217728u64, 1048576u64)
+    assert zrc == WPR2_ERR_ZERO_SIZE
+
+    let (src, _) = wpr2_compute(16777216u64, 18874368u64, 524288u64, 134217728u64, 1048576u64)
+    assert src == WPR2_ERR_FB_TOO_SMALL
+
+    let max_u64: u64 = 0xFFFFFFFFFFFFFFFFu64
+    let (orc, _) = wpr2_compute(GB202_FB_SIZE_BYTES, max_u64, 524288u64, 134217728u64, 1048576u64)
+    assert orc == WPR2_ERR_OVERFLOW
+
+    let (orc2, _) = wpr2_compute(GB202_FB_SIZE_BYTES, 131072u64, 131072u64, 1048576u64, max_u64)
+    assert orc2 == WPR2_ERR_OVERFLOW
+
+    let (ok, bad) = wpr2_compute(GB202_FB_SIZE_BYTES, 131072u64, 131072u64, 1048576u64, 1048576u64)
+    assert ok == WPR2_OK
+    bad.elf_addr = bad.elf_addr + 4096u64
+    assert wpr2_validate(bad) == WPR2_ERR_UNALIGNED
+
+    let (_, ov) = wpr2_compute(GB202_FB_SIZE_BYTES, 131072u64, 131072u64, 1048576u64, 1048576u64)
+    ov.boot_size = ov.boot_size + 131072u64
+    assert wpr2_validate(ov) == WPR2_ERR_LAYOUT_ORDER
+}
+
+test "libos GspFwStatus transitions and init args validation" {
+    assert zero_alloc_libos_fsm_check() == GSP_FW_READY
+    assert zero_alloc_boot_step_check() == GSP_FW_READY
+
+    let bad = gsp_fw_status_next(.Unloaded, GSP_EV_INIT_DONE)
+    assert gsp_fw_status_tag(bad) == GSP_FW_FAULT
+    assert gsp_fw_status_tag(gsp_fw_status_next(bad, GSP_EV_RESET)) == GSP_FW_UNLOADED
+
+    let (wrc, layout) = wpr2_compute(
+        GB202_FB_SIZE_BYTES,
+        18874368u64,
+        WPR2_DEFAULT_BOOT_SIZE,
+        WPR2_DEFAULT_HEAP_SIZE,
+        WPR2_DEFAULT_TOP_RESERVE,
+    )
+    assert wrc == WPR2_OK
+    let (lrc, args) = libos_build_init_args(layout, 0x10000000u64, 0x10020000u64, 65536u64, 0x10100000u64, 65536u64)
+    assert lrc == LIBOS_OK
+    assert args.num_regions == 8u32
+    assert libos_validate_init_args(args) == LIBOS_OK
+
+    let (bad_pa_rc, _) = libos_build_init_args(layout, 0x10000001u64, 0x10020000u64, 65536u64, 0x10100000u64, 65536u64)
+    assert bad_pa_rc == LIBOS_ERR_BAD_PA
+
+    let (zero_pa_rc, _) = libos_build_init_args(layout, 0u64, 0x10020000u64, 65536u64, 0x10100000u64, 65536u64)
+    assert zero_pa_rc == LIBOS_ERR_BAD_PA
+}
+
+test "RPC opcode round-trip and MsgqElementHeader checksum integrity" {
+    assert gsp_opcode_encode(gsp_opcode_decode(GSP_OP_RM_ALLOC)) == GSP_OP_RM_ALLOC
+    assert gsp_opcode_encode(gsp_opcode_decode(GSP_OP_RM_FREE)) == GSP_OP_RM_FREE
+    assert gsp_opcode_encode(gsp_opcode_decode(GSP_OP_RM_CONTROL)) == GSP_OP_RM_CONTROL
+    assert gsp_opcode_encode(gsp_opcode_decode(GSP_OP_GET_STATIC_INFO)) == GSP_OP_GET_STATIC_INFO
+    assert gsp_opcode_encode(gsp_opcode_decode(GSP_OP_GSP_INIT_DONE)) == GSP_OP_GSP_INIT_DONE
+    assert gsp_opcode_encode(gsp_opcode_decode(GSP_OP_EVENT_NOTIFICATION)) == GSP_OP_EVENT_NOTIFICATION
+    assert gsp_opcode_encode(gsp_opcode_decode(GSP_OP_SET_SYSTEM_INFO)) == GSP_OP_SET_SYSTEM_INFO
+    assert gsp_opcode_encode(gsp_opcode_decode(GSP_OP_SET_REGISTRY)) == GSP_OP_SET_REGISTRY
+    assert gsp_opcode_encode(gsp_opcode_decode(GSP_OP_DUMP_LOG)) == GSP_OP_DUMP_LOG
+    assert gsp_opcode_encode(gsp_opcode_decode(0x999u32)) == 0x999u32
+
+    let h = gsp_rpc_make_header(GSP_OP_RM_CONTROL, 7u32, 0u32, GSP_RPC_FLAG_EXPECT_REPLY, 0x11u32, 0x22u32)
+    assert gsp_rpc_verify_header(h, 0x11u32, 0x22u32)
+    assert !gsp_rpc_verify_header(h, 0x10u32, 0x22u32)
+    let h_flip = h
+    h_flip.function = h_flip.function ^ 1u32
+    assert !gsp_rpc_verify_header(h_flip, 0x11u32, 0x22u32)
+    let h_seq = h
+    h_seq.seq_num = h_seq.seq_num + 1u32
+    assert !gsp_rpc_verify_header(h_seq, 0x11u32, 0x22u32)
+}
+
+test "SPSC ring enforces full/empty, wraparound, and bad checksum rejection" {
+    assert zero_alloc_ring_wrap_check() == 52u32
+
+    let r = gsp_ring_init()
+    let (erc, _) = gsp_ring_pop(mut r)
+    assert erc == GSP_RPC_ERR_EMPTY
+
+    let i: u32 = 0u32
+    while i < GSP_RING_CAP {
+        assert gsp_ring_push(mut r, GSP_OP_RM_ALLOC, GSP_RPC_FLAG_NONE, i, 0u32) == GSP_RPC_OK
+        i = i + 1u32
+    }
+    assert gsp_ring_is_full(r)
+    assert gsp_ring_push(mut r, GSP_OP_RM_ALLOC, GSP_RPC_FLAG_NONE, 99u32, 0u32) == GSP_RPC_ERR_FULL
+
+    let (p0rc, p0) = gsp_ring_pop(mut r)
+    assert p0rc == GSP_RPC_OK && p0.payload0 == 0u32
+
+    let bad_hdr = gsp_rpc_make_header(GSP_OP_RM_FREE, 77u32, 0u32, GSP_RPC_FLAG_NONE, 123u32, 456u32)
+    bad_hdr.checksum = bad_hdr.checksum ^ 0xFFu32
+    let bad_slot = GspMsgSlot { hdr: bad_hdr, payload0: 123u32, payload1: 456u32 }
+    assert gsp_ring_push_raw(mut r, bad_slot) == GSP_RPC_OK
+
+    let k: u32 = 1u32
+    while k < GSP_RING_CAP {
+        let (okrc, sl) = gsp_ring_pop(mut r)
+        assert okrc == GSP_RPC_OK && sl.payload0 == k
+        k = k + 1u32
+    }
+    let (crc, _) = gsp_ring_pop(mut r)
+    assert crc == GSP_RPC_ERR_BAD_CHECKSUM
+    assert r.dropped_bad_csum == 1u32
+
+    let good_hdr = gsp_rpc_make_header(GSP_OP_DUMP_LOG, 100u32, 0u32, GSP_RPC_FLAG_NONE, 0u32, 0u32)
+    assert gsp_cmdq_push_hdr(mut r, good_hdr) == GSP_RPC_OK
+    let bad_ec = good_hdr
+    bad_ec.elem_count = 0u32
+    assert gsp_cmdq_push_hdr(mut r, bad_ec) == GSP_RPC_ERR_BAD_HEADER
+    assert gsp_cmdq_push_hdr(mut r, bad_hdr) == GSP_RPC_ERR_BAD_CHECKSUM
+    let unk_hdr = gsp_rpc_make_header(0x999u32, 101u32, 0u32, GSP_RPC_FLAG_NONE, 0u32, 0u32)
+    assert gsp_cmdq_push_hdr(mut r, unk_hdr) == GSP_RPC_ERR_BAD_HEADER
+}
+
+test "Full simulated GB202 GSP boot handshake reaches Ready" {
+    provide { GspFakeHw } {
+        let ctx = gsp_boot_context_new()
+        let cmdq = gsp_ring_init()
+        let msgq = gsp_ring_init()
+        assert gsp_ring_push(mut msgq, GSP_OP_GSP_INIT_DONE, GSP_RPC_FLAG_EVENT, 0x1B2u32, 1u32) == GSP_RPC_OK
+
+        let rc = gsp_boot_sequence(
+            mut ctx,
+            GB202_FB_SIZE_BYTES,
+            18874368u64,
+            WPR2_DEFAULT_BOOT_SIZE,
+            WPR2_DEFAULT_HEAP_SIZE,
+            0x20000000u64,
+            0x20010000u64,
+            0x20020000u64,
+            0x20040000u64,
+            mut cmdq,
+            mut msgq,
+        )
+        assert rc == GSP_BOOT_OK
+        assert ctx.status_tag == GSP_FW_READY
+        assert ctx.is_gb202 == 1u32
+        assert ctx.rev_major == 0xAu32
+        assert ctx.rev_minor == 0x1u32
+        assert ctx.init_done_seq == 1u32
+        assert gsp_ring_len(cmdq) == 2u32
+        let (r1, s1) = gsp_ring_pop(mut cmdq)
+        let (r2, s2) = gsp_ring_pop(mut cmdq)
+        assert r1 == GSP_RPC_OK && s1.hdr.function == GSP_OP_SET_SYSTEM_INFO
+        assert r2 == GSP_RPC_OK && s2.hdr.function == GSP_OP_GET_STATIC_INFO
+        assert GspHwBus.r32(GSP_REG_WPR2_ADDR_LO) == wpr2_lo_reg(ctx.wpr2.heap_addr)
+        assert GspHwBus.r32(GSP_REG_WPR2_ADDR_HI) == wpr2_hi_reg(ctx.wpr2.wpr_end)
+        assert GspHwBus.r32(GSP_REG_FALCON_CPUCTL) == GSP_REG_CPUCTL_STARTCPU
+    }
+}
+
+test "Simulated boot faults cleanly on non-GB202, timeout, and bad GspInitDone" {
+    provide { GspFakeHwNonGb202 } {
+        let ctx = gsp_boot_context_new()
+        let cmdq = gsp_ring_init()
+        let msgq = gsp_ring_init()
+        let rc = gsp_boot_sequence(
+            mut ctx, GB202_FB_SIZE_BYTES, 18874368u64, WPR2_DEFAULT_BOOT_SIZE, WPR2_DEFAULT_HEAP_SIZE,
+            0x20000000u64, 0x20010000u64, 0x20020000u64, 0x20040000u64, mut cmdq, mut msgq,
+        )
+        assert rc == GSP_BOOT_ERR_NOT_GB202
+        assert ctx.status_tag == GSP_FW_FAULT
+    }
+
+    provide { GspFakeHwTimeout } {
+        let ctx = gsp_boot_context_new()
+        let cmdq = gsp_ring_init()
+        let msgq = gsp_ring_init()
+        let rc = gsp_boot_sequence(
+            mut ctx, GB202_FB_SIZE_BYTES, 18874368u64, WPR2_DEFAULT_BOOT_SIZE, WPR2_DEFAULT_HEAP_SIZE,
+            0x20000000u64, 0x20010000u64, 0x20020000u64, 0x20040000u64, mut cmdq, mut msgq,
+        )
+        assert rc == GSP_BOOT_ERR_TIMEOUT
+        assert ctx.status_tag == GSP_FW_FAULT
+    }
+
+    provide { GspFakeHw } {
+        let ctx = gsp_boot_context_new()
+        let cmdq = gsp_ring_init()
+        let msgq = gsp_ring_init()
+        let bad_hdr = gsp_rpc_make_header(GSP_OP_GSP_INIT_DONE, 9u32, 0u32, GSP_RPC_FLAG_EVENT, 0u32, 0u32)
+        bad_hdr.checksum = bad_hdr.checksum ^ 1u32
+        assert gsp_ring_push_raw(mut msgq, GspMsgSlot { hdr: bad_hdr, payload0: 0u32, payload1: 0u32 }) == GSP_RPC_OK
+        let rc = gsp_boot_sequence(
+            mut ctx, GB202_FB_SIZE_BYTES, 18874368u64, WPR2_DEFAULT_BOOT_SIZE, WPR2_DEFAULT_HEAP_SIZE,
+            0x20000000u64, 0x20010000u64, 0x20020000u64, 0x20040000u64, mut cmdq, mut msgq,
+        )
+        assert rc == GSP_BOOT_ERR_INIT_DONE
+        assert ctx.status_tag == GSP_FW_FAULT
+    }
+}

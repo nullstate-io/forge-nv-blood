@@ -1,0 +1,85 @@
+namespace forge_nv_drm_core
+
+// AMD Ryzen 9 9950X3D CCD1 high-frequency mask: CPUs 8..15, 24..31.
+pub const CCD1_DRIVER_MASK: u64 = 0xFF00_FF00u64
+
+pub const COMMIT_FLAG_ASYNC: u32 = 1u32
+pub const COMMIT_FLAG_VRR: u32 = 2u32
+pub const COMMIT_FLAG_HDR10: u32 = 4u32
+pub const COMMIT_FLAG_4K240: u32 = 8u32
+
+pub const HDR_EOTF_PQ: u32 = 2u32
+
+@repr(C)
+@derive(Copy, Eq)
+pub struct CommitPlan {
+    pub min_present_interval: u32,
+    pub tearing: u32,
+    pub suppress_vblank_wake: u32,
+    pub vrr_enabled: u32,
+    pub hdr_eotf: u32,
+    pub refresh_mhz: u32,
+    pub flags: u32,
+    pub _pad: u32,
+}
+
+pub fn eval_commit(
+    async_flip: u32,
+    vrr: u32,
+    width: u32,
+    height: u32,
+    refresh_mhz: u32,
+    hdr_eotf: u32,
+) -> CommitPlan {
+    let vrr_on = if vrr != 0u32 { 1u32 } else { 0u32 }
+    let flags: u32 = 0u32
+    if async_flip != 0u32 {
+        flags = flags | COMMIT_FLAG_ASYNC
+    }
+    if vrr_on != 0u32 {
+        flags = flags | COMMIT_FLAG_VRR
+    }
+    if hdr_eotf == HDR_EOTF_PQ {
+        flags = flags | COMMIT_FLAG_HDR10
+    }
+    if width == 3840u32 && height == 2160u32 && refresh_mhz >= 239000u32 {
+        flags = flags | COMMIT_FLAG_4K240
+    }
+
+    if async_flip != 0u32 {
+        CommitPlan {
+            min_present_interval: 0u32,
+            tearing: 1u32,
+            suppress_vblank_wake: 1u32,
+            vrr_enabled: vrr_on,
+            hdr_eotf,
+            refresh_mhz,
+            flags,
+            _pad: 0u32,
+        }
+    } else {
+        CommitPlan {
+            min_present_interval: 1u32,
+            tearing: 0u32,
+            suppress_vblank_wake: 0u32,
+            vrr_enabled: vrr_on,
+            hdr_eotf,
+            refresh_mhz,
+            flags,
+            _pad: 0u32,
+        }
+    }
+}
+
+// Suppress hardware vblank notifications when no waiter exists or async flip is active.
+pub fn vblank_gate(_event: u32, cur_waiters: u32, async_active: u32) -> u32 {
+    if cur_waiters == 0u32 || async_active != 0u32 {
+        0u32
+    } else {
+        1u32
+    }
+}
+
+pub fn ccd1_cpu_mask() -> u64 {
+    CCD1_DRIVER_MASK
+}

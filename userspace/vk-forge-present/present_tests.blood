@@ -1,0 +1,237 @@
+namespace vk_forge_present
+
+@budget(max_heap_allocs: 0)
+priv fn bench_ring_push_and_stats() -> LatencyStats {
+    let r: PresentLatencyRing = latency_ring_new()
+    let i: u64 = 1u64
+    while i <= 100u64 {
+        latency_ring_push(mut r, i * 100_000u64)
+        i = i + 1u64
+    }
+    latency_ring_stats(r)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn bench_ring_wraparound() -> LatencyStats {
+    let r: PresentLatencyRing = latency_ring_new()
+    let i: u64 = 0u64
+    while i < 1024u64 {
+        latency_ring_push(mut r, 1_000_000u64)
+        i = i + 1u64
+    }
+    let j: u64 = 0u64
+    while j < 512u64 {
+        latency_ring_push(mut r, 2_000_000u64)
+        j = j + 1u64
+    }
+    let k: u64 = 0u64
+    while k < 512u64 {
+        latency_ring_push(mut r, 4_000_000u64)
+        k = k + 1u64
+    }
+    latency_ring_stats(r)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn bench_swapchain_cycle() -> u32 {
+    let t: SwapchainTable = swapchain_table_new()
+    let i: u64 = 0u64
+    while i < 16u64 {
+        let slot: u32 = swapchain_table_alloc(mut t, 0x1000u64 + i, 3840u32, 2160u32, 44i32, 0i32, 2i32, 3u32)
+        if slot == SWAPCHAIN_INVALID_SLOT {
+            return 1u32
+        }
+        i = i + 1u64
+    }
+    if swapchain_table_alloc(mut t, 0x2000u64, 3840u32, 2160u32, 44i32, 0i32, 2i32, 3u32) != SWAPCHAIN_INVALID_SLOT {
+        return 2u32
+    }
+    let seq1: u64 = swapchain_table_bump_frame(mut t, 0x1005u64)
+    let seq2: u64 = swapchain_table_bump_frame(mut t, 0x1005u64)
+    if seq1 != 1u64 || seq2 != 2u64 {
+        return 3u32
+    }
+    if !swapchain_table_destroy(mut t, 0x1005u64) {
+        return 4u32
+    }
+    if swapchain_table_find(t, 0x1005u64) != SWAPCHAIN_INVALID_SLOT {
+        return 5u32
+    }
+    let reused: u32 = swapchain_table_alloc(mut t, 0x2000u64, 1920u32, 1080u32, 44i32, 0i32, 0i32, 2u32)
+    if reused == SWAPCHAIN_INVALID_SLOT || t.active_count != 16u32 {
+        return 6u32
+    }
+    0u32
+}
+
+@budget(max_heap_allocs: 0)
+priv fn bench_hot_present_no_dispatch() -> i32 needs { std.Unsafe, Anchor, VkDispatch } {
+    queue_present_impl(0u64, 0u64)
+}
+
+test "PresentLatencyRing: empty and single sample" {
+    let r: PresentLatencyRing = latency_ring_new()
+    let s0: LatencyStats = latency_ring_stats(r)
+    assert s0.count == 0u32
+    assert s0.min_ns == 0u64
+    assert s0.p50_ns == 0u64
+    assert s0.p99_ns == 0u64
+    assert s0.p999_ns == 0u64
+    assert s0.max_ns == 0u64
+    assert s0.one_pct_low_ns == 0u64
+
+    latency_ring_push(mut r, 4_166_666u64)
+    let s1: LatencyStats = latency_ring_stats(r)
+    assert s1.count == 1u32
+    assert s1.min_ns == 4_166_666u64
+    assert s1.p50_ns == 4_166_666u64
+    assert s1.p99_ns == 4_166_666u64
+    assert s1.p999_ns == 4_166_666u64
+    assert s1.max_ns == 4_166_666u64
+    assert s1.one_pct_low_ns == 4_166_666u64
+}
+
+test "PresentLatencyRing: 100-sample p50/p99/p99.9/1%-low zero-alloc" {
+    let st: LatencyStats = bench_ring_push_and_stats()
+    assert st.count == 100u32
+    assert st.total_presents == 100u64
+    assert st.min_ns == 100_000u64
+    assert st.p50_ns == 5_000_000u64
+    assert st.p99_ns == 9_900_000u64
+    assert st.p999_ns == 10_000_000u64
+    assert st.max_ns == 10_000_000u64
+    assert st.one_pct_low_ns == 10_000_000u64
+}
+
+test "PresentLatencyRing: wraparound overwrites oldest samples zero-alloc" {
+    let st: LatencyStats = bench_ring_wraparound()
+    assert st.count == 1024u32
+    assert st.total_presents == 2048u64
+    assert st.min_ns == 2_000_000u64
+    assert st.p50_ns == 2_000_000u64
+    assert st.p99_ns == 4_000_000u64
+    assert st.max_ns == 4_000_000u64
+    assert st.one_pct_low_ns == 4_000_000u64
+}
+
+test "PresentLatencyRing: timestamp deltas and non-monotonic guard" {
+    let r: PresentLatencyRing = latency_ring_new()
+    assert latency_ring_push_timestamp(mut r, 10_000_000u64) == 0u64
+    assert latency_ring_push_timestamp(mut r, 14_166_000u64) == 4_166_000u64
+    assert latency_ring_push_timestamp(mut r, 14_000_000u64) == 0u64
+    assert r.count == 2u32
+    assert r.total_presents == 3u64
+}
+
+test "SwapchainTable: alloc, lookup, bump, destroy, reuse, exhaust zero-alloc" {
+    assert bench_swapchain_cycle() == 0u32
+}
+
+test "Vulkan LP64 struct sizes match Khronos spec" {
+    assert std.mem.size_of<VkNegotiateLayerInterface>() == 48u64
+    assert std.mem.size_of<VkLayerInstanceLink>() == 24u64
+    assert std.mem.size_of<VkLayerInstanceCreateInfo>() == 32u64
+    assert std.mem.size_of<VkLayerDeviceLink>() == 24u64
+    assert std.mem.size_of<VkLayerDeviceCreateInfo>() == 32u64
+    assert std.mem.size_of<VkExtent2D>() == 8u64
+    assert std.mem.size_of<VkSwapchainCreateInfoKHR>() == 104u64
+    assert std.mem.size_of<VkPresentInfoKHR>() == 64u64
+}
+
+test "dispatch negotiation validates interface version and resolves hooked symbols" {
+    assert vk_negotiate_loader_layer_interface_version(.None) == VK_ERROR_INITIALIZATION_FAILED
+
+    let bad: VkNegotiateLayerInterface = VkNegotiateLayerInterface {
+        s_type: 0i32,
+        _pad0: 0i32,
+        p_next: 0u64,
+        loader_layer_interface_version: 2u32,
+        _pad1: 0u32,
+        pfn_get_instance_proc_addr: 0u64,
+        pfn_get_device_proc_addr: 0u64,
+        pfn_get_physical_device_proc_addr: 0u64,
+    }
+    let bad_ver: VkNegotiateLayerInterface = VkNegotiateLayerInterface {
+        s_type: LAYER_NEGOTIATE_INTERFACE_STRUCT,
+        _pad0: 0i32,
+        p_next: 0u64,
+        loader_layer_interface_version: 0u32,
+        _pad1: 0u32,
+        pfn_get_instance_proc_addr: 0u64,
+        pfn_get_device_proc_addr: 0u64,
+        pfn_get_physical_device_proc_addr: 0u64,
+    }
+    let good_v3: VkNegotiateLayerInterface = VkNegotiateLayerInterface {
+        s_type: LAYER_NEGOTIATE_INTERFACE_STRUCT,
+        _pad0: 0i32,
+        p_next: 0u64,
+        loader_layer_interface_version: 3u32,
+        _pad1: 0u32,
+        pfn_get_instance_proc_addr: 0u64,
+        pfn_get_device_proc_addr: 0u64,
+        pfn_get_physical_device_proc_addr: 0u64,
+    }
+    provide { std.Unsafe } {
+        provide { LayerSyms } {
+            assert negotiate_impl(mut bad) == VK_ERROR_INITIALIZATION_FAILED
+            assert negotiate_impl(mut bad_ver) == VK_ERROR_INITIALIZATION_FAILED
+            assert negotiate_impl(mut good_v3) == VK_SUCCESS
+        }
+    }
+    assert good_v3.loader_layer_interface_version == CURRENT_LOADER_LAYER_INTERFACE_VERSION
+    assert good_v3.pfn_get_instance_proc_addr != 0u64
+    assert good_v3.pfn_get_device_proc_addr != 0u64
+    assert good_v3.pfn_get_physical_device_proc_addr == 0u64
+
+    assert vk_get_instance_proc_addr(0u64, .Some(c"vkCreateInstance")) != 0u64
+    assert vk_get_instance_proc_addr(0u64, .Some(c"vkQueuePresentKHR")) != 0u64
+    assert vk_get_device_proc_addr(0u64, .Some(c"vkQueuePresentKHR")) != 0u64
+    assert vk_get_device_proc_addr(0u64, .Some(c"forge_present_get_stats")) != 0u64
+    assert vk_get_instance_proc_addr(0u64, .Some(c"vkNonExistentForgeFn")) == 0u64
+    assert vk_get_device_proc_addr(0u64, .Some(c"vkNonExistentForgeFn")) == 0u64
+    assert vk_get_instance_proc_addr(0u64, .None) == 0u64
+    assert vk_get_device_proc_addr(0u64, .None) == 0u64
+}
+
+test "vkQueuePresentKHR hot path is zero-alloc and records stats safely without dispatch table" {
+    assert forge_present_get_stats(.None) == VK_ERROR_INITIALIZATION_FAILED
+    let stats: ForgePresentStats = ForgePresentStats {
+        total_presents: 0u64,
+        last_present_ns: 0u64,
+        last_frame_seq: 0u64,
+        min_ns: 0u64,
+        p50_ns: 0u64,
+        p99_ns: 0u64,
+        p999_ns: 0u64,
+        max_ns: 0u64,
+        one_pct_low_ns: 0u64,
+        ring_count: 0u32,
+        active_swapchains: 0u32,
+        last_swapchain_width: 0u32,
+        last_swapchain_height: 0u32,
+        last_swapchain_format: 0i32,
+        last_swapchain_present_mode: 0i32,
+    }
+    provide { std.Unsafe } {
+        provide { Anchor } {
+            reset_layer_state_for_test()
+            register_swapchain_for_test(0xBEEFu64, 3840u32, 2160u32, 44i32, 0i32, 2i32, 3u32)
+            provide { VkDispatch } {
+                assert bench_hot_present_no_dispatch() == VK_SUCCESS
+                assert bench_hot_present_no_dispatch() == VK_SUCCESS
+                assert bench_hot_present_no_dispatch() == VK_SUCCESS
+            }
+            assert get_stats_impl(mut stats) == VK_SUCCESS
+        }
+    }
+    assert stats.total_presents == 3u64
+    assert stats.ring_count == 2u32
+    assert stats.active_swapchains == 1u32
+    assert stats.last_swapchain_width == 3840u32
+    assert stats.last_swapchain_height == 2160u32
+    assert stats.last_swapchain_format == 44i32
+    assert stats.last_swapchain_present_mode == 2i32
+    assert stats.max_ns >= stats.min_ns
+    assert stats.p99_ns >= stats.p50_ns
+    assert stats.one_pct_low_ns >= stats.p50_ns
+}

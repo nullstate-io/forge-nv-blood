@@ -1,0 +1,17 @@
+Package {
+    name: "vk_forge_present"
+    version: "0.1.0"
+    src: "."
+    caps: []
+    test_caps: []
+    ffi: Ffi {
+        symbols: [
+            "vk*",
+            "forge_present_*",
+            "@indirect",
+        ]
+        common: Link {
+            c_sources: ["state_anchor.c"]
+        }
+    }
+}

@@ -1,0 +1,144 @@
+namespace forge_nv_drm_core
+
+@budget(max_heap_allocs: 0)
+priv fn bench_eval_commit_async() -> u32 {
+    let p = eval_commit(1u32, 1u32, 3840u32, 2160u32, 240004u32, HDR_EOTF_PQ)
+    if p.min_present_interval == 0u32
+        && p.tearing == 1u32
+        && p.suppress_vblank_wake == 1u32
+        && p.vrr_enabled == 1u32
+        && p.hdr_eotf == HDR_EOTF_PQ
+        && p.refresh_mhz == 240004u32
+        && p.flags == (COMMIT_FLAG_ASYNC | COMMIT_FLAG_VRR | COMMIT_FLAG_HDR10 | COMMIT_FLAG_4K240)
+    { 1u32 } else { 0u32 }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn bench_eval_commit_sync() -> u32 {
+    let p = eval_commit(0u32, 1u32, 3840u32, 2160u32, 240004u32, HDR_EOTF_PQ)
+    if p.min_present_interval == 1u32
+        && p.tearing == 0u32
+        && p.suppress_vblank_wake == 0u32
+        && p.vrr_enabled == 1u32
+        && p.hdr_eotf == HDR_EOTF_PQ
+        && p.refresh_mhz == 240004u32
+        && p.flags == (COMMIT_FLAG_VRR | COMMIT_FLAG_HDR10 | COMMIT_FLAG_4K240)
+    { 1u32 } else { 0u32 }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn bench_vblank_gate() -> u32 {
+    let g0 = vblank_gate(1u32, 0u32, 0u32)
+    let g1 = vblank_gate(1u32, 0u32, 1u32)
+    let g2 = vblank_gate(1u32, 2u32, 1u32)
+    let g3 = vblank_gate(1u32, 2u32, 0u32)
+    if g0 == 0u32 && g1 == 0u32 && g2 == 0u32 && g3 == 1u32 && ccd1_cpu_mask() == 0xFF00_FF00u64 {
+        1u32
+    } else {
+        0u32
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn bench_fence_slab_zero_alloc() -> u32 {
+    let slab = fence_slab_new()
+    let i: u32 = 0u32
+    while i < FENCE_SLAB_CAP {
+        let s = fence_alloc(mut slab, i.to_u64() * 10u64)
+        if s != i { return 0u32 }
+        i = i + 1u32
+    }
+    if slab.peak != FENCE_SLAB_CAP || slab.used != FENCE_SLAB_CAP { return 0u32 }
+    if fence_alloc(mut slab, 999u64) != FENCE_SLOT_INVALID { return 0u32 }
+
+    // Monotonic signal and regression rejection
+    if fence_signal(mut slab, 12u32, 125u64) != DRM_CORE_OK { return 0u32 }
+    if fence_signal(mut slab, 12u32, 125u64) != DRM_CORE_EINVAL { return 0u32 }
+    if fence_signal(mut slab, 12u32, 100u64) != DRM_CORE_EINVAL { return 0u32 }
+    if fence_signal(mut slab, FENCE_SLAB_CAP, 200u64) != DRM_CORE_EINVAL { return 0u32 }
+
+    let pt: u64 = 0u64
+    if fence_query(slab, 12u32, mut pt) != DRM_CORE_OK || pt != 125u64 { return 0u32 }
+    if fence_query(slab, FENCE_SLAB_CAP, mut pt) != DRM_CORE_EINVAL { return 0u32 }
+
+    // Free, double-free rejection, unused query/signal rejection, reuse
+    if fence_free(mut slab, 12u32) != DRM_CORE_OK { return 0u32 }
+    if fence_free(mut slab, 12u32) != DRM_CORE_ENOENT { return 0u32 }
+    if fence_free(mut slab, FENCE_SLAB_CAP) != DRM_CORE_EINVAL { return 0u32 }
+    if fence_query(slab, 12u32, mut pt) != DRM_CORE_ENOENT { return 0u32 }
+    if fence_signal(mut slab, 12u32, 500u64) != DRM_CORE_ENOENT { return 0u32 }
+
+    let reused = fence_alloc(mut slab, 42u64)
+    if reused != 12u32 { return 0u32 }
+    if fence_query(slab, 12u32, mut pt) != DRM_CORE_OK || pt != 42u64 { return 0u32 }
+    if slab.alloc_hits != FENCE_SLAB_CAP + 1u32 { return 0u32 }
+    1u32
+}
+
+@budget(max_heap_allocs: 0)
+priv fn bench_scanout_ring_zero_alloc() -> u32 {
+    let ring = scanout_ring_new()
+    let latest = empty_snapshot()
+    if scanout_latest(ring, mut latest) != DRM_CORE_ENOENT { return 0u32 }
+
+    let i: u32 = 0u32
+    while i < 12u32 {
+        let snap = ScanoutSnapshot {
+            fb_id: 100u32 + i,
+            gem_handle: 20u32 + i,
+            width: 3840u32,
+            height: 2160u32,
+            pitch: 15360u32,
+            fourcc: 0x34325241u32,
+            modifier: 0x0300000000606010u64,
+            hdr_eotf: HDR_EOTF_PQ,
+            colorspace: 1u32,
+            flip_seq: 0u64,
+            flip_ktime_ns: 1000u64 + i.to_u64(),
+            timeline_point: 50u64 + i.to_u64(),
+        }
+        let is_async = if (i & 1u32) == 1u32 { 1u32 } else { 0u32 }
+        let seq = scanout_record(mut ring, snap, is_async)
+        if seq != (i.to_u64() + 1u64) { return 0u32 }
+        i = i + 1u32
+    }
+
+    if scanout_latest(ring, mut latest) != DRM_CORE_OK { return 0u32 }
+    if latest.fb_id != 111u32 || latest.flip_seq != 12u64 || latest.timeline_point != 61u64 {
+        return 0u32
+    }
+
+    note_vblank_suppressed(mut ring)
+    note_vblank_suppressed(mut ring)
+    note_export(mut ring)
+    note_syncobj_fast(mut ring)
+    note_syncobj_fast(mut ring)
+    note_syncobj_fast(mut ring)
+
+    let st = empty_flip_stats()
+    if stats_snapshot(ring, mut st) != DRM_CORE_OK { return 0u32 }
+    if st.atomic_commits != 12u64
+        || st.async_flips != 6u64
+        || st.vblank_suppressed != 2u64
+        || st.scanout_exports != 1u64
+        || st.syncobj_fast_signals != 3u64
+        || st.fence_slab_hits != 0u64
+    {
+        return 0u32
+    }
+    1u32
+}
+
+test "eval_commit and vblank_gate preserve 4K240 HDR10 VRR and suppress immediate wakes" {
+    assert bench_eval_commit_async() == 1u32
+    assert bench_eval_commit_sync() == 1u32
+    assert bench_vblank_gate() == 1u32
+}
+
+test "FenceTimelineSlab enforces 256-slot zero-alloc lifecycle and monotonicity" {
+    assert bench_fence_slab_zero_alloc() == 1u32
+}
+
+test "ScanoutRing wraps cleanly at 8 slots and records FlipStats with zero heap allocs" {
+    assert bench_scanout_ring_zero_alloc() == 1u32
+}

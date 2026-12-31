@@ -1,0 +1,44 @@
+# SPDX-License-Identifier: MIT
+# Lean Linux-7.0 single-GPU GB202 nvidia-drm.ko Kbuild
+
+NV_SRC ?= /usr/src/nvidia-620.70.10
+DRM_CORE_OBJ ?= $(src)/../drm-core/build/forge_nv_drm_core.o_shipped
+
+obj-m := nvidia-drm.o
+
+nvidia-drm-y := \
+	nvidia-drm-entry.o \
+	nvidia-drm-drv.o \
+	nvidia-drm-utils.o \
+	nvidia-drm-crtc.o \
+	nvidia-drm-encoder.o \
+	nvidia-drm-connector.o \
+	nvidia-drm-gem.o \
+	nvidia-drm-fb.o \
+	nvidia-drm-modeset.o \
+	nvidia-drm-fence.o \
+	nvidia-drm-helper.o \
+	nv-kthread-q.o \
+	nv-pci-table.o \
+	nvidia-drm-gem-nvkms-memory.o \
+	nvidia-drm-gem-user-memory.o \
+	nvidia-drm-gem-dma-buf.o \
+	nvidia-drm-format.o \
+	nvidia-drm-os-interface.o \
+	nvidia-drm-color-pipeline.o \
+	nvidia-drm-linux.o \
+	forge_nv_drm_bridge.o \
+	forge_nv_drm_core.o
+
+$(obj)/forge_nv_drm_core.o: $(DRM_CORE_OBJ)
+	cp $< $@
+	printf "savedcmd_%s := cp %s %s\n" $@ $< $@ > $(dir $@).$(notdir $@).cmd
+
+ccflags-y += -I$(src)
+ccflags-y += -I$(NV_SRC)/common/inc
+ccflags-y += -Wall -Wno-cast-qual -Wno-format-extra-args -Wno-unused-function
+ccflags-y += -D__KERNEL__ -DMODULE -DNVRM -DNV_KERNEL_INTERFACE_LAYER
+ccflags-y += -DNV_VERSION_STRING=\"620.70.10\"
+ccflags-y += -UDEBUG -U_DEBUG -DNDEBUG -DNV_BUILD_MODULE_INSTANCES=0
+ccflags-y += -fno-strict-aliasing
+ccflags-y += $(call cc-option,-Werror=undef,)

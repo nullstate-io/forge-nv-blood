@@ -1,0 +1,126 @@
+namespace forge_nv_drm_core
+
+pub const SCANOUT_RING_CAP: u32 = 8u32
+pub const SCANOUT_RING_MASK: u64 = 7u64
+
+@repr(C)
+@derive(Copy, Eq)
+pub struct ScanoutSnapshot {
+    pub fb_id: u32,
+    pub gem_handle: u32,
+    pub width: u32,
+    pub height: u32,
+    pub pitch: u32,
+    pub fourcc: u32,
+    pub modifier: u64,
+    pub hdr_eotf: u32,
+    pub colorspace: u32,
+    pub flip_seq: u64,
+    pub flip_ktime_ns: u64,
+    pub timeline_point: u64,
+}
+
+@repr(C)
+@derive(Copy, Eq)
+pub struct FlipStats {
+    pub atomic_commits: u64,
+    pub async_flips: u64,
+    pub vblank_suppressed: u64,
+    pub scanout_exports: u64,
+    pub syncobj_fast_signals: u64,
+    pub fence_slab_hits: u64,
+}
+
+@repr(C)
+pub struct ScanoutRing {
+    pub slots: [ScanoutSnapshot; 8],
+    pub head: u64,
+    pub count: u64,
+    pub stats: FlipStats,
+}
+
+pub fn empty_snapshot() -> ScanoutSnapshot {
+    ScanoutSnapshot {
+        fb_id: 0u32,
+        gem_handle: 0u32,
+        width: 0u32,
+        height: 0u32,
+        pitch: 0u32,
+        fourcc: 0u32,
+        modifier: 0u64,
+        hdr_eotf: 0u32,
+        colorspace: 0u32,
+        flip_seq: 0u64,
+        flip_ktime_ns: 0u64,
+        timeline_point: 0u64,
+    }
+}
+
+pub fn empty_flip_stats() -> FlipStats {
+    FlipStats {
+        atomic_commits: 0u64,
+        async_flips: 0u64,
+        vblank_suppressed: 0u64,
+        scanout_exports: 0u64,
+        syncobj_fast_signals: 0u64,
+        fence_slab_hits: 0u64,
+    }
+}
+
+pub fn scanout_ring_new() -> ScanoutRing {
+    ScanoutRing {
+        slots: [empty_snapshot(); 8],
+        head: 0u64,
+        count: 0u64,
+        stats: empty_flip_stats(),
+    }
+}
+
+@overflow(wrap)
+pub fn scanout_record(mut ring: ScanoutRing, snap: ScanoutSnapshot, is_async: u32) -> u64 {
+    let seq = ring.head + 1u64
+    let idx = ring.head & SCANOUT_RING_MASK
+    let entry = snap
+    entry.flip_seq = seq
+    ring.slots[idx] = entry
+    std.sync.fence(.Release)
+    ring.head = seq
+    ring.count = ring.count + 1u64
+    ring.stats.atomic_commits = ring.stats.atomic_commits + 1u64
+    if is_async != 0u32 {
+        ring.stats.async_flips = ring.stats.async_flips + 1u64
+    }
+    seq
+}
+
+@overflow(wrap)
+pub fn scanout_latest(ring: ScanoutRing, mut out: ScanoutSnapshot) -> i32 {
+    std.sync.fence(.Acquire)
+    if ring.count == 0u64 {
+        return DRM_CORE_ENOENT
+    }
+    let idx = (ring.head - 1u64) & SCANOUT_RING_MASK
+    out = ring.slots[idx]
+    DRM_CORE_OK
+}
+
+pub fn stats_snapshot(ring: ScanoutRing, mut out: FlipStats) -> i32 {
+    std.sync.fence(.Acquire)
+    out = ring.stats
+    DRM_CORE_OK
+}
+
+@overflow(wrap)
+pub fn note_vblank_suppressed(mut ring: ScanoutRing) {
+    ring.stats.vblank_suppressed = ring.stats.vblank_suppressed + 1u64
+}
+
+@overflow(wrap)
+pub fn note_export(mut ring: ScanoutRing) {
+    ring.stats.scanout_exports = ring.stats.scanout_exports + 1u64
+}
+
+@overflow(wrap)
+pub fn note_syncobj_fast(mut ring: ScanoutRing) {
+    ring.stats.syncobj_fast_signals = ring.stats.syncobj_fast_signals + 1u64
+}

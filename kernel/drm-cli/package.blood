@@ -1,0 +1,9 @@
+Package {
+    name: "drm_cli"
+    version: "0.1.0"
+    src: "."
+    entry: "drm_cli.main"
+    caps: [.Stdio, .Fs, .Env]
+    test_caps: [.Stdio, .Fs, .Env]
+    ffi: Ffi { symbols: ["open", "close", "ioctl", "lseek", "fstat"] }
+}

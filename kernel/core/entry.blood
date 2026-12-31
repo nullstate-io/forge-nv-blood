@@ -1,6 +1,6 @@
 namespace forge_nv_core
 
-pub const FORGE_NV_CORE_ABI_VERSION: u32 = 1u32
+pub const FORGE_NV_CORE_ABI_VERSION: u32 = 2u32
 
 @c_fn("forge_nv_core_abi_version", signal_safe: true)
 pub fn core_abi_version() -> u32 {
@@ -42,6 +42,62 @@ pub fn core_timeline_selftest(mut out: TimelineTestResult) -> i32 {
     if out.passed == 1u32 { 0i32 } else { -5i32 }
 }
 
+@c_fn("forge_nv_core_ccd1_cpu_mask", signal_safe: true)
+pub fn core_ccd1_cpu_mask() -> u64 { ccd1_cpu_mask() }
+
+@c_fn("forge_nv_core_msix_target_cpu", signal_safe: true)
+pub fn core_msix_target_cpu(vector_idx: u32) -> u32 { msix_target_cpu(vector_idx) }
+
+@c_fn("forge_nv_ms_max_bpc", signal_safe: true)
+pub fn core_ms_max_bpc() -> u32 { ms_max_bpc() }
+
+@c_fn("forge_nv_ms_hdmi_deepcolor", signal_safe: true)
+pub fn core_ms_hdmi_deepcolor() -> u32 { ms_hdmi_deepcolor() }
+
+@c_fn("forge_nv_ms_disable_vrr_memclk_switch", signal_safe: true)
+pub fn core_ms_disable_vrr_memclk_switch() -> u32 { ms_disable_vrr_memclk_switch() }
+
+@c_fn("forge_nv_ms_opportunistic_flip_sync", signal_safe: true)
+pub fn core_ms_opportunistic_flip_sync() -> u32 { ms_opportunistic_flip_sync() }
+
+@c_fn("forge_nv_ms_opportunistic_display_sync", signal_safe: true)
+pub fn core_ms_opportunistic_display_sync() -> u32 { ms_opportunistic_display_sync() }
+
+@c_fn("forge_nv_ms_enable_overlay_layers", signal_safe: true)
+pub fn core_ms_enable_overlay_layers() -> u32 { ms_enable_overlay_layers() }
+
+@c_fn("forge_nv_ms_validate_ioctl_cmd", signal_safe: true)
+pub fn core_ms_validate_ioctl_cmd(cmd: u32, size: u32, power_tag: u32) -> i32 {
+    ms_validate_ioctl_cmd(cmd, size, power_tag)
+}
+
+@c_fn("forge_nv_ms_power_transition", signal_safe: true)
+pub fn core_ms_power_transition(cur_tag: u32, event: u32) -> u32 {
+    ms_power_transition(cur_tag, event)
+}
+
+@c_fn("forge_nv_ms_ref_slab_alloc", signal_safe: true)
+pub fn core_ms_ref_slab_alloc(mut slab: RefPtrSlab, ptr_val: u64) -> u32 {
+    ref_slab_alloc(mut slab, ptr_val)
+}
+
+@c_fn("forge_nv_ms_ref_slab_inc", signal_safe: true)
+pub fn core_ms_ref_slab_inc(mut slab: RefPtrSlab, slot_idx: u32) -> i32 {
+    if ref_slab_inc(mut slab, slot_idx) { 1i32 } else { 0i32 }
+}
+
+@c_fn("forge_nv_ms_ref_slab_dec", signal_safe: true)
+pub fn core_ms_ref_slab_dec(mut slab: RefPtrSlab, slot_idx: u32, mut out_ptr: u64) -> i32 {
+    let (was_last, p) = ref_slab_dec(mut slab, slot_idx)
+    out_ptr = p
+    if was_last { 1i32 } else { 0i32 }
+}
+
+@c_fn("forge_nv_ms_ref_slab_free", signal_safe: true)
+pub fn core_ms_ref_slab_free(mut slab: RefPtrSlab, slot_idx: u32) -> i32 {
+    if ref_slab_free(mut slab, slot_idx) { 1i32 } else { 0i32 }
+}
+
 priv shareable extern service CoreSym {
     @c_symbol("forge_nv_core_abi_version")
     fn abi_version() -> std.ffi.CFn<fn() -> u32>
@@ -55,9 +111,36 @@ priv shareable extern service CoreSym {
     fn slab_selftest() -> std.ffi.CFn<fn(mut SlabTestResult) -> i32>
     @c_symbol("forge_nv_core_timeline_selftest")
     fn timeline_selftest() -> std.ffi.CFn<fn(mut TimelineTestResult) -> i32>
+    @c_symbol("forge_nv_core_ccd1_cpu_mask")
+    fn ccd1_cpu_mask() -> std.ffi.CFn<fn() -> u64>
+    @c_symbol("forge_nv_core_msix_target_cpu")
+    fn msix_target_cpu() -> std.ffi.CFn<fn(u32) -> u32>
+    @c_symbol("forge_nv_ms_max_bpc")
+    fn ms_max_bpc() -> std.ffi.CFn<fn() -> u32>
+    @c_symbol("forge_nv_ms_hdmi_deepcolor")
+    fn ms_hdmi_deepcolor() -> std.ffi.CFn<fn() -> u32>
+    @c_symbol("forge_nv_ms_disable_vrr_memclk_switch")
+    fn ms_disable_vrr_memclk_switch() -> std.ffi.CFn<fn() -> u32>
+    @c_symbol("forge_nv_ms_opportunistic_flip_sync")
+    fn ms_opportunistic_flip_sync() -> std.ffi.CFn<fn() -> u32>
+    @c_symbol("forge_nv_ms_opportunistic_display_sync")
+    fn ms_opportunistic_display_sync() -> std.ffi.CFn<fn() -> u32>
+    @c_symbol("forge_nv_ms_enable_overlay_layers")
+    fn ms_enable_overlay_layers() -> std.ffi.CFn<fn() -> u32>
+    @c_symbol("forge_nv_ms_validate_ioctl_cmd")
+    fn ms_validate_ioctl_cmd() -> std.ffi.CFn<fn(u32, u32, u32) -> i32>
+    @c_symbol("forge_nv_ms_power_transition")
+    fn ms_power_transition() -> std.ffi.CFn<fn(u32, u32) -> u32>
+    @c_symbol("forge_nv_ms_ref_slab_alloc")
+    fn ms_ref_slab_alloc() -> std.ffi.CFn<fn(mut RefPtrSlab, u64) -> u32>
+    @c_symbol("forge_nv_ms_ref_slab_inc")
+    fn ms_ref_slab_inc() -> std.ffi.CFn<fn(mut RefPtrSlab, u32) -> i32>
+    @c_symbol("forge_nv_ms_ref_slab_dec")
+    fn ms_ref_slab_dec() -> std.ffi.CFn<fn(mut RefPtrSlab, u32, mut u64) -> i32>
+    @c_symbol("forge_nv_ms_ref_slab_free")
+    fn ms_ref_slab_free() -> std.ffi.CFn<fn(mut RefPtrSlab, u32) -> i32>
 }
 
-// Keep all @c_fn symbols rooted for --emit ir without pulling main into kernel execution.
 pub fn main() -> u8 {
     provide { CoreSym } {
         let _f0 = CoreSym.abi_version()
@@ -66,7 +149,22 @@ pub fn main() -> u8 {
         let _f3 = CoreSym.dma_selftest()
         let _f4 = CoreSym.slab_selftest()
         let _f5 = CoreSym.timeline_selftest()
+        let _f6 = CoreSym.ccd1_cpu_mask()
+        let _f7 = CoreSym.msix_target_cpu()
+        let _f8 = CoreSym.ms_max_bpc()
+        let _f9 = CoreSym.ms_hdmi_deepcolor()
+        let _f10 = CoreSym.ms_disable_vrr_memclk_switch()
+        let _f11 = CoreSym.ms_opportunistic_flip_sync()
+        let _f12 = CoreSym.ms_opportunistic_display_sync()
+        let _f13 = CoreSym.ms_enable_overlay_layers()
+        let _f14 = CoreSym.ms_validate_ioctl_cmd()
+        let _f15 = CoreSym.ms_power_transition()
+        let _f16 = CoreSym.ms_ref_slab_alloc()
+        let _f17 = CoreSym.ms_ref_slab_inc()
+        let _f18 = CoreSym.ms_ref_slab_dec()
+        let _f19 = CoreSym.ms_ref_slab_free()
+        let _dummy_slab = ref_slab_new()
         let kms = default_4k240_kms_state()
-        if kms.refresh_mhz == 240004u32 { 0u8 } else { 1u8 }
+        if kms.refresh_mhz == 240004u32 && _dummy_slab.used == 0u32 { 0u8 } else { 1u8 }
     }
 }

@@ -1,0 +1,15 @@
+namespace forge_nv_os_core
+
+// AMD Ryzen 9 9950X3D topology:
+//   CCD0 (3D V-Cache): CPUs 0..7, 16..23 -> game render/submit threads
+//   CCD1 (high-freq):  CPUs 8..15, 24..31 -> driver IRQs, kthreads, encode
+pub const CCD0_VCACHE_MASK: u64 = 0x00FF_00FFu64
+pub const CCD1_DRIVER_MASK: u64 = 0xFF00_FF00u64
+
+pub fn ccd1_cpu_mask() -> u64 {
+    CCD1_DRIVER_MASK
+}
+
+pub fn msix_target_cpu(vec: u32) -> u32 {
+    8u32 + (vec & 7u32)
+}

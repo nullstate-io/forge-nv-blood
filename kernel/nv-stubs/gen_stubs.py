@@ -1,0 +1,294 @@
+#!/usr/bin/env python3
+import json
+from pathlib import Path
+
+BASE = Path("/home/ian/work/blood/forge-nv-blood/kernel/nv-stubs")
+SRC = Path("/usr/src/nvidia-620.70.10/nvidia")
+syms = json.loads((BASE / "symbols.json").read_text())
+
+SPDM_FILES = sorted([
+    "libspdm_aead.c", "libspdm_aead_aes_gcm.c", "libspdm_ec.c", "libspdm_ecc.c",
+    "libspdm_hkdf.c", "libspdm_hkdf_sha.c", "libspdm_hmac_sha.c",
+    "libspdm_internal_crypt_lib.c", "libspdm_rand.c", "libspdm_rsa.c",
+    "libspdm_rsa_ext.c", "libspdm_sha.c", "libspdm_shash.c", "libspdm_x509.c",
+])
+NVLINK_FILES = ["nvlink_linux.c", "nvlink_caps.c"]
+NVSWITCH_FILES = ["linux_nvswitch.c", "procfs_nvswitch.c", "i2c_nvswitch.c"]
+TEGRA_MISC_FILES = [
+    "nv-platform.c", "nv-dsi-parse-panel-props.c", "nv-bpmp.c", "nv-gpio.c",
+    "nv-backlight.c", "nv-imp.c", "nv-platform-pm.c", "nv-ipc-soc.c",
+    "nv-cray.c", "nv-clk.c", "nv-tegra-clk.c", "nv-os-carveout-memory.c",
+    "nv-host1x.c", "nv-rsync.c", "nv-caps-imex.c",
+]
+ALL_DEAD = SPDM_FILES + NVLINK_FILES + NVSWITCH_FILES + TEGRA_MISC_FILES
+
+def classify_return(name, info):
+    """Return (blood_ret_type, blood_ret_expr, rationale, c_ret_norm)."""
+    ret = info["ret"]
+    for prefix in ("endif ", "ifdef USE_LKCA ", "if LIBSPDM_ADDITIONAL_CHECK_CERT "):
+        if ret.startswith(prefix):
+            ret = ret[len(prefix):]
+    ret = ret.replace(" __init", "").strip()
+
+    if name == "libspdm_check_crypto_backend":
+        return ("u8", "0u8", "false (disables SPDM backend, matches #else in libspdm_internal_crypt_lib.c:46)", ret)
+    if name == "libspdm_x509_compare_date_time":
+        return ("i32", "-3i32", "-3 (matches NVIDIA stub in libspdm_x509.c:695)", ret)
+    if name == "nv_get_current_irq_type":
+        return ("u32", "NV_SOC_IRQ_INVALID_TYPE", "NV_SOC_IRQ_INVALID_TYPE (6, common/inc/nv.h:404)", ret)
+    if name == "nv_tegra_get_rm_interface_type":
+        return ("u32", "NV_ERR_NOT_SUPPORTED", "NV_ERR_NOT_SUPPORTED (0x56, matches nv-ipc-soc.c:114)", ret)
+    if name == "nv_caps_imex_channel_count":
+        return ("i32", "0i32", "0 IMEX channels on single RTX 5090 desktop", ret)
+    if name == "nv_caps_imex_channel_get":
+        return ("i32", "-1i32", "-1 invalid IMEX channel (matches nv-caps-imex.c:63)", ret)
+    if name in ("nv_caps_imex_init", "nv_get_rsync_info", "nv_pci_tegra_register_devfreq",
+                "nvlink_core_init", "nvswitch_init", "nv_platform_register_driver"):
+        return ("i32", "0i32", "0 (no-op success so nv.c/nv-pci.c init paths do not abort)", ret)
+    if name == "nv_platform_count_devices":
+        return ("i32", "0i32", "0 SoC platform devices on x86_64 desktop", ret)
+    if name == "nvlink_cap_acquire":
+        return ("i32", "-1i32", "-1 (denied; nv.c:5963 maps <0 to NV_ERR_INSUFFICIENT_PERMISSIONS)", ret)
+    if name in ("nv_register_rsync_driver", "nv_soc_register_irqs"):
+        return ("i32", "ENODEV_NEG", "-ENODEV (-19; unsupported on desktop PCIe RTX 5090)", ret)
+    if name in ("nvlink_strcmp", "nvswitch_os_strncmp"):
+        return ("i32", "-1i32", "-1 (non-equal; never entered on desktop)", ret)
+    if name in ("nvswitch_os_snprintf", "nvswitch_os_vsnprintf"):
+        return ("i32", "0i32", "0 bytes formatted", ret)
+    if name in ("nvlink_is_admin", "nvlink_is_fabric_manager",
+                "nvswitch_os_is_admin", "nvswitch_os_is_fabric_manager"):
+        return ("i32", "0i32", "0 (false / no fabric manager)", ret)
+
+    if ret in ("void", "void NV_API_CALL"):
+        return ("", "", "void no-op", ret)
+    if ret == "bool":
+        return ("u8", "0u8", "false (0u8, SPDM unsupported)", ret)
+    if ret == "NvBool":
+        return ("u8", "0u8", "NV_FALSE (0u8)", ret)
+    if ret in ("NV_STATUS", "NV_STATUS NV_API_CALL"):
+        return ("u32", "NV_ERR_NOT_SUPPORTED", "NV_ERR_NOT_SUPPORTED (0x56, common/inc/nvstatuscodes.h:115)", ret)
+    if ret == "NvlStatus":
+        return ("i32", "NVL_ERR_NOT_SUPPORTED", "NVL_ERR_NOT_SUPPORTED (13, nvidia/nvlink_errors.h:42)", ret)
+    if ret in ("void *", "char *"):
+        return ("u64", "0u64", "NULL (0)", ret)
+    if ret in ("NvU64", "NvLength"):
+        return ("u64", "0u64", "0", ret)
+    if ret == "NvU32":
+        return ("u32", "0u32", "0", ret)
+    raise ValueError(f"Unhandled return type for {name}: {ret!r}")
+
+def fn_blood_name(c_name):
+    return f"stub_{c_name}"
+
+ordered = sorted(syms.keys())
+assert len(ordered) == 169, f"Expected 169, got {len(ordered)}"
+
+# 1. package.blood
+pkg_lines = [
+    "Package {",
+    '    name: "forge_nv_dead_stubs"',
+    '    version: "0.1.0"',
+    '    src: "."',
+    '    entry: "forge_nv_dead_stubs.main"',
+    "    caps: []",
+    "    test_caps: []",
+    "    ffi: Ffi { symbols: [",
+]
+for s in ordered:
+    pkg_lines.append(f'        "{s}",')
+pkg_lines.append("    ] }")
+pkg_lines.append("}")
+(BASE / "package.blood").write_text("\n".join(pkg_lines) + "\n")
+
+# 2. dead_stubs.blood
+stub_lines = [
+    "// Auto-generated by gen_stubs.py from /usr/src/nvidia-620.70.10/nvidia/ symbols.",
+    "// Pure Ring-0 Blood 0.0.26 dead-ballast stubs for single RTX 5090 (GB202) workstation.",
+    "// Eliminates 34 dead C files (14,732 LOC): 14 SPDM + 5 NVLink/NVSwitch + 15 Tegra/SoC/misc.",
+    "",
+    "namespace forge_nv_dead_stubs",
+    "",
+    "pub const NV_OK: u32 = 0u32",
+    "pub const NV_ERR_NOT_SUPPORTED: u32 = 0x56u32",
+    "pub const NVL_SUCCESS: i32 = 0i32",
+    "pub const NVL_ERR_NOT_SUPPORTED: i32 = 13i32",
+    "pub const NV_SOC_IRQ_INVALID_TYPE: u32 = 6u32",
+    "pub const ENODEV_NEG: i32 = -19i32",
+    "pub const LIBSPDM_DATE_COMPARE_INVALID: i32 = -3i32",
+    "",
+]
+
+manifest_rows = []
+svc_lines = ["extern service StubSym {"]
+main_binds = []
+
+for idx, s in enumerate(ordered):
+    info = syms[s]
+    bret, bexpr, rationale, cret = classify_return(s, info)
+    bname = fn_blood_name(s)
+    nargs = info["nargs"]
+    vararg = info["vararg"]
+    if vararg or nargs > 6:
+        param_sig = ""
+        fn_ty_params = ""
+        abi_note = f"C({nargs}{', ...' if vararg else ''}) -> ABI-safe 0-arg return"
+    else:
+        param_sig = ", ".join(f"_a{i}: u64" for i in range(nargs))
+        fn_ty_params = ", ".join("u64" for _ in range(nargs))
+        abi_note = f"C({nargs})"
+
+    origin_tag = info["origin"]
+    stub_lines.append(f"// [{origin_tag}] {info['file']}: {cret} {s} ({abi_note}) => {rationale}")
+    stub_lines.append(f'@c_fn("{s}", signal_safe: true)')
+    if bret == "":
+        stub_lines.append(f"pub fn {bname}({param_sig}) {{}}")
+        fn_ty = f"fn({fn_ty_params})"
+    else:
+        stub_lines.append(f"pub fn {bname}({param_sig}) -> {bret} {{ {bexpr} }}")
+        fn_ty = f"fn({fn_ty_params}) -> {bret}"
+    stub_lines.append("")
+
+    svc_lines.append(f'    @c_symbol("{s}")')
+    svc_lines.append(f"    fn {bname}() -> std.ffi.CFn<{fn_ty}>")
+    main_binds.append(f"        let _f{idx} = StubSym.{bname}()")
+
+    manifest_rows.append((s, origin_tag, info["file"], cret, f"{nargs}{'...' if vararg else ''}", bret or "void", bexpr or "{}", rationale))
+
+svc_lines.append("}")
+stub_lines.extend(svc_lines)
+stub_lines.append("")
+stub_lines.append("pub fn main() -> u8 {")
+stub_lines.append("    provide { StubSym } {")
+stub_lines.extend(main_binds)
+stub_lines.append("        0u8")
+stub_lines.append("    }")
+stub_lines.append("}")
+(BASE / "dead_stubs.blood").write_text("\n".join(stub_lines) + "\n")
+
+# 3. stubs_tests.blood
+test_lines = [
+    "namespace forge_nv_dead_stubs",
+    "",
+    "test \"SPDM crypto backend is disabled and returns NULL/false/-3\" {",
+    "    assert stub_libspdm_check_crypto_backend() == 0u8",
+    "    assert stub_libspdm_rsa_new() == 0u64",
+    "    assert stub_libspdm_sha256_new() == 0u64",
+    "    assert stub_libspdm_sha384_new() == 0u64",
+    "    assert stub_libspdm_hmac_sha256_new() == 0u64",
+    "    assert stub_libspdm_hmac_sha384_new() == 0u64",
+    "    assert stub_libspdm_ec_new_by_nid(0u64) == 0u64",
+    "    assert stub_libspdm_x509_compare_date_time(0u64, 0u64) == -3i32",
+    "    assert stub_libspdm_random_bytes(0u64, 0u64) == 0u8",
+    "    assert stub_libspdm_aead_aes_gcm_encrypt() == 0u8",
+    "}",
+    "",
+    "test \"NVLink and NVSwitch stubs return NVL_ERR_NOT_SUPPORTED (13) or safe no-ops\" {",
+    "    assert stub_nvlink_core_init() == 0i32",
+    "    assert stub_nvswitch_init() == 0i32",
+    "    assert stub_nvlink_cap_acquire(0u64, 0u64) == -1i32",
+    "    assert stub_nvlink_acquire_fabric_mgmt_cap(0u64, 0u64) == 13i32",
+    "    assert stub_nvswitch_os_acquire_fabric_mgmt_cap(0u64, 0u64) == 13i32",
+    "    assert stub_nvswitch_os_is_uuid_in_blacklist(0u64) == 0u8",
+    "    assert stub_nvswitch_os_is_admin() == 0i32",
+    "    assert stub_nvlink_malloc(0u64) == 0u64",
+    "    assert stub_nvlink_strcmp(0u64, 0u64) == -1i32",
+    "    assert stub_nvswitch_os_mem_read32(0u64) == 0u32",
+    "}",
+    "",
+    "test \"Tegra/SoC/IMEX/rsync/Cray stubs return NV_ERR_NOT_SUPPORTED (0x56) or safe init 0\" {",
+    "    assert stub_nv_bpmp_send_mrq() == 0x56u32",
+    "    assert stub_nv_get_carveout_info(0u64, 0u64) == 0x56u32",
+    "    assert stub_nv_get_syncpoint_aperture(0u64, 0u64, 0u64, 0u64) == 0x56u32",
+    "    assert stub_nv_get_current_irq_type(0u64) == 6u32",
+    "    assert stub_nv_tegra_get_rm_interface_type(0u64) == 0x56u32",
+    "    assert stub_nv_imp_get_import_data(0u64) == 0x56u32",
+    "    assert stub_nv_enable_clk(0u64, 0u64) == 0x56u32",
+    "    assert stub_nv_get_tegra_brightness_level(0u64, 0u64) == 0x56u32",
+    "    assert stub_nv_platform_get_screen_info_dt(0u64, 0u64, 0u64, 0u64, 0u64, 0u64) == 0x56u32",
+    "    assert stub_nv_platform_count_devices() == 0i32",
+    "    assert stub_nv_caps_imex_init() == 0i32",
+    "    assert stub_nv_caps_imex_channel_count() == 0i32",
+    "    assert stub_nv_caps_imex_channel_get(0u64) == -1i32",
+    "    assert stub_nv_get_rsync_info() == 0i32",
+    "    assert stub_nv_pci_tegra_register_devfreq(0u64) == 0i32",
+    "    assert stub_nv_register_rsync_driver() == -19i32",
+    "    assert stub_nvos_forward_error_to_cray(0u64, 0u64, 0u64, 0u64) == 0x56u32",
+    "}",
+    "",
+]
+(BASE / "stubs_tests.blood").write_text("\n".join(test_lines) + "\n")
+
+# 4. STUBS-MANIFEST.md
+cat_map = {}
+for f in SPDM_FILES: cat_map[f] = "SPDM"
+for f in NVLINK_FILES: cat_map[f] = "NVLink"
+for f in NVSWITCH_FILES: cat_map[f] = "NVSwitch"
+for f in TEGRA_MISC_FILES: cat_map[f] = "Tegra/SoC/Misc"
+
+total_loc = 0
+file_rows = []
+for f in ALL_DEAD:
+    loc = len((SRC / f).read_text(errors="replace").splitlines())
+    total_loc += loc
+    n_k = sum(1 for r in manifest_rows if r[2] == f and r[1] == "nv-kernel.o_binary")
+    n_c = sum(1 for r in manifest_rows if r[2] == f and r[1] == "kept-c-file")
+    file_rows.append((f, cat_map[f], loc, n_k, n_c))
+
+n_kernel_syms = sum(1 for r in manifest_rows if r[1] == "nv-kernel.o_binary")
+n_kept_syms = sum(1 for r in manifest_rows if r[1] == "kept-c-file")
+
+md = [
+    "# Dead Ballast Stubs Manifest (`forge_nv_dead_stubs`)",
+    "",
+    "Generated from `/usr/src/nvidia-620.70.10/nvidia/` and `nm -u /usr/src/nvidia-620.70.10/nvidia/nv-kernel.o_binary`.",
+    "",
+    "## Summary",
+    "",
+    f"- **Eliminated C files:** {len(ALL_DEAD)} (14 SPDM + 2 NVLink + 3 NVSwitch + 15 Tegra/SoC/Misc)",
+    f"- **Total NVIDIA C LOC eliminated:** {total_loc:,}",
+    f"- **Total Blood stubs emitted:** {len(manifest_rows)} (`{n_kernel_syms}` from `nv-kernel.o_binary` + `{n_kept_syms}` called by kept C files)",
+    "- **Kept C files:** 27 core desktop RTX 5090 files (`nv.c`, `nv-pci.c`, `os-interface.c`, etc.)",
+    "- **Kept symbols NOT stubbed:**",
+    "  - 6 core OS/printf symbols also called inside dead files: `nv_printf`, `os_acquire_mutex`, `os_alloc_mutex`, `os_free_mutex`, `os_mem_set`, `os_release_mutex` (defined in kept `os-interface.c`)",
+    "  - 13 Linux kernel retpoline thunks: `__x86_indirect_thunk_{rax,rbx,rcx,rdx,rsi,r8..r15}`",
+    "  - 277 remaining `nv-kernel.o_binary` undefined symbols defined in the 27 kept C files",
+    "",
+    "## Notes on the 34-file exact set vs. the 31-file estimate",
+    "",
+    "The initial brief listed 14 SPDM + 5 NVSwitch/NVLink + 15 named Tegra/SoC/misc files (`14 + 5 + 15 = 34` files, `14,732` LOC). All 34 are confirmed dead on a single RTX 5090 (GB202) x86_64 desktop workstation:",
+    "- `libspdm_hkdf.c` (158 LOC) and `libspdm_shash.c` (181 LOC) export 0 symbols needed by `nv-kernel.o_binary` or kept C files (pure internal helpers).",
+    "- `nvlink_caps.c` (148 LOC), `procfs_nvswitch.c` (212 LOC), `i2c_nvswitch.c` (351 LOC), `nv-dsi-parse-panel-props.c` (1,014 LOC), `nv-platform-pm.c` (118 LOC), `nv-cray.c` (217 LOC), `nv-tegra-clk.c` (1,456 LOC), `nv-rsync.c` (161 LOC), `nv-caps-imex.c` (240 LOC) export 0 symbols to `nv-kernel.o_binary`, and the subset called by kept C files (`nvlink_cap_acquire`, `nv_cray`, `nv_tegra_clk`, `nv_rsync`, `nv_caps_imex`) are stubbed cleanly here.",
+    "- Zero `EXPORT_SYMBOL` directives exist in any of the 34 dead files.",
+    "",
+    "## Eliminated C Files (34)",
+    "",
+    "| File | Category | LOC | `nv-kernel.o_binary` Syms | Kept-C-File Syms |",
+    "|---|---|---:|---:|---:|",
+]
+for f, cat, loc, n_k, n_c in file_rows:
+    md.append(f"| `{f}` | {cat} | {loc:,} | {n_k} | {n_c} |")
+
+md.extend([
+    f"| **Total** | **34 files** | **{total_loc:,}** | **{n_kernel_syms}** | **{n_kept_syms}** |",
+    "",
+    "## ABI & Return-Value Policy",
+    "",
+    "- `NV_ERR_NOT_SUPPORTED` = `0x56` (`common/inc/nvstatuscodes.h:115`) for all `NV_STATUS` functions.",
+    "- `NVL_ERR_NOT_SUPPORTED` = `13` (`nvidia/nvlink_errors.h:42`, positive `NvlStatus`) for all `NvlStatus` functions.",
+    "- `NV_SOC_IRQ_INVALID_TYPE` = `6` (`common/inc/nv.h:404`) for `nv_get_current_irq_type`.",
+    "- `libspdm_check_crypto_backend` returns `false` (`0u8`), matching `#else` in `libspdm_internal_crypt_lib.c:46`, preventing GSP from starting SPDM.",
+    "- `libspdm_x509_compare_date_time` returns `-3`, matching NVIDIA's own stub in `libspdm_x509.c:695`.",
+    "- Init hooks called unconditionally by `nv.c` / `nv-pci.c` (`nv_caps_imex_init`, `nv_get_rsync_info`, `nv_pci_tegra_register_devfreq`, `nvlink_core_init`, `nvswitch_init`, `nv_platform_register_driver`) return `0` so desktop probe never aborts.",
+    "- `nvlink_cap_acquire` returns `-1` (`nv.c:5963` maps `< 0` to `NV_ERR_INSUFFICIENT_PERMISSIONS`); `nv_caps_imex_channel_get` returns `-1`; `nv_caps_imex_channel_count` returns `0`.",
+    "- High-arity (`>6` args) and varargs (`...`) functions use 0-arg Blood `@c_fn` stubs; under x86_64 SysV ABI the caller cleans all stack arguments and return-only stubs never touch variadic regs (`al`/`xmm`).",
+    "",
+    "## All 169 Stubs",
+    "",
+    "| # | Symbol | Origin | Source File | C Return | C Args | Blood Ret | Value | Rationale |",
+    "|---:|---|---|---|---|---:|---|---|---|",
+])
+for idx, (s, orig, f, cret, cargs, bret, bexpr, rat) in enumerate(manifest_rows, 1):
+    md.append(f"| {idx} | `{s}` | `{orig}` | `{f}` | `{cret}` | `{cargs}` | `{bret}` | `{bexpr}` | {rat} |")
+
+(BASE / "STUBS-MANIFEST.md").write_text("\n".join(md) + "\n")
+print(f"Generated 169 stubs ({n_kernel_syms} nv-kernel.o_binary + {n_kept_syms} kept-c-file), {len(ALL_DEAD)} dead files, {total_loc} LOC")

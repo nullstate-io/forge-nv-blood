@@ -1,0 +1,318 @@
+/// Exact NVENC API 12.1 ABI constants, struct sizes, byte offsets, and bitfield masks.
+/// Verified via GCC sizeof/offsetof probe against UE 5.9 third-party `nvEncodeAPI.h` (12.1)
+/// and runtime-tested against Forge `libnvidia-encode.so.1` (RTX 5090, driver 620.70.10, max API 13.1).
+namespace forge_nvenc
+
+// API version macros
+pub const NVENCAPI_MAJOR_VERSION: u32 = 12u32
+pub const NVENCAPI_MINOR_VERSION: u32 = 1u32
+pub const NVENCAPI_VERSION: u32 = NVENCAPI_MAJOR_VERSION | (NVENCAPI_MINOR_VERSION << 24)
+
+pub fn nvenc_struct_ver(ver: u32, ext_bit: bool) -> u32 {
+    let base = NVENCAPI_VERSION | (ver << 16) | (0x7u32 << 28)
+    if ext_bit { base | (1u32 << 31) } else { base }
+}
+
+pub const FN_LIST_VER: u32 = nvenc_struct_ver(2u32, false)
+pub const OPEN_SESSION_EX_VER: u32 = nvenc_struct_ver(1u32, false)
+pub const CAPS_PARAM_VER: u32 = nvenc_struct_ver(1u32, false)
+pub const RC_PARAMS_VER: u32 = nvenc_struct_ver(1u32, false)
+pub const PRESET_CONFIG_VER: u32 = nvenc_struct_ver(4u32, true)
+pub const CONFIG_VER: u32 = nvenc_struct_ver(8u32, true)
+pub const INIT_PARAMS_VER: u32 = nvenc_struct_ver(6u32, true)
+pub const CREATE_INPUT_BUF_VER: u32 = nvenc_struct_ver(1u32, false)
+pub const CREATE_BITSTREAM_BUF_VER: u32 = nvenc_struct_ver(1u32, false)
+pub const LOCK_INPUT_BUF_VER: u32 = nvenc_struct_ver(1u32, false)
+pub const LOCK_BITSTREAM_VER: u32 = nvenc_struct_ver(1u32, true)
+pub const PIC_PARAMS_VER: u32 = nvenc_struct_ver(6u32, true)
+
+// NVENC status codes
+pub const NV_ENC_SUCCESS: i32 = 0i32
+pub const NV_ENC_ERR_NO_ENCODE_DEVICE: i32 = 1i32
+pub const NV_ENC_ERR_UNSUPPORTED_DEVICE: i32 = 2i32
+pub const NV_ENC_ERR_INVALID_ENCODERDEVICE: i32 = 3i32
+pub const NV_ENC_ERR_INVALID_DEVICE: i32 = 4i32
+pub const NV_ENC_ERR_DEVICE_NOT_EXIST: i32 = 5i32
+pub const NV_ENC_ERR_INVALID_PTR: i32 = 6i32
+pub const NV_ENC_ERR_INVALID_PARAM: i32 = 8i32
+pub const NV_ENC_ERR_INVALID_VERSION: i32 = 15i32
+pub const NV_ENC_ERR_UNSUPPORTED_PARAM: i32 = 12i32
+pub const NV_ENC_ERR_NEED_MORE_INPUT: i32 = 17i32
+pub const NV_ENC_ERR_ENCODER_BUSY: i32 = 18i32
+
+// Device types & tuning info
+pub const DEVICE_TYPE_CUDA: u32 = 1u32
+pub const TUNING_HIGH_QUALITY: u32 = 1u32
+pub const TUNING_LOW_LATENCY: u32 = 2u32
+pub const TUNING_ULTRA_LOW_LATENCY: u32 = 3u32
+
+// Buffer formats (NV_ENC_BUFFER_FORMAT)
+pub const FMT_NV12: u32 = 0x1u32
+pub const FMT_YUV420_10BIT: u32 = 0x10000u32 // P010
+pub const FMT_ABGR10: u32 = 0x2000_0000u32
+
+// Frame/field, rate control, multipass
+pub const FRAME_FIELD_MODE_FRAME: u32 = 1u32
+pub const RC_CONSTQP: u32 = 0u32
+pub const RC_VBR: u32 = 1u32
+pub const RC_CBR: u32 = 2u32
+
+pub const MULTI_PASS_DISABLED: u32 = 0u32
+pub const TWO_PASS_QUARTER_RES: u32 = 1u32
+pub const TWO_PASS_FULL_RES: u32 = 2u32
+
+// Picture flags/types
+pub const PIC_STRUCT_FRAME: u32 = 1u32
+pub const PIC_TYPE_P: u32 = 0u32
+pub const PIC_TYPE_I: u32 = 2u32
+pub const PIC_TYPE_IDR: u32 = 3u32
+pub const PIC_FLAG_FORCEIDR: u32 = 2u32
+pub const PIC_FLAG_EOS: u32 = 8u32
+
+// HDR color metadata (ISO/IEC 23091-4 / ITU-T H.273)
+pub const COLOR_PRIMARIES_BT2020: u32 = 9u32
+pub const TRANSFER_SMPTE2084_PQ: u32 = 16u32
+pub const MATRIX_BT2020_NCL: u32 = 9u32
+pub const LEVEL_AUTOSELECT: u32 = 0u32
+pub const LEVEL_AV1_AUTOSELECT: u32 = 24u32
+pub const TIER_HEVC_HIGH: u32 = 1u32
+pub const TIER_AV1_0: u32 = 0u32
+pub const TIER_AV1_1: u32 = 1u32
+
+// NV_ENC_CAPS enum values
+pub const CAPS_NUM_MAX_BFRAMES: u32 = 0u32
+pub const CAPS_SUPPORTED_RC_MODES: u32 = 1u32
+pub const CAPS_WIDTH_MAX: u32 = 16u32
+pub const CAPS_HEIGHT_MAX: u32 = 17u32
+pub const CAPS_SUPPORT_DYN_BITRATE: u32 = 20u32
+pub const CAPS_SUPPORT_INTRA_REFRESH: u32 = 25u32
+pub const CAPS_MB_PER_SEC_MAX: u32 = 32u32
+pub const CAPS_SUPPORT_YUV444: u32 = 33u32
+pub const CAPS_SUPPORT_LOOKAHEAD: u32 = 37u32
+pub const CAPS_SUPPORT_TEMPORAL_AQ: u32 = 38u32
+pub const CAPS_SUPPORT_10BIT_ENCODE: u32 = 39u32
+pub const CAPS_SUPPORT_BFRAME_REF: u32 = 43u32
+pub const CAPS_NUM_ENCODER_ENGINES: u32 = 49u32
+
+// NV_ENCODE_API_FUNCTION_LIST (size 2552) slot offsets
+pub const SZ_FN_LIST: u64 = 2552
+pub const FN_GET_ENCODE_GUID_COUNT: u64 = 16
+pub const FN_GET_ENCODE_PROFILE_COUNT: u64 = 24
+pub const FN_GET_ENCODE_PROFILE_GUIDS: u64 = 32
+pub const FN_GET_ENCODE_GUIDS: u64 = 40
+pub const FN_GET_INPUT_FORMAT_COUNT: u64 = 48
+pub const FN_GET_INPUT_FORMATS: u64 = 56
+pub const FN_GET_ENCODE_CAPS: u64 = 64
+pub const FN_GET_PRESET_CONFIG: u64 = 88
+pub const FN_INITIALIZE_ENCODER: u64 = 96
+pub const FN_CREATE_INPUT_BUFFER: u64 = 104
+pub const FN_DESTROY_INPUT_BUFFER: u64 = 112
+pub const FN_CREATE_BITSTREAM_BUFFER: u64 = 120
+pub const FN_DESTROY_BITSTREAM_BUFFER: u64 = 128
+pub const FN_ENCODE_PICTURE: u64 = 136
+pub const FN_LOCK_BITSTREAM: u64 = 144
+pub const FN_UNLOCK_BITSTREAM: u64 = 152
+pub const FN_LOCK_INPUT_BUFFER: u64 = 160
+pub const FN_UNLOCK_INPUT_BUFFER: u64 = 168
+pub const FN_DESTROY_ENCODER: u64 = 224
+pub const FN_OPEN_ENCODE_SESSION_EX: u64 = 240
+pub const FN_GET_LAST_ERROR_STRING: u64 = 304
+pub const FN_GET_PRESET_CONFIG_EX: u64 = 320
+
+// Struct sizes
+pub const SZ_OPEN_SESSION_EX: u64 = 1552
+pub const SZ_CAPS_PARAM: u64 = 256
+pub const SZ_PRESET_CONFIG: u64 = 5128
+pub const SZ_CONFIG: u64 = 3584
+pub const SZ_INIT_PARAMS: u64 = 1808
+pub const SZ_CREATE_INPUT_BUF: u64 = 776
+pub const SZ_CREATE_BITSTREAM_BUF: u64 = 776
+pub const SZ_LOCK_INPUT_BUF: u64 = 1544
+pub const SZ_PIC_PARAMS: u64 = 3360
+pub const SZ_LOCK_BITSTREAM: u64 = 1552
+
+// NV_ENC_OPEN_ENCODE_SESSION_EX_PARAMS offsets
+pub const OFF_OPEN_VERSION: u64 = 0
+pub const OFF_OPEN_DEV_TYPE: u64 = 4
+pub const OFF_OPEN_DEVICE: u64 = 8
+pub const OFF_OPEN_API_VER: u64 = 24
+
+// NV_ENC_CAPS_PARAM offsets
+pub const OFF_CAPS_VERSION: u64 = 0
+pub const OFF_CAPS_TO_QUERY: u64 = 4
+
+// NV_ENC_PRESET_CONFIG offsets
+pub const OFF_PRESET_VERSION: u64 = 0
+pub const OFF_PRESET_CFG: u64 = 8
+
+// NV_ENC_CONFIG offsets
+pub const OFF_CFG_VERSION: u64 = 0
+pub const OFF_CFG_PROFILE_GUID: u64 = 4
+pub const OFF_CFG_GOP_LENGTH: u64 = 20
+pub const OFF_CFG_FRAME_INTERVAL_P: u64 = 24
+pub const OFF_CFG_FRAME_FIELD_MODE: u64 = 32
+pub const OFF_CFG_RC_PARAMS: u64 = 40
+pub const OFF_CFG_CODEC_CONFIG: u64 = 168
+
+// NV_ENC_RC_PARAMS offsets (relative to rcParams start)
+pub const OFF_RC_VERSION: u64 = 0
+pub const OFF_RC_MODE: u64 = 4
+pub const OFF_RC_AVG_BITRATE: u64 = 20
+pub const OFF_RC_MAX_BITRATE: u64 = 24
+pub const OFF_RC_VBV_BUF_SIZE: u64 = 28
+pub const OFF_RC_VBV_INIT_DELAY: u64 = 32
+pub const OFF_RC_FLAGS: u64 = 36
+pub const OFF_RC_LOW_DELAY_KF_SCALE: u64 = 92
+pub const OFF_RC_MULTIPASS: u64 = 100
+
+pub const RC_FLAG_ENABLE_AQ: u32 = 0x0000_0008u32
+pub const RC_FLAG_ENABLE_TEMPORAL_AQ: u32 = 0x0000_0100u32
+pub const RC_FLAG_ZERO_REORDER_DELAY: u32 = 0x0000_0200u32
+pub const RC_FLAG_AQ_STRENGTH_MASK: u32 = 0x0000_f000u32
+pub const RC_FLAG_AQ_STRENGTH_SHIFT: u32 = 12u32
+
+// NV_ENC_CONFIG_HEVC offsets (relative to encodeCodecConfig start)
+pub const OFF_HEVC_LEVEL: u64 = 0
+pub const OFF_HEVC_TIER: u64 = 4
+pub const OFF_HEVC_FLAGS: u64 = 16
+pub const OFF_HEVC_IDR_PERIOD: u64 = 20
+pub const OFF_HEVC_IR_PERIOD: u64 = 24
+pub const OFF_HEVC_IR_CNT: u64 = 28
+pub const OFF_HEVC_VUI: u64 = 64
+
+pub const HEVC_FLAG_REPEAT_SPSPPS: u32 = 0x0000_0080u32
+pub const HEVC_FLAG_ENABLE_IR: u32 = 0x0000_0100u32
+pub const HEVC_FLAG_CHROMA_MASK: u32 = 0x0000_0600u32
+pub const HEVC_FLAG_CHROMA_SHIFT: u32 = 9u32
+pub const HEVC_FLAG_BITDEPTH_MASK: u32 = 0x0000_3800u32
+pub const HEVC_FLAG_BITDEPTH_SHIFT: u32 = 11u32
+
+// NV_ENC_CONFIG_HEVC_VUI_PARAMETERS offsets (relative to hevcVUIParameters start)
+pub const OFF_HEVC_VUI_SIG_TYPE_FLAG: u64 = 8
+pub const OFF_HEVC_VUI_COL_DESC_FLAG: u64 = 20
+pub const OFF_HEVC_VUI_PRIMARIES: u64 = 24
+pub const OFF_HEVC_VUI_TRANSFER: u64 = 28
+pub const OFF_HEVC_VUI_MATRIX: u64 = 32
+
+// NV_ENC_CONFIG_AV1 offsets (relative to encodeCodecConfig start)
+pub const OFF_AV1_LEVEL: u64 = 0
+pub const OFF_AV1_TIER: u64 = 4
+pub const OFF_AV1_FLAGS: u64 = 16
+pub const OFF_AV1_IDR_PERIOD: u64 = 20
+pub const OFF_AV1_IR_PERIOD: u64 = 24
+pub const OFF_AV1_IR_CNT: u64 = 28
+pub const OFF_AV1_TILE_COLS: u64 = 36
+pub const OFF_AV1_TILE_ROWS: u64 = 40
+pub const OFF_AV1_PRIMARIES: u64 = 68
+pub const OFF_AV1_TRANSFER: u64 = 72
+pub const OFF_AV1_MATRIX: u64 = 76
+pub const OFF_AV1_COLOR_RANGE: u64 = 80
+
+pub const AV1_FLAG_REPEAT_SEQ_HDR: u32 = 0x0000_0020u32
+pub const AV1_FLAG_ENABLE_IR: u32 = 0x0000_0040u32
+pub const AV1_FLAG_CHROMA_MASK: u32 = 0x0000_0180u32
+pub const AV1_FLAG_CHROMA_SHIFT: u32 = 7u32
+pub const AV1_FLAG_IN_BITDEPTH_MASK: u32 = 0x0000_7000u32
+pub const AV1_FLAG_IN_BITDEPTH_SHIFT: u32 = 12u32
+pub const AV1_FLAG_OUT_BITDEPTH_MASK: u32 = 0x0003_8000u32
+pub const AV1_FLAG_OUT_BITDEPTH_SHIFT: u32 = 15u32
+
+// NV_ENC_INITIALIZE_PARAMS offsets
+pub const OFF_INIT_VERSION: u64 = 0
+pub const OFF_INIT_ENCODE_GUID: u64 = 4
+pub const OFF_INIT_PRESET_GUID: u64 = 20
+pub const OFF_INIT_WIDTH: u64 = 36
+pub const OFF_INIT_HEIGHT: u64 = 40
+pub const OFF_INIT_DAR_W: u64 = 44
+pub const OFF_INIT_DAR_H: u64 = 48
+pub const OFF_INIT_FPS_NUM: u64 = 52
+pub const OFF_INIT_FPS_DEN: u64 = 56
+pub const OFF_INIT_ASYNC: u64 = 60
+pub const OFF_INIT_ENABLE_PTD: u64 = 64
+pub const OFF_INIT_ENCODE_CFG: u64 = 88
+pub const OFF_INIT_MAX_W: u64 = 96
+pub const OFF_INIT_MAX_H: u64 = 100
+pub const OFF_INIT_TUNING: u64 = 136
+pub const OFF_INIT_BUF_FMT: u64 = 140
+
+// NV_ENC_CREATE_INPUT_BUFFER offsets
+pub const OFF_CIB_VERSION: u64 = 0
+pub const OFF_CIB_WIDTH: u64 = 4
+pub const OFF_CIB_HEIGHT: u64 = 8
+pub const OFF_CIB_FMT: u64 = 16
+pub const OFF_CIB_HANDLE: u64 = 24
+
+// NV_ENC_CREATE_BITSTREAM_BUFFER offsets
+pub const OFF_CBB_VERSION: u64 = 0
+pub const OFF_CBB_HANDLE: u64 = 16
+
+// NV_ENC_LOCK_INPUT_BUFFER offsets
+pub const OFF_LIB_VERSION: u64 = 0
+pub const OFF_LIB_HANDLE: u64 = 8
+pub const OFF_LIB_DATA_PTR: u64 = 16
+pub const OFF_LIB_PITCH: u64 = 24
+
+// NV_ENC_PIC_PARAMS offsets
+pub const OFF_PIC_VERSION: u64 = 0
+pub const OFF_PIC_WIDTH: u64 = 4
+pub const OFF_PIC_HEIGHT: u64 = 8
+pub const OFF_PIC_PITCH: u64 = 12
+pub const OFF_PIC_FLAGS: u64 = 16
+pub const OFF_PIC_FRAME_IDX: u64 = 20
+pub const OFF_PIC_TIMESTAMP: u64 = 24
+pub const OFF_PIC_INPUT_BUF: u64 = 40
+pub const OFF_PIC_OUT_BITSTREAM: u64 = 48
+pub const OFF_PIC_BUF_FMT: u64 = 64
+pub const OFF_PIC_STRUCT: u64 = 68
+pub const OFF_PIC_TYPE: u64 = 72
+
+// NV_ENC_LOCK_BITSTREAM offsets
+pub const OFF_LBS_VERSION: u64 = 0
+pub const OFF_LBS_OUT_BITSTREAM: u64 = 8
+pub const OFF_LBS_SIZE_BYTES: u64 = 36
+pub const OFF_LBS_TIMESTAMP: u64 = 40
+pub const OFF_LBS_DATA_PTR: u64 = 56
+pub const OFF_LBS_PIC_TYPE: u64 = 64
+
+// Pure-Blood little-endian buffer helpers
+pub fn put_u32(mut buf: [u8], off: u64, v: u32) {
+    buf[off] = (v & 0xffu32).to_u8()
+    buf[off + 1] = ((v >> 8) & 0xffu32).to_u8()
+    buf[off + 2] = ((v >> 16) & 0xffu32).to_u8()
+    buf[off + 3] = ((v >> 24) & 0xffu32).to_u8()
+}
+
+pub fn get_u32(buf: [u8], off: u64) -> u32 {
+    buf[off].to_u32()
+        | (buf[off + 1].to_u32() << 8)
+        | (buf[off + 2].to_u32() << 16)
+        | (buf[off + 3].to_u32() << 24)
+}
+
+pub fn put_i32(mut buf: [u8], off: u64, v: i32) {
+    put_u32(mut buf, off, v.to_u32())
+}
+
+pub fn get_i32(buf: [u8], off: u64) -> i32 {
+    get_u32(buf, off).to_i32()
+}
+
+pub fn put_u64(mut buf: [u8], off: u64, v: u64) {
+    for i in 0..8 {
+        buf[off + i] = ((v >> (i * 8)) & 0xffu64).to_u8()
+    }
+}
+
+pub fn get_u64(buf: [u8], off: u64) -> u64 {
+    let out: u64 = 0
+    for i in 0..8 {
+        out |= buf[off + i].to_u64() << (i * 8)
+    }
+    out
+}
+
+pub fn patch_bits(mut buf: [u8], off: u64, clear_mask: u32, set_bits: u32) {
+    let cur = get_u32(buf, off)
+    let next = (cur & ~clear_mask) | set_bits
+    put_u32(mut buf, off, next)
+}

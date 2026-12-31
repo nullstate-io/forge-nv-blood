@@ -1,0 +1,434 @@
+namespace drm_cli
+
+const O_RDONLY: i32 = 0i32
+const SEEK_END: i32 = 2i32
+
+const DEFAULT_DEV_PATH: str = "/dev/dri/card1"
+
+// Verified with GCC on Linux x86_64:
+//   _IOWR('d', 0x40 + 0x30, struct forge_nv_scanout_export_req[80]) = 0xC0506470
+//   _IOR('d',  0x40 + 0x31, struct forge_nv_flip_stats_resp[112])    = 0x80706471
+const DRM_IOCTL_NVIDIA_FORGE_SCANOUT_EXPORT: u64 = 0xC0506470u64
+const DRM_IOCTL_NVIDIA_FORGE_FLIP_STATS: u64 = 0x80706471u64
+
+@repr(C)
+@derive(Copy)
+pub struct ScanoutSnapshot {
+    pub fb_id: u32,
+    pub gem_handle: u32,
+    pub width: u32,
+    pub height: u32,
+    pub pitch: u32,
+    pub fourcc: u32,
+    pub modifier: u64,
+    pub hdr_eotf: u32,
+    pub colorspace: u32,
+    pub flip_seq: u64,
+    pub flip_ktime_ns: u64,
+    pub timeline_point: u64,
+}
+
+@repr(C)
+@derive(Copy)
+pub struct FlipStats {
+    pub atomic_commits: u64,
+    pub async_flips: u64,
+    pub vblank_suppressed: u64,
+    pub scanout_exports: u64,
+    pub syncobj_fast_signals: u64,
+    pub fence_slab_hits: u64,
+}
+
+@repr(C)
+pub struct ScanoutExportReq {
+    pub dmabuf_fd: i32,
+    pub flags: u32,
+    pub timeline_point: u64,
+    pub snapshot: ScanoutSnapshot,
+}
+
+@repr(C)
+pub struct FlipStatsResp {
+    pub stats: FlipStats,
+    pub scanout: ScanoutSnapshot,
+}
+
+pub struct CliConfig {
+    pub device_path: str,
+    pub no_export: bool,
+}
+
+pub enum CliError {
+    BadArgs { msg: str },
+}
+
+priv shareable extern service DrmSys {
+    fn open_cstr(path: std.ffi.CStr, flags: i32) -> i32 fails { std.os.Errno } = "open"
+    fn close(fd: i32) -> i32 = "close"
+    fn ioctl_flip_stats(fd: i32, req: u64, ...mut out: FlipStatsResp) -> i32 fails { std.os.Errno } = "ioctl"
+    fn ioctl_scanout_export(fd: i32, req: u64, ...mut out: ScanoutExportReq) -> i32 fails { std.os.Errno } = "ioctl"
+    fn lseek(fd: i32, offset: i64, whence: i32) -> i64 fails { std.os.Errno } = "lseek"
+    fn fstat(fd: i32, mut st: std.sys.CStat) -> i32 fails { std.os.Errno } = "fstat"
+}
+
+pub fn zero_snapshot() -> ScanoutSnapshot {
+    ScanoutSnapshot {
+        fb_id: 0u32,
+        gem_handle: 0u32,
+        width: 0u32,
+        height: 0u32,
+        pitch: 0u32,
+        fourcc: 0u32,
+        modifier: 0u64,
+        hdr_eotf: 0u32,
+        colorspace: 0u32,
+        flip_seq: 0u64,
+        flip_ktime_ns: 0u64,
+        timeline_point: 0u64,
+    }
+}
+
+pub fn zero_flip_stats() -> FlipStats {
+    FlipStats {
+        atomic_commits: 0u64,
+        async_flips: 0u64,
+        vblank_suppressed: 0u64,
+        scanout_exports: 0u64,
+        syncobj_fast_signals: 0u64,
+        fence_slab_hits: 0u64,
+    }
+}
+
+pub fn hex_u64(v: u64) -> str {
+    let digits = "0123456789abcdef"
+    if v == 0u64 { return "0x0" }
+    let rev: Vec<u8> = []
+    let x = v
+    while x > 0u64 {
+        let idx = x & 0xFu64
+        rev.push(digits.byte(idx))
+        x = x >> 4u64
+    }
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    out.push_str("0x")
+    let i = rev.len()
+    while i > 0u64 {
+        i -= 1u64
+        out.push_byte(rev[i])
+    }
+    out.to_str() catch { std.Malformed { .. } => "0x0" }
+}
+
+priv fn hex_nibble(n: u8) -> u8 {
+    let v = n & 0xFu8
+    if v < 10u8 { 48u8 + v } else { 87u8 + v }
+}
+
+pub fn fourcc_decode(code: u32) -> str {
+    if code == 0u32 { return "0000" }
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    let shift: u32 = 0u32
+    while shift < 32u32 {
+        let b = ((code >> shift) & 0xFFu32).to_u8()
+        if b >= 0x20u8 && b <= 0x7Eu8 {
+            out.push_byte(b)
+        } else {
+            out.push_byte(63u8)
+        }
+        shift += 8u32
+    }
+    out.to_str() catch { std.Malformed { .. } => "????" }
+}
+
+priv fn needs_json_escape(s: str) -> bool {
+    let n = s.len()
+    let i: u64 = 0u64
+    while i < n {
+        let b = s.byte(i)
+        if b == 34u8 || b == 92u8 || b < 0x20u8 {
+            return true
+        }
+        i += 1u64
+    }
+    false
+}
+
+pub fn json_escape(s: str) -> str {
+    if !needs_json_escape(s) {
+        return s.clone()
+    }
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    let n = s.len()
+    let i: u64 = 0u64
+    while i < n {
+        let b = s.byte(i)
+        if b == 34u8 {
+            out.push_str("\\\"")
+        } else if b == 92u8 {
+            out.push_str("\\\\")
+        } else if b == 8u8 {
+            out.push_str("\\b")
+        } else if b == 12u8 {
+            out.push_str("\\f")
+        } else if b == 10u8 {
+            out.push_str("\\n")
+        } else if b == 13u8 {
+            out.push_str("\\r")
+        } else if b == 9u8 {
+            out.push_str("\\t")
+        } else if b < 0x20u8 {
+            out.push_str("\\u00")
+            out.push_byte(hex_nibble(b >> 4u8))
+            out.push_byte(hex_nibble(b))
+        } else {
+            out.push_byte(b)
+        }
+        i += 1u64
+    }
+    out.to_str() catch { std.Malformed { .. } => s.clone() }
+}
+
+pub fn json_str(s: str) -> str {
+    let esc = json_escape(s)
+    "\"$esc\""
+}
+
+pub fn json_bool(b: bool) -> str {
+    if b { "true" } else { "false" }
+}
+
+pub fn errno_name(code: i32) -> str {
+    if code == 0i32 { "OK" }
+    else if code == std.os.EPERM { "EPERM" }
+    else if code == std.os.ENOENT { "ENOENT" }
+    else if code == std.os.EIO { "EIO" }
+    else if code == std.os.EBADF { "EBADF" }
+    else if code == std.os.EAGAIN { "EAGAIN" }
+    else if code == std.os.ENOMEM { "ENOMEM" }
+    else if code == std.os.EACCES { "EACCES" }
+    else if code == 14i32 { "EFAULT" }
+    else if code == 19i32 { "ENODEV" }
+    else if code == std.os.EINVAL { "EINVAL" }
+    else if code == std.os.ENOTTY { "ENOTTY" }
+    else if code == std.os.ENOTSUP { "ENOTSUP" }
+    else { "ERRNO" }
+}
+
+pub fn format_flip_stats_json(ok: bool, err_code: i32, stats: FlipStats) -> str {
+    let err_field = if ok { "null" } else { json_str(errno_name(err_code)) }
+    "{\"passed\": ${json_bool(ok)}, \"errno\": $err_code, \"error\": $err_field, \"atomic_commits\": ${stats.atomic_commits}, \"async_flips\": ${stats.async_flips}, \"vblank_suppressed\": ${stats.vblank_suppressed}, \"scanout_exports\": ${stats.scanout_exports}, \"syncobj_fast_signals\": ${stats.syncobj_fast_signals}, \"fence_slab_hits\": ${stats.fence_slab_hits}}"
+}
+
+pub fn format_scanout_json(snap: ScanoutSnapshot) -> str {
+    let fc = fourcc_decode(snap.fourcc)
+    "{\"fb_id\": ${snap.fb_id}, \"gem_handle\": ${snap.gem_handle}, \"width\": ${snap.width}, \"height\": ${snap.height}, \"pitch\": ${snap.pitch}, \"fourcc\": ${json_str(fc)}, \"fourcc_raw\": ${json_str(hex_u64(snap.fourcc.to_u64()))}, \"modifier\": ${json_str(hex_u64(snap.modifier))}, \"hdr_eotf\": ${snap.hdr_eotf}, \"colorspace\": ${snap.colorspace}, \"flip_seq\": ${snap.flip_seq}, \"flip_ktime_ns\": ${snap.flip_ktime_ns}, \"timeline_point\": ${snap.timeline_point}}"
+}
+
+pub fn parse_cli_args(args: [str]) -> CliConfig fails { CliError } {
+    let dev_path = DEFAULT_DEV_PATH
+    let got_path = false
+    let no_export = false
+    let i: u64 = 0u64
+    while i < args.len() {
+        let a = args[i]
+        if a == "--no-export" {
+            no_export = true
+        } else if a.starts_with("-") {
+            fail .BadArgs { msg: "unknown flag: $a" }
+        } else if got_path {
+            fail .BadArgs { msg: "unexpected extra argument: $a" }
+        } else {
+            dev_path = a.clone()
+            got_path = true
+        }
+        i += 1u64
+    }
+    CliConfig { device_path: dev_path, no_export }
+}
+
+priv fn write_json(json: str) -> u8 needs { std.sys.Stdio } {
+    try {
+        std.sys.Stdio.write_out(json)?
+        std.sys.Stdio.write_out("\n")?
+        0u8
+    } catch {
+        std.sys.IoError { .. } => 1u8,
+    }
+}
+
+priv fn emit_error(dev_path: str, no_export: bool, stage: str, code: i32, msg: str) -> u8 needs { std.sys.Stdio } {
+    let json = """
+{
+  "device": ${json_str(dev_path)},
+  "no_export": ${json_bool(no_export)},
+  "all_passed": false,
+  "error": {
+    "stage": ${json_str(stage)},
+    "errno": $code,
+    "code": ${json_str(errno_name(code))},
+    "message": ${json_str(msg)}
+  },
+  "flip_stats": ${format_flip_stats_json(false, code, zero_flip_stats())},
+  "scanout": ${format_scanout_json(zero_snapshot())},
+  "export": {
+    "skipped": ${json_bool(no_export)},
+    "passed": false,
+    "errno": 0,
+    "error": null,
+    "dmabuf_fd": -1,
+    "fd_closed": false,
+    "flags": 0,
+    "timeline_point": 0,
+    "dmabuf_size_bytes": -1,
+    "fstat_size_bytes": -1,
+    "lseek_size_bytes": -1
+  }
+}
+"""
+    let _ = write_json(json)
+    1u8
+}
+
+priv fn open_device_ro(dev_path: str) -> i32 needs { DrmSys, std.os.Libc } fails { std.os.Errno } {
+    if dev_path == DEFAULT_DEV_PATH {
+        DrmSys.open_cstr(c"/dev/dri/card1", O_RDONLY)?
+    } else {
+        std.os.Libc.open(dev_path, O_RDONLY, 0u32)?
+    }
+}
+
+priv fn run_drm_cli(cfg: CliConfig) -> u8 needs { DrmSys, std.os.Libc, std.sys.Stdio } {
+    let dev_path = cfg.device_path
+    let fd = match try open_device_ro(dev_path) {
+        .Ok(f) => f,
+        .Err(std.os.Errno { code }) => {
+            return emit_error(dev_path, cfg.no_export, "open", code, "failed to open device read-only")
+        },
+    }
+
+    let stats_resp = FlipStatsResp {
+        stats: zero_flip_stats(),
+        scanout: zero_snapshot(),
+    }
+    let stats_err: i32 = 0i32
+    let stats_ok = match try DrmSys.ioctl_flip_stats(fd, DRM_IOCTL_NVIDIA_FORGE_FLIP_STATS, mut stats_resp) {
+        .Ok(_) => true,
+        .Err(std.os.Errno { code }) => {
+            stats_err = code
+            false
+        },
+    }
+
+    let exp_req = ScanoutExportReq {
+        dmabuf_fd: -1i32,
+        flags: 0u32,
+        timeline_point: 0u64,
+        snapshot: zero_snapshot(),
+    }
+    let exp_ok = false
+    let exp_err: i32 = 0i32
+    let fstat_size: i64 = -1i64
+    let lseek_size: i64 = -1i64
+    let dmabuf_size: i64 = -1i64
+    let fd_closed = false
+
+    if !cfg.no_export {
+        match try DrmSys.ioctl_scanout_export(fd, DRM_IOCTL_NVIDIA_FORGE_SCANOUT_EXPORT, mut exp_req) {
+            .Ok(_) => {
+                if exp_req.dmabuf_fd >= 0i32 {
+                    let dfd = exp_req.dmabuf_fd
+                    let st = std.sys.CStat { words: [0i64; 18] }
+                    let layout = std.sys.stat_layout()
+                    match try DrmSys.fstat(dfd, mut st) {
+                        .Ok(_) => {
+                            fstat_size = st.words[layout.size_at]
+                        },
+                        .Err(_) => {},
+                    }
+                    match try DrmSys.lseek(dfd, 0i64, SEEK_END) {
+                        .Ok(sz) => {
+                            lseek_size = sz
+                        },
+                        .Err(_) => {},
+                    }
+                    if lseek_size >= 0i64 {
+                        dmabuf_size = lseek_size
+                    } else if fstat_size >= 0i64 {
+                        dmabuf_size = fstat_size
+                    }
+                    let rc_close_dmabuf = DrmSys.close(dfd)
+                    fd_closed = rc_close_dmabuf == 0i32
+                    exp_ok = fd_closed
+                } else {
+                    exp_ok = false
+                }
+            },
+            .Err(std.os.Errno { code }) => {
+                exp_err = code
+                exp_ok = false
+            },
+        }
+    }
+
+    let _ = DrmSys.close(fd)
+
+    let snap_out = if stats_ok { stats_resp.scanout } else if exp_ok { exp_req.snapshot } else { zero_snapshot() }
+    let all_ok = stats_ok && (cfg.no_export || exp_ok)
+    let top_err = if all_ok {
+        "null"
+    } else if !stats_ok {
+        let msg = if stats_err == std.os.ENOTTY {
+            "DRM_IOCTL_NVIDIA_FORGE_FLIP_STATS unsupported (stock nvidia-drm?)"
+        } else {
+            "DRM_IOCTL_NVIDIA_FORGE_FLIP_STATS failed"
+        }
+        "{\"stage\": \"flip_stats\", \"errno\": $stats_err, \"code\": ${json_str(errno_name(stats_err))}, \"message\": ${json_str(msg)}}"
+    } else {
+        let msg = if exp_err == std.os.ENOTTY {
+            "DRM_IOCTL_NVIDIA_FORGE_SCANOUT_EXPORT unsupported (stock nvidia-drm?)"
+        } else {
+            "DRM_IOCTL_NVIDIA_FORGE_SCANOUT_EXPORT failed"
+        }
+        "{\"stage\": \"scanout_export\", \"errno\": $exp_err, \"code\": ${json_str(errno_name(exp_err))}, \"message\": ${json_str(msg)}}"
+    }
+    let exp_err_field = if cfg.no_export || exp_ok { "null" } else { json_str(errno_name(exp_err)) }
+
+    let json = """
+{
+  "device": ${json_str(dev_path)},
+  "no_export": ${json_bool(cfg.no_export)},
+  "all_passed": ${json_bool(all_ok)},
+  "error": $top_err,
+  "flip_stats": ${format_flip_stats_json(stats_ok, stats_err, stats_resp.stats)},
+  "scanout": ${format_scanout_json(snap_out)},
+  "export": {
+    "skipped": ${json_bool(cfg.no_export)},
+    "passed": ${json_bool(exp_ok)},
+    "errno": $exp_err,
+    "error": $exp_err_field,
+    "dmabuf_fd": ${exp_req.dmabuf_fd},
+    "fd_closed": ${json_bool(fd_closed)},
+    "flags": ${exp_req.flags},
+    "timeline_point": ${exp_req.timeline_point},
+    "dmabuf_size_bytes": $dmabuf_size,
+    "fstat_size_bytes": $fstat_size,
+    "lseek_size_bytes": $lseek_size
+  }
+}
+"""
+    let _ = write_json(json)
+    if all_ok { 0u8 } else { 1u8 }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, DrmSys, std.os.Libc } {
+        let args = std.os.args()
+        let cfg = match try parse_cli_args(args) {
+            .Ok(c) => c,
+            .Err(CliError.BadArgs { msg }) => {
+                return emit_error(DEFAULT_DEV_PATH, false, "args", std.os.EINVAL, msg)
+            },
+        }
+        run_drm_cli(cfg)
+    }
+}

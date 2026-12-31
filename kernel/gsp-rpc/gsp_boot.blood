@@ -1,0 +1,197 @@
+namespace forge_nv_gsp_rpc
+
+// Verified live GB202 values from repo DESIGN.md / LIVE-STATE.md:
+//   NV_PMC_BOOT_0  = 0x000000 -> 0x1b2000a1
+//   NV_PMC_BOOT_42 = 0x000A00 -> 0x1b2a1000 (arch_impl [28:20] = 0x1B2, stepping [19:16]=0xA, [15:12]=0x1)
+pub const GSP_REG_PMC_BOOT_0: u32 = 0x000000u32
+pub const GSP_REG_PMC_BOOT_42: u32 = 0x000A00u32
+pub const GSP_GB202_ARCH_IMPL: u32 = 0x1B2u32
+
+// wire-ref: open-gpu-kernel-modules dev_fb.h / dev_gsp.h / dev_falcon_v4.h
+// (not present in local /usr/src/nvidia-620.70.10 DKMS tree).
+// guess: register offsets and mailbox magic below are Ampere/Ada-era placeholders
+// for simulated GB202 tests; verify exact GB202 hwref before live silicon.
+pub const GSP_REG_WPR2_ADDR_LO: u32 = 0x1FA824u32
+pub const GSP_REG_WPR2_ADDR_HI: u32 = 0x1FA828u32
+pub const GSP_REG_FALCON_MAILBOX0: u32 = 0x110040u32
+pub const GSP_REG_FALCON_MAILBOX1: u32 = 0x110044u32
+pub const GSP_REG_FALCON_OS_READY: u32 = 0x110048u32
+pub const GSP_REG_FALCON_CPUCTL: u32 = 0x110100u32
+pub const GSP_REG_CPUCTL_STARTCPU: u32 = 0x2u32
+pub const GSP_MAILBOX_READY_MAGIC: u32 = 0x47535032u32
+
+pub const GSP_BOOT_POLL_LIMIT: u32 = 64u32
+
+pub const GSP_BOOT_OK: i32 = 0i32
+pub const GSP_BOOT_ERR_NOT_GB202: i32 = -30i32
+pub const GSP_BOOT_ERR_FW_EMPTY: i32 = -31i32
+pub const GSP_BOOT_ERR_WPR2: i32 = -32i32
+pub const GSP_BOOT_ERR_LIBOS: i32 = -33i32
+pub const GSP_BOOT_ERR_TIMEOUT: i32 = -34i32
+pub const GSP_BOOT_ERR_CMDQ: i32 = -35i32
+pub const GSP_BOOT_ERR_INIT_DONE: i32 = -36i32
+pub const GSP_BOOT_ERR_STATE: i32 = -37i32
+
+pub service GspHwBus {
+    fn r32(offset: u32) -> u32
+    fn w32(offset: u32, val: u32)
+    fn fence_mb()
+}
+
+@repr(C)
+@derive(Eq)
+pub struct GspBootContext {
+    pub status_tag: u32,
+    pub fault_code: u32,
+    pub boot0_raw: u32,
+    pub boot42_raw: u32,
+    pub rev_major: u32,
+    pub rev_minor: u32,
+    pub is_gb202: u32,
+    pub init_done_seq: u32,
+    pub steps_taken: u32,
+    pub _pad: u32,
+    pub wpr2: GspWpr2Layout,
+}
+
+pub fn gsp_boot_context_new() -> GspBootContext {
+    GspBootContext {
+        status_tag: GSP_FW_UNLOADED,
+        fault_code: 0u32,
+        boot0_raw: 0u32,
+        boot42_raw: 0u32,
+        rev_major: 0u32,
+        rev_minor: 0u32,
+        is_gb202: 0u32,
+        init_done_seq: 0u32,
+        steps_taken: 0u32,
+        _pad: 0u32,
+        wpr2: wpr2_empty(),
+    }
+}
+
+priv fn gsp_decode_gb202_stepping(boot42: u32) -> (u32, u32, u32) {
+    let arch_impl = (boot42 >> 20u32) & 0x1FFu32
+    let rev_major = (boot42 >> 16u32) & 0xFu32
+    let rev_minor = (boot42 >> 12u32) & 0xFu32
+    let is_gb202 = if arch_impl == GSP_GB202_ARCH_IMPL { 1u32 } else { 0u32 }
+    (is_gb202, rev_major, rev_minor)
+}
+
+@overflow(wrap)
+pub fn gsp_boot_step(mut ctx: GspBootContext, event: u32) -> i32 {
+    let cur = gsp_fw_status_decode(ctx.status_tag, ctx.fault_code)
+    let nxt = gsp_fw_status_next(cur, event)
+    ctx.status_tag = gsp_fw_status_tag(nxt)
+    ctx.fault_code = gsp_fw_status_fault_code(nxt)
+    ctx.steps_taken = ctx.steps_taken + 1u32
+    if ctx.status_tag == GSP_FW_FAULT { GSP_BOOT_ERR_STATE } else { GSP_BOOT_OK }
+}
+
+priv fn mark_fault(mut ctx: GspBootContext, code: u32, ret: i32) -> i32 {
+    ctx.status_tag = GSP_FW_FAULT
+    ctx.fault_code = code
+    ret
+}
+
+// Execute the full single-GPU GB202 GSP bootstrap handshake against GspHwBus.
+// Caller supplies init_args_pa (4 KiB-aligned sysmem PA), ring PAs, and command/event queues.
+priv fn gsp_boot_sequence(
+    mut ctx: GspBootContext,
+    fb_size: u64,
+    elf_size: u64,
+    boot_size: u64,
+    heap_size: u64,
+    init_args_pa: u64,
+    cmdq_pa: u64,
+    msgq_pa: u64,
+    log_pa: u64,
+    mut cmdq: GspSpscRing,
+    mut msgq: GspSpscRing,
+) -> i32 needs { GspHwBus } {
+    // Step 1: Identify silicon via BOOT_0 / BOOT_42.
+    let b0 = GspHwBus.r32(GSP_REG_PMC_BOOT_0)
+    let b42 = GspHwBus.r32(GSP_REG_PMC_BOOT_42)
+    let (is_gb, rev_maj, rev_min) = gsp_decode_gb202_stepping(b42)
+    ctx.boot0_raw = b0
+    ctx.boot42_raw = b42
+    ctx.is_gb202 = is_gb
+    ctx.rev_major = rev_maj
+    ctx.rev_minor = rev_min
+    if is_gb == 0u32 {
+        return mark_fault(mut ctx, 0xB001u32, GSP_BOOT_ERR_NOT_GB202)
+    }
+
+    // Step 2: Firmware metadata parsed.
+    if elf_size == 0u64 || boot_size == 0u64 {
+        return mark_fault(mut ctx, 0xB002u32, GSP_BOOT_ERR_FW_EMPTY)
+    }
+    if gsp_boot_step(mut ctx, GSP_EV_PARSE_FW) != GSP_BOOT_OK {
+        return GSP_BOOT_ERR_STATE
+    }
+
+    // Step 3: Compute and program WPR2 carveout.
+    let (wpr_rc, layout) = wpr2_compute(fb_size, elf_size, boot_size, heap_size, WPR2_DEFAULT_TOP_RESERVE)
+    if wpr_rc != WPR2_OK {
+        return mark_fault(mut ctx, 0xB003u32, GSP_BOOT_ERR_WPR2)
+    }
+    ctx.wpr2 = layout
+    GspHwBus.w32(GSP_REG_WPR2_ADDR_LO, wpr2_lo_reg(layout.heap_addr))
+    GspHwBus.w32(GSP_REG_WPR2_ADDR_HI, wpr2_hi_reg(layout.wpr_end))
+    GspHwBus.fence_mb()
+    if gsp_boot_step(mut ctx, GSP_EV_CONFIG_WPR2) != GSP_BOOT_OK {
+        return GSP_BOOT_ERR_STATE
+    }
+
+    // Step 4: Build & validate libos init args, program Falcon mailboxes, start CPU.
+    let (lib_rc, args) = libos_build_init_args(layout, cmdq_pa, msgq_pa, 65536u64, log_pa, 65536u64)
+    if lib_rc != LIBOS_OK || libos_validate_init_args(args) != LIBOS_OK {
+        return mark_fault(mut ctx, 0xB004u32, GSP_BOOT_ERR_LIBOS)
+    }
+    let pa_lo = (init_args_pa & 0xFFFFFFFFu64).to_u32()
+    let pa_hi = ((init_args_pa >> 32u64) & 0xFFFFFFFFu64).to_u32()
+    GspHwBus.w32(GSP_REG_FALCON_MAILBOX0, pa_lo)
+    GspHwBus.w32(GSP_REG_FALCON_MAILBOX1, pa_hi)
+    GspHwBus.fence_mb()
+    GspHwBus.w32(GSP_REG_FALCON_CPUCTL, GSP_REG_CPUCTL_STARTCPU)
+    GspHwBus.fence_mb()
+    if gsp_boot_step(mut ctx, GSP_EV_BOOT_FALCON) != GSP_BOOT_OK {
+        return GSP_BOOT_ERR_STATE
+    }
+
+    // Step 5: Bounded poll for Falcon OS ready token.
+    let ready = false
+    let polls: u32 = 0u32
+    while polls < GSP_BOOT_POLL_LIMIT {
+        if GspHwBus.r32(GSP_REG_FALCON_OS_READY) == GSP_MAILBOX_READY_MAGIC {
+            ready = true
+            polls = GSP_BOOT_POLL_LIMIT
+        } else {
+            polls = polls + 1u32
+        }
+    }
+    if !ready {
+        return mark_fault(mut ctx, 0xB005u32, GSP_BOOT_ERR_TIMEOUT)
+    }
+
+    // Step 6: Enqueue initial host RPC commands (SetSystemInfo, GetStaticInfo).
+    let rc1 = gsp_ring_push(mut cmdq, GSP_OP_SET_SYSTEM_INFO, GSP_RPC_FLAG_NONE, b0, b42)
+    let rc2 = gsp_ring_push(mut cmdq, GSP_OP_GET_STATIC_INFO, GSP_RPC_FLAG_EXPECT_REPLY, rev_maj, rev_min)
+    if rc1 != GSP_RPC_OK || rc2 != GSP_RPC_OK {
+        return mark_fault(mut ctx, 0xB006u32, GSP_BOOT_ERR_CMDQ)
+    }
+
+    // Step 7: Pop and verify GspInitDone event from msgq.
+    let (pop_rc, ev_slot) = gsp_ring_pop(mut msgq)
+    if pop_rc != GSP_RPC_OK || ev_slot.hdr.function != GSP_OP_GSP_INIT_DONE {
+        return mark_fault(mut ctx, 0xB007u32, GSP_BOOT_ERR_INIT_DONE)
+    }
+    ctx.init_done_seq = ev_slot.hdr.seq_num
+    if gsp_boot_step(mut ctx, GSP_EV_INIT_DONE) != GSP_BOOT_OK {
+        return GSP_BOOT_ERR_STATE
+    }
+    if gsp_boot_step(mut ctx, GSP_EV_MARK_READY) != GSP_BOOT_OK {
+        return GSP_BOOT_ERR_STATE
+    }
+    GSP_BOOT_OK
+}

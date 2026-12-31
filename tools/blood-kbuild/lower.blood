@@ -201,7 +201,8 @@ priv fn is_main_define(line: str) -> bool {
 
 priv fn normalize_define_align(line: str) -> str {
     if !line.starts_with("define ") { return line.clone() }
-    let out = line.replace("align 64 ", "align 16 ")
+    let out = if line.contains("@blood$$std.") { line.replace("define hidden ", "define internal ") } else { line.clone() }
+    out = out.replace("align 64 ", "align 16 ")
     out = out.replace("align 32 ", "align 16 ")
     if out.contains(" #1 {") { out = out.replace(" #1 {", " #0 {") }
     if !out.contains(" #0 {") && out.ends_with(" {") {

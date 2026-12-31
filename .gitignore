@@ -19,3 +19,11 @@ build/
 *.mod.c
 Module.symvers
 modules.order
+*.so
+conftest/
+nv-kernel.o
+nv-modeset-kernel.o
+baseline/runs/stage2a/*/*.csv
+baseline/runs/stage2a/*/*/*.csv
+bench/.approved
+kernel/nv-stubs/symbols.json

@@ -1,0 +1,265 @@
+namespace forge_nv_gsp_rpc
+
+// wire-ref: open-gpu-kernel-modules libos_init_args.h (not present in local /usr/src/nvidia-620.70.10 DKMS tree).
+// guess: clean-room descriptor layout for Stage 2B state & validation tests; not claimed byte-identical to 620.70.10.
+
+pub const LIBOS_INIT_ARGS_VERSION: u32 = 1u32
+
+pub const LIBOS_MEM_NONE: u32 = 0u32
+pub const LIBOS_MEM_ELF: u32 = 1u32
+pub const LIBOS_MEM_BOOT: u32 = 2u32
+pub const LIBOS_MEM_HEAP: u32 = 3u32
+pub const LIBOS_MEM_LOG_INIT: u32 = 4u32
+pub const LIBOS_MEM_LOG_RM: u32 = 5u32
+pub const LIBOS_MEM_LOG_INTR: u32 = 6u32
+pub const LIBOS_MEM_CMDQ: u32 = 7u32
+pub const LIBOS_MEM_MSGQ: u32 = 8u32
+
+pub const LIBOS_LOC_SYSMEM: u32 = 0u32
+pub const LIBOS_LOC_FB: u32 = 1u32
+
+pub const GSP_FW_UNLOADED: u32 = 0u32
+pub const GSP_FW_PARSED: u32 = 1u32
+pub const GSP_FW_WPR2_CONFIGURED: u32 = 2u32
+pub const GSP_FW_FALCON_BOOTED: u32 = 3u32
+pub const GSP_FW_INIT_DONE: u32 = 4u32
+pub const GSP_FW_READY: u32 = 5u32
+pub const GSP_FW_FAULT: u32 = 6u32
+
+pub const GSP_EV_PARSE_FW: u32 = 1u32
+pub const GSP_EV_CONFIG_WPR2: u32 = 2u32
+pub const GSP_EV_BOOT_FALCON: u32 = 3u32
+pub const GSP_EV_INIT_DONE: u32 = 4u32
+pub const GSP_EV_MARK_READY: u32 = 5u32
+pub const GSP_EV_RESET: u32 = 6u32
+pub const GSP_EV_FAULT: u32 = 7u32
+
+pub const LIBOS_OK: i32 = 0i32
+pub const LIBOS_ERR_INVALID_WPR2: i32 = -10i32
+pub const LIBOS_ERR_BAD_PA: i32 = -11i32
+pub const LIBOS_ERR_BAD_SIZE: i32 = -12i32
+pub const LIBOS_ERR_BAD_REGIONS: i32 = -13i32
+pub const LIBOS_ERR_OVERFLOW: i32 = -14i32
+
+@derive(Copy, Eq)
+pub enum GspFwStatus {
+    Unloaded,
+    FirmwareParsed,
+    Wpr2Configured,
+    FalconBooted,
+    InitDone,
+    Ready,
+    Fault { code: u32 },
+}
+
+pub fn gsp_fw_status_tag(s: GspFwStatus) -> u32 {
+    match s {
+        .Unloaded => GSP_FW_UNLOADED,
+        .FirmwareParsed => GSP_FW_PARSED,
+        .Wpr2Configured => GSP_FW_WPR2_CONFIGURED,
+        .FalconBooted => GSP_FW_FALCON_BOOTED,
+        .InitDone => GSP_FW_INIT_DONE,
+        .Ready => GSP_FW_READY,
+        .Fault { .. } => GSP_FW_FAULT,
+    }
+}
+
+pub fn gsp_fw_status_fault_code(s: GspFwStatus) -> u32 {
+    match s {
+        .Fault { code } => code,
+        _ => 0u32,
+    }
+}
+
+pub fn gsp_fw_status_decode(tag: u32, fault_code: u32) -> GspFwStatus {
+    if tag == GSP_FW_UNLOADED { .Unloaded }
+    else if tag == GSP_FW_PARSED { .FirmwareParsed }
+    else if tag == GSP_FW_WPR2_CONFIGURED { .Wpr2Configured }
+    else if tag == GSP_FW_FALCON_BOOTED { .FalconBooted }
+    else if tag == GSP_FW_INIT_DONE { .InitDone }
+    else if tag == GSP_FW_READY { .Ready }
+    else { .Fault { code: fault_code } }
+}
+
+pub fn gsp_fw_status_next(cur: GspFwStatus, event: u32) -> GspFwStatus {
+    if event == GSP_EV_RESET {
+        return .Unloaded
+    }
+    if event == GSP_EV_FAULT {
+        return .Fault { code: 0xE001u32 }
+    }
+    match cur {
+        .Unloaded => {
+            if event == GSP_EV_PARSE_FW { .FirmwareParsed }
+            else { .Fault { code: 0xE100u32 + event } }
+        },
+        .FirmwareParsed => {
+            if event == GSP_EV_CONFIG_WPR2 { .Wpr2Configured }
+            else { .Fault { code: 0xE200u32 + event } }
+        },
+        .Wpr2Configured => {
+            if event == GSP_EV_BOOT_FALCON { .FalconBooted }
+            else { .Fault { code: 0xE300u32 + event } }
+        },
+        .FalconBooted => {
+            if event == GSP_EV_INIT_DONE { .InitDone }
+            else { .Fault { code: 0xE400u32 + event } }
+        },
+        .InitDone => {
+            if event == GSP_EV_MARK_READY { .Ready }
+            else { .Fault { code: 0xE500u32 + event } }
+        },
+        .Ready => {
+            .Fault { code: 0xE600u32 + event }
+        },
+        .Fault { code } => {
+            .Fault { code }
+        },
+    }
+}
+
+@repr(C)
+@derive(Copy, Eq)
+pub struct LibosMemoryRegion {
+    pub kind: u32,
+    pub loc: u32,
+    pub pa: u64,
+    pub size: u64,
+    pub va: u64,
+}
+
+priv fn libos_region_empty() -> LibosMemoryRegion {
+    LibosMemoryRegion {
+        kind: LIBOS_MEM_NONE,
+        loc: LIBOS_LOC_SYSMEM,
+        pa: 0u64,
+        size: 0u64,
+        va: 0u64,
+    }
+}
+
+@repr(C)
+@derive(Eq)
+pub struct GspInitArgs {
+    pub version: u32,
+    pub status_tag: u32,
+    pub num_regions: u32,
+    pub fault_code: u32,
+    pub cmdq_pa: u64,
+    pub cmdq_size: u64,
+    pub msgq_pa: u64,
+    pub msgq_size: u64,
+    pub log_init_pa: u64,
+    pub log_rm_pa: u64,
+    pub log_intr_pa: u64,
+    pub log_size: u64,
+    pub regions: [LibosMemoryRegion; 8],
+}
+
+priv fn libos_init_args_empty() -> GspInitArgs {
+    GspInitArgs {
+        version: 0u32,
+        status_tag: GSP_FW_UNLOADED,
+        num_regions: 0u32,
+        fault_code: 0u32,
+        cmdq_pa: 0u64,
+        cmdq_size: 0u64,
+        msgq_pa: 0u64,
+        msgq_size: 0u64,
+        log_init_pa: 0u64,
+        log_rm_pa: 0u64,
+        log_intr_pa: 0u64,
+        log_size: 0u64,
+        regions: [libos_region_empty(); 8],
+    }
+}
+
+priv fn libos_build_init_args(
+    layout: GspWpr2Layout,
+    cmdq_pa: u64,
+    msgq_pa: u64,
+    ring_bytes: u64,
+    log_base_pa: u64,
+    log_each_bytes: u64,
+) -> (i32, GspInitArgs) {
+    let empty = libos_init_args_empty()
+    if wpr2_validate(layout) != WPR2_OK {
+        return (LIBOS_ERR_INVALID_WPR2, empty)
+    }
+    if cmdq_pa == 0u64 || msgq_pa == 0u64 || log_base_pa == 0u64 {
+        return (LIBOS_ERR_BAD_PA, empty)
+    }
+    if ring_bytes < 4096u64 || log_each_bytes < 4096u64 {
+        return (LIBOS_ERR_BAD_SIZE, empty)
+    }
+    if !is_aligned(cmdq_pa, 4096u64) || !is_aligned(msgq_pa, 4096u64) || !is_aligned(log_base_pa, 4096u64) {
+        return (LIBOS_ERR_BAD_PA, empty)
+    }
+    if !is_aligned(ring_bytes, 4096u64) || !is_aligned(log_each_bytes, 4096u64) {
+        return (LIBOS_ERR_BAD_SIZE, empty)
+    }
+
+    let (ok1, log_rm_pa) = checked_add_u64(log_base_pa, log_each_bytes)
+    if !ok1 { return (LIBOS_ERR_OVERFLOW, empty) }
+    let (ok2, log_intr_pa) = checked_add_u64(log_rm_pa, log_each_bytes)
+    if !ok2 { return (LIBOS_ERR_OVERFLOW, empty) }
+    let (ok3, _log_end) = checked_add_u64(log_intr_pa, log_each_bytes)
+    if !ok3 { return (LIBOS_ERR_OVERFLOW, empty) }
+
+    let regs: [LibosMemoryRegion; 8] = [
+        LibosMemoryRegion { kind: LIBOS_MEM_ELF,      loc: LIBOS_LOC_FB,     pa: layout.elf_addr,  size: layout.elf_size,  va: 0x00100000u64 },
+        LibosMemoryRegion { kind: LIBOS_MEM_BOOT,     loc: LIBOS_LOC_FB,     pa: layout.boot_addr, size: layout.boot_size, va: 0x02000000u64 },
+        LibosMemoryRegion { kind: LIBOS_MEM_HEAP,     loc: LIBOS_LOC_FB,     pa: layout.heap_addr, size: layout.heap_size, va: 0x10000000u64 },
+        LibosMemoryRegion { kind: LIBOS_MEM_LOG_INIT, loc: LIBOS_LOC_SYSMEM, pa: log_base_pa,      size: log_each_bytes,   va: 0x20000000u64 },
+        LibosMemoryRegion { kind: LIBOS_MEM_LOG_RM,   loc: LIBOS_LOC_SYSMEM, pa: log_rm_pa,        size: log_each_bytes,   va: 0x20100000u64 },
+        LibosMemoryRegion { kind: LIBOS_MEM_LOG_INTR, loc: LIBOS_LOC_SYSMEM, pa: log_intr_pa,      size: log_each_bytes,   va: 0x20200000u64 },
+        LibosMemoryRegion { kind: LIBOS_MEM_CMDQ,     loc: LIBOS_LOC_SYSMEM, pa: cmdq_pa,          size: ring_bytes,       va: 0x21000000u64 },
+        LibosMemoryRegion { kind: LIBOS_MEM_MSGQ,     loc: LIBOS_LOC_SYSMEM, pa: msgq_pa,          size: ring_bytes,       va: 0x22000000u64 },
+    ]
+
+    let args = GspInitArgs {
+        version: LIBOS_INIT_ARGS_VERSION,
+        status_tag: GSP_FW_WPR2_CONFIGURED,
+        num_regions: 8u32,
+        fault_code: 0u32,
+        cmdq_pa,
+        cmdq_size: ring_bytes,
+        msgq_pa,
+        msgq_size: ring_bytes,
+        log_init_pa: log_base_pa,
+        log_rm_pa,
+        log_intr_pa,
+        log_size: log_each_bytes,
+        regions: regs,
+    }
+    let vr = libos_validate_init_args(args)
+    if vr != LIBOS_OK { (vr, empty) } else { (LIBOS_OK, args) }
+}
+
+priv fn libos_validate_init_args(args: GspInitArgs) -> i32 {
+    if args.version != LIBOS_INIT_ARGS_VERSION {
+        return LIBOS_ERR_BAD_REGIONS
+    }
+    if args.num_regions == 0u32 || args.num_regions > 8u32 {
+        return LIBOS_ERR_BAD_REGIONS
+    }
+    if args.cmdq_pa == 0u64 || args.msgq_pa == 0u64 || args.log_init_pa == 0u64 {
+        return LIBOS_ERR_BAD_PA
+    }
+    if args.cmdq_size < 4096u64 || args.msgq_size < 4096u64 || args.log_size < 4096u64 {
+        return LIBOS_ERR_BAD_SIZE
+    }
+    let i: u32 = 0u32
+    while i < args.num_regions {
+        let r = args.regions[i.to_u64()]
+        if r.kind == LIBOS_MEM_NONE || r.pa == 0u64 || r.size == 0u64 {
+            return LIBOS_ERR_BAD_REGIONS
+        }
+        let (ok, _end) = checked_add_u64(r.pa, r.size)
+        if !ok {
+            return LIBOS_ERR_OVERFLOW
+        }
+        i = i + 1u32
+    }
+    LIBOS_OK
+}

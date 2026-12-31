@@ -1,0 +1,61 @@
+namespace forge_nv_gsp_rpc
+
+@c_fn("forge_nv_gsp_wpr2_compute", signal_safe: true)
+pub fn gsp_entry_wpr2_compute(
+    fb_size: u64,
+    elf_size: u64,
+    boot_size: u64,
+    heap_size: u64,
+    top_reserve: u64,
+    mut out: GspWpr2Layout,
+) -> i32 {
+    let (rc, layout) = wpr2_compute(fb_size, elf_size, boot_size, heap_size, top_reserve)
+    out = layout
+    rc
+}
+
+@c_fn("forge_nv_gsp_checksum", signal_safe: true)
+pub fn gsp_entry_checksum(hdr: MsgqElementHeader, p0: u32, p1: u32) -> u32 {
+    gsp_rpc_checksum_hdr(hdr, p0, p1)
+}
+
+@c_fn("forge_nv_gsp_boot_step", signal_safe: true)
+pub fn gsp_entry_boot_step(mut ctx: GspBootContext, event: u32) -> i32 {
+    gsp_boot_step(mut ctx, event)
+}
+
+@c_fn("forge_nv_gsp_cmdq_push_hdr", signal_safe: true)
+pub fn gsp_entry_cmdq_push_hdr(mut ring: GspSpscRing, hdr: MsgqElementHeader) -> i32 {
+    gsp_cmdq_push_hdr(mut ring, hdr)
+}
+
+priv shareable extern service CoreSym {
+    @c_symbol("forge_nv_gsp_wpr2_compute")
+    fn wpr2_compute_sym() -> std.ffi.CFn<fn(u64, u64, u64, u64, u64, mut GspWpr2Layout) -> i32>
+    @c_symbol("forge_nv_gsp_checksum")
+    fn checksum_sym() -> std.ffi.CFn<fn(MsgqElementHeader, u32, u32) -> u32>
+    @c_symbol("forge_nv_gsp_boot_step")
+    fn boot_step_sym() -> std.ffi.CFn<fn(mut GspBootContext, u32) -> i32>
+    @c_symbol("forge_nv_gsp_cmdq_push_hdr")
+    fn cmdq_push_hdr_sym() -> std.ffi.CFn<fn(mut GspSpscRing, MsgqElementHeader) -> i32>
+}
+
+pub fn main() -> u8 {
+    provide { CoreSym } {
+        let _f0 = CoreSym.wpr2_compute_sym()
+        let _f1 = CoreSym.checksum_sym()
+        let _f2 = CoreSym.boot_step_sym()
+        let _f3 = CoreSym.cmdq_push_hdr_sym()
+        let (rc, _wpr) = wpr2_compute(
+            GB202_FB_SIZE_BYTES,
+            18874368u64,
+            WPR2_DEFAULT_BOOT_SIZE,
+            WPR2_DEFAULT_HEAP_SIZE,
+            WPR2_DEFAULT_TOP_RESERVE,
+        )
+        let ctx = gsp_boot_context_new()
+        let ring = gsp_ring_init()
+        let op_ok = gsp_opcode_encode(.GspInitDone) == GSP_OP_GSP_INIT_DONE
+        if rc == WPR2_OK && ctx.status_tag == GSP_FW_UNLOADED && gsp_ring_len(ring) == 0u32 && op_ok { 0u8 } else { 1u8 }
+    }
+}

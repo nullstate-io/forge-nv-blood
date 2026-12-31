@@ -1,0 +1,429 @@
+namespace forge_nv_vram_fifo
+
+// Clean-room deterministic zero-alloc buddy/order allocator for GB202 GDDR7.
+// Base granule: 64 KiB (order 0). Orders 0..16 cover 64 KiB up to 4 GiB.
+// Default GB202 capacity: 32,607 MiB = 521,712 granules of 64 KiB.
+
+pub const VRAM_GRANULE_SHIFT: u64 = 16u64
+pub const VRAM_GRANULE_BYTES: u64 = 65536u64
+pub const VRAM_MAX_ORDER: u32 = 16u32
+pub const VRAM_NUM_ORDERS: u32 = 17u32
+pub const VRAM_GB202_TOTAL_MIB: u64 = 32607u64
+pub const VRAM_GB202_TOTAL_BYTES: u64 = 32607u64 * 1024u64 * 1024u64
+
+pub const VRAM_MAX_BLOCKS: u32 = 512u32
+pub const VRAM_NONE: u32 = 0xFFFFu32
+pub const VRAM_INVALID_ADDR: u64 = 0xFFFF_FFFF_FFFF_FFFFu64
+
+// Block metadata packing in block_meta[i]:
+//   bits [7:0]   = order (0..16)
+//   bits [15:8]  = state (0 = unused, 1 = free, 2 = allocated)
+//   bits [31:16] = free-list next index (0xFFFF = end of list)
+pub const VRAM_BLK_UNUSED: u32 = 0u32
+pub const VRAM_BLK_FREE: u32 = 1u32
+pub const VRAM_BLK_ALLOC: u32 = 2u32
+
+// Return codes (Linux negative errno convention, no fails/heap).
+pub const VRAM_OK: i32 = 0i32
+pub const VRAM_ERR_ENOENT: i32 = -2i32
+pub const VRAM_ERR_ENOMEM: i32 = -12i32
+pub const VRAM_ERR_DOUBLE_FREE: i32 = -16i32
+pub const VRAM_ERR_EINVAL: i32 = -22i32
+pub const VRAM_ERR_ENOSPC: i32 = -28i32
+
+@repr(C)
+@derive(Eq)
+pub struct VramStats {
+    pub total_bytes: u64,
+    pub free_bytes: u64,
+    pub used_bytes: u64,
+    pub largest_free_bytes: u64,
+    pub total_granules: u32,
+    pub free_granules: u32,
+    pub free_block_count: u32,
+    pub alloc_count: u32,
+    pub peak_alloc_count: u32,
+    pub split_count: u32,
+    pub coalesce_count: u32,
+    pub double_free_rejected: u32,
+    pub exhaust_rejected: u32,
+    pub bad_arg_rejected: u32,
+    pub frag_permille: u32,
+    pub max_free_order: u32,
+}
+
+@repr(C)
+@derive(Eq)
+pub struct VramBuddy {
+    pub base_phys_addr: u64,
+    pub total_bytes: u64,
+    pub total_granules: u32,
+    pub free_granules: u32,
+    pub alloc_count: u32,
+    pub peak_alloc_count: u32,
+    pub free_block_count: u32,
+    pub split_count: u32,
+    pub coalesce_count: u32,
+    pub double_free_rejected: u32,
+    pub exhaust_rejected: u32,
+    pub bad_arg_rejected: u32,
+    pub unused_head: u32,
+    pub _pad: u32,
+    pub free_heads: [u32; 17],
+    pub free_counts: [u32; 17],
+    pub block_base: [u32; 512],
+    pub block_meta: [u32; 512],
+}
+
+priv fn pack_meta(order: u32, state: u32, next_idx: u32) -> u32 {
+    (order & 0xFFu32) | ((state & 0xFFu32) << 8u32) | ((next_idx & 0xFFFFu32) << 16u32)
+}
+
+priv fn meta_order(m: u32) -> u32 {
+    m & 0xFFu32
+}
+
+priv fn meta_state(m: u32) -> u32 {
+    (m >> 8u32) & 0xFFu32
+}
+
+priv fn meta_next(m: u32) -> u32 {
+    (m >> 16u32) & 0xFFFFu32
+}
+
+priv fn order_granules(order: u32) -> u32 {
+    1u32 << order
+}
+
+priv fn vram_order_bytes(order: u32) -> u64 {
+    if order > VRAM_MAX_ORDER { return 0u64 }
+    VRAM_GRANULE_BYTES << order.to_u64()
+}
+
+priv fn vram_buddy_empty() -> VramBuddy {
+    VramBuddy {
+        base_phys_addr: 0u64,
+        total_bytes: 0u64,
+        total_granules: 0u32,
+        free_granules: 0u32,
+        alloc_count: 0u32,
+        peak_alloc_count: 0u32,
+        free_block_count: 0u32,
+        split_count: 0u32,
+        coalesce_count: 0u32,
+        double_free_rejected: 0u32,
+        exhaust_rejected: 0u32,
+        bad_arg_rejected: 0u32,
+        unused_head: VRAM_NONE,
+        _pad: 0u32,
+        free_heads: [VRAM_NONE; 17],
+        free_counts: [0u32; 17],
+        block_base: [0u32; 512],
+        block_meta: [0u32; 512],
+    }
+}
+
+priv fn slot_take(mut b: VramBuddy) -> u32 {
+    let idx = b.unused_head
+    if idx == VRAM_NONE {
+        return VRAM_NONE
+    }
+    b.unused_head = meta_next(b.block_meta[idx.to_u64()])
+    b.block_base[idx.to_u64()] = 0u32
+    b.block_meta[idx.to_u64()] = pack_meta(0u32, VRAM_BLK_UNUSED, VRAM_NONE)
+    idx
+}
+
+priv fn slot_put(mut b: VramBuddy, idx: u32) {
+    b.block_base[idx.to_u64()] = 0u32
+    b.block_meta[idx.to_u64()] = pack_meta(0u32, VRAM_BLK_UNUSED, b.unused_head)
+    b.unused_head = idx
+}
+
+priv fn freelist_push(mut b: VramBuddy, idx: u32, order: u32, base: u32) {
+    let head = b.free_heads[order.to_u64()]
+    b.block_base[idx.to_u64()] = base
+    b.block_meta[idx.to_u64()] = pack_meta(order, VRAM_BLK_FREE, head)
+    b.free_heads[order.to_u64()] = idx
+    b.free_counts[order.to_u64()] = b.free_counts[order.to_u64()] + 1u32
+    b.free_block_count = b.free_block_count + 1u32
+}
+
+priv fn freelist_pop(mut b: VramBuddy, order: u32) -> u32 {
+    let head = b.free_heads[order.to_u64()]
+    if head == VRAM_NONE {
+        return VRAM_NONE
+    }
+    let next_idx = meta_next(b.block_meta[head.to_u64()])
+    b.free_heads[order.to_u64()] = next_idx
+    b.free_counts[order.to_u64()] = b.free_counts[order.to_u64()] - 1u32
+    b.free_block_count = b.free_block_count - 1u32
+    b.block_meta[head.to_u64()] = pack_meta(order, VRAM_BLK_ALLOC, VRAM_NONE)
+    head
+}
+
+priv fn freelist_remove_specific(mut b: VramBuddy, order: u32, target_base: u32) -> u32 {
+    let prev = VRAM_NONE
+    let cur = b.free_heads[order.to_u64()]
+    while cur != VRAM_NONE {
+        let next_idx = meta_next(b.block_meta[cur.to_u64()])
+        if b.block_base[cur.to_u64()] == target_base {
+            if prev == VRAM_NONE {
+                b.free_heads[order.to_u64()] = next_idx
+            } else {
+                let pm = b.block_meta[prev.to_u64()]
+                b.block_meta[prev.to_u64()] = pack_meta(meta_order(pm), meta_state(pm), next_idx)
+            }
+            b.free_counts[order.to_u64()] = b.free_counts[order.to_u64()] - 1u32
+            b.free_block_count = b.free_block_count - 1u32
+            return cur
+        }
+        prev = cur
+        cur = next_idx
+    }
+    VRAM_NONE
+}
+
+priv fn max_aligned_order(cur: u32, remaining: u32) -> u32 {
+    let best: u32 = 0u32
+    let o: u32 = 1u32
+    while o <= VRAM_MAX_ORDER {
+        let span = order_granules(o)
+        if span <= remaining && (cur & (span - 1u32)) == 0u32 {
+            best = o
+        } else {
+            break
+        }
+        o = o + 1u32
+    }
+    best
+}
+
+pub fn vram_init(mut b: VramBuddy, base_phys_addr: u64, total_bytes: u64) -> i32 {
+    if total_bytes < VRAM_GRANULE_BYTES {
+        b.bad_arg_rejected = b.bad_arg_rejected + 1u32
+        return VRAM_ERR_EINVAL
+    }
+    if (base_phys_addr & (VRAM_GRANULE_BYTES - 1u64)) != 0u64 {
+        b.bad_arg_rejected = b.bad_arg_rejected + 1u32
+        return VRAM_ERR_EINVAL
+    }
+    let granules_u64 = total_bytes >> VRAM_GRANULE_SHIFT
+    if granules_u64 > 0x7FFF_FFFFu64 {
+        b.bad_arg_rejected = b.bad_arg_rejected + 1u32
+        return VRAM_ERR_EINVAL
+    }
+
+    b.base_phys_addr = base_phys_addr
+    b.total_bytes = granules_u64 << VRAM_GRANULE_SHIFT
+    b.total_granules = granules_u64.to_u32()
+    b.free_granules = 0u32
+    b.alloc_count = 0u32
+    b.peak_alloc_count = 0u32
+    b.free_block_count = 0u32
+    b.split_count = 0u32
+    b.coalesce_count = 0u32
+    b.double_free_rejected = 0u32
+    b.exhaust_rejected = 0u32
+    b.bad_arg_rejected = 0u32
+
+    let o: u32 = 0u32
+    while o < VRAM_NUM_ORDERS {
+        b.free_heads[o.to_u64()] = VRAM_NONE
+        b.free_counts[o.to_u64()] = 0u32
+        o = o + 1u32
+    }
+
+    // Build intrusive free-slot stack in reverse so slot 0 pops first.
+    let i: u32 = 0u32
+    while i < VRAM_MAX_BLOCKS {
+        b.block_base[i.to_u64()] = 0u32
+        let nxt = if i + 1u32 < VRAM_MAX_BLOCKS { i + 1u32 } else { VRAM_NONE }
+        b.block_meta[i.to_u64()] = pack_meta(0u32, VRAM_BLK_UNUSED, nxt)
+        i = i + 1u32
+    }
+    b.unused_head = 0u32
+
+    // Decompose total_granules into exact naturally-aligned power-of-2 blocks.
+    let cur: u32 = 0u32
+    let remaining: u32 = b.total_granules
+    while remaining > 0u32 {
+        let ord = max_aligned_order(cur, remaining)
+        let idx = slot_take(mut b)
+        if idx == VRAM_NONE {
+            return VRAM_ERR_ENOSPC
+        }
+        let span = order_granules(ord)
+        freelist_push(mut b, idx, ord, cur)
+        b.free_granules = b.free_granules + span
+        cur = cur + span
+        remaining = remaining - span
+    }
+    VRAM_OK
+}
+
+priv fn count_free_slots(b: VramBuddy) -> u32 {
+    let n: u32 = 0u32
+    let cur = b.unused_head
+    while cur != VRAM_NONE && n <= VRAM_MAX_BLOCKS {
+        n = n + 1u32
+        cur = meta_next(b.block_meta[cur.to_u64()])
+    }
+    n
+}
+
+pub fn vram_alloc_order(mut b: VramBuddy, req_order: u32, mut out_addr: u64) -> i32 {
+    if req_order > VRAM_MAX_ORDER {
+        b.bad_arg_rejected = b.bad_arg_rejected + 1u32
+        out_addr = VRAM_INVALID_ADDR
+        return VRAM_ERR_EINVAL
+    }
+    let found_order = req_order
+    let found = false
+    while found_order <= VRAM_MAX_ORDER {
+        if b.free_heads[found_order.to_u64()] != VRAM_NONE {
+            found = true
+            break
+        }
+        found_order = found_order + 1u32
+    }
+    if !found {
+        b.exhaust_rejected = b.exhaust_rejected + 1u32
+        out_addr = VRAM_INVALID_ADDR
+        return VRAM_ERR_ENOMEM
+    }
+
+    // Ensure enough free metadata slots exist for all splits before mutating.
+    let splits_needed = found_order - req_order
+    if splits_needed > count_free_slots(b) {
+        b.exhaust_rejected = b.exhaust_rejected + 1u32
+        out_addr = VRAM_INVALID_ADDR
+        return VRAM_ERR_ENOSPC
+    }
+
+    let blk_idx = freelist_pop(mut b, found_order)
+    let blk_base = b.block_base[blk_idx.to_u64()]
+    let cur_order = found_order
+    while cur_order > req_order {
+        cur_order = cur_order - 1u32
+        let buddy_base = blk_base + order_granules(cur_order)
+        let buddy_idx = slot_take(mut b)
+        freelist_push(mut b, buddy_idx, cur_order, buddy_base)
+        b.split_count = b.split_count + 1u32
+    }
+
+    b.block_base[blk_idx.to_u64()] = blk_base
+    b.block_meta[blk_idx.to_u64()] = pack_meta(req_order, VRAM_BLK_ALLOC, VRAM_NONE)
+    let span = order_granules(req_order)
+    b.free_granules = b.free_granules - span
+    b.alloc_count = b.alloc_count + 1u32
+    if b.alloc_count > b.peak_alloc_count {
+        b.peak_alloc_count = b.alloc_count
+    }
+    out_addr = b.base_phys_addr + (blk_base.to_u64() << VRAM_GRANULE_SHIFT)
+    VRAM_OK
+}
+
+priv fn find_block_by_base(b: VramBuddy, base: u32) -> u32 {
+    let i: u32 = 0u32
+    while i < VRAM_MAX_BLOCKS {
+        let st = meta_state(b.block_meta[i.to_u64()])
+        if st != VRAM_BLK_UNUSED && b.block_base[i.to_u64()] == base {
+            return i
+        }
+        i = i + 1u32
+    }
+    VRAM_NONE
+}
+
+pub fn vram_free(mut b: VramBuddy, addr: u64) -> i32 {
+    if addr < b.base_phys_addr {
+        b.bad_arg_rejected = b.bad_arg_rejected + 1u32
+        return VRAM_ERR_EINVAL
+    }
+    let off = addr - b.base_phys_addr
+    if (off & (VRAM_GRANULE_BYTES - 1u64)) != 0u64 {
+        b.bad_arg_rejected = b.bad_arg_rejected + 1u32
+        return VRAM_ERR_EINVAL
+    }
+    let gran_u64 = off >> VRAM_GRANULE_SHIFT
+    if gran_u64 >= b.total_granules.to_u64() {
+        b.bad_arg_rejected = b.bad_arg_rejected + 1u32
+        return VRAM_ERR_ENOENT
+    }
+    let base = gran_u64.to_u32()
+    let idx = find_block_by_base(b, base)
+    if idx == VRAM_NONE {
+        b.bad_arg_rejected = b.bad_arg_rejected + 1u32
+        return VRAM_ERR_ENOENT
+    }
+    let m = b.block_meta[idx.to_u64()]
+    let st = meta_state(m)
+    if st == VRAM_BLK_FREE {
+        b.double_free_rejected = b.double_free_rejected + 1u32
+        return VRAM_ERR_DOUBLE_FREE
+    }
+
+    let order = meta_order(m)
+    let span = order_granules(order)
+    b.free_granules = b.free_granules + span
+    b.alloc_count = b.alloc_count - 1u32
+
+    // Coalesce with free binary buddy upward up to VRAM_MAX_ORDER.
+    while order < VRAM_MAX_ORDER {
+        let buddy_span = order_granules(order)
+        let buddy_base = base ^ buddy_span
+        let buddy_idx = freelist_remove_specific(mut b, order, buddy_base)
+        if buddy_idx == VRAM_NONE {
+            break
+        }
+        slot_put(mut b, buddy_idx)
+        if buddy_base < base {
+            base = buddy_base
+        }
+        order = order + 1u32
+        b.coalesce_count = b.coalesce_count + 1u32
+    }
+
+    freelist_push(mut b, idx, order, base)
+    VRAM_OK
+}
+
+priv fn vram_stats(b: VramBuddy) -> VramStats {
+    let max_ord: u32 = 0u32
+    let has_free = false
+    let o: u32 = 0u32
+    while o < VRAM_NUM_ORDERS {
+        if b.free_counts[o.to_u64()] > 0u32 {
+            max_ord = o
+            has_free = true
+        }
+        o = o + 1u32
+    }
+    let largest_gran: u32 = if has_free { order_granules(max_ord) } else { 0u32 }
+    let frag: u32 = if b.free_granules == 0u32 {
+        0u32
+    } else {
+        let rem = b.free_granules - largest_gran
+        ((rem.to_u64() * 1000u64) / b.free_granules.to_u64()).to_u32()
+    }
+    let used_gran = b.total_granules - b.free_granules
+    VramStats {
+        total_bytes: b.total_bytes,
+        free_bytes: b.free_granules.to_u64() << VRAM_GRANULE_SHIFT,
+        used_bytes: used_gran.to_u64() << VRAM_GRANULE_SHIFT,
+        largest_free_bytes: largest_gran.to_u64() << VRAM_GRANULE_SHIFT,
+        total_granules: b.total_granules,
+        free_granules: b.free_granules,
+        free_block_count: b.free_block_count,
+        alloc_count: b.alloc_count,
+        peak_alloc_count: b.peak_alloc_count,
+        split_count: b.split_count,
+        coalesce_count: b.coalesce_count,
+        double_free_rejected: b.double_free_rejected,
+        exhaust_rejected: b.exhaust_rejected,
+        bad_arg_rejected: b.bad_arg_rejected,
+        frag_permille: frag,
+        max_free_order: max_ord,
+    }
+}

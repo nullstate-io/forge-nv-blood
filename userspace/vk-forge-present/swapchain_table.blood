@@ -1,0 +1,144 @@
+namespace vk_forge_present
+
+pub const SWAPCHAIN_TABLE_CAP: u64 = 16u64
+pub const SWAPCHAIN_TABLE_CAP_U32: u32 = 16u32
+pub const SWAPCHAIN_INVALID_SLOT: u32 = 0xFFFF_FFFFu32
+
+@repr(C)
+@derive(Copy, Eq)
+pub struct SwapchainEntry {
+    pub handle: u64,
+    pub frame_seq: u64,
+    pub width: u32,
+    pub height: u32,
+    pub format: i32,
+    pub colorspace: i32,
+    pub present_mode: i32,
+    pub image_count: u32,
+    pub active: u32,
+    pub _pad: u32,
+}
+
+pub fn swapchain_entry_empty() -> SwapchainEntry {
+    SwapchainEntry {
+        handle: 0u64,
+        frame_seq: 0u64,
+        width: 0u32,
+        height: 0u32,
+        format: 0i32,
+        colorspace: 0i32,
+        present_mode: 0i32,
+        image_count: 0u32,
+        active: 0u32,
+        _pad: 0u32,
+    }
+}
+
+pub struct SwapchainTable {
+    pub entries: [SwapchainEntry; 16],
+    pub active_count: u32,
+    pub _pad: u32,
+}
+
+pub fn swapchain_table_new() -> SwapchainTable {
+    SwapchainTable {
+        entries: [swapchain_entry_empty(); 16],
+        active_count: 0u32,
+        _pad: 0u32,
+    }
+}
+
+pub fn swapchain_table_find(t: SwapchainTable, handle: u64) -> u32 {
+    if handle == 0u64 {
+        return SWAPCHAIN_INVALID_SLOT
+    }
+    let i: u64 = 0u64
+    while i < SWAPCHAIN_TABLE_CAP {
+        if t.entries[i].active != 0u32 && t.entries[i].handle == handle {
+            return i.to_u32()
+        }
+        i = i + 1u64
+    }
+    SWAPCHAIN_INVALID_SLOT
+}
+
+/// Insert or update a swapchain entry. Returns slot index (0..15), or `SWAPCHAIN_INVALID_SLOT` if full.
+pub fn swapchain_table_alloc(
+    mut t: SwapchainTable,
+    handle: u64,
+    width: u32,
+    height: u32,
+    format: i32,
+    colorspace: i32,
+    present_mode: i32,
+    image_count: u32,
+) -> u32 {
+    if handle == 0u64 {
+        return SWAPCHAIN_INVALID_SLOT
+    }
+    let existing: u32 = swapchain_table_find(t, handle)
+    if existing != SWAPCHAIN_INVALID_SLOT {
+        let idx: u64 = existing.to_u64()
+        let prev_seq: u64 = t.entries[idx].frame_seq
+        t.entries[idx] = SwapchainEntry {
+            handle: handle,
+            frame_seq: prev_seq,
+            width: width,
+            height: height,
+            format: format,
+            colorspace: colorspace,
+            present_mode: present_mode,
+            image_count: image_count,
+            active: 1u32,
+            _pad: 0u32,
+        }
+        return existing
+    }
+    let i: u64 = 0u64
+    while i < SWAPCHAIN_TABLE_CAP {
+        if t.entries[i].active == 0u32 {
+            t.entries[i] = SwapchainEntry {
+                handle: handle,
+                frame_seq: 0u64,
+                width: width,
+                height: height,
+                format: format,
+                colorspace: colorspace,
+                present_mode: present_mode,
+                image_count: image_count,
+                active: 1u32,
+                _pad: 0u32,
+            }
+            t.active_count = t.active_count + 1u32
+            return i.to_u32()
+        }
+        i = i + 1u64
+    }
+    SWAPCHAIN_INVALID_SLOT
+}
+
+/// Bump frame sequence for `handle` on present. Returns new `frame_seq` (0 if handle not tracked).
+pub fn swapchain_table_bump_frame(mut t: SwapchainTable, handle: u64) -> u64 {
+    let slot: u32 = swapchain_table_find(t, handle)
+    if slot == SWAPCHAIN_INVALID_SLOT {
+        return 0u64
+    }
+    let idx: u64 = slot.to_u64()
+    let next_seq: u64 = t.entries[idx].frame_seq + 1u64
+    t.entries[idx].frame_seq = next_seq
+    next_seq
+}
+
+/// Remove `handle` from table. Returns true if removed.
+pub fn swapchain_table_destroy(mut t: SwapchainTable, handle: u64) -> bool {
+    let slot: u32 = swapchain_table_find(t, handle)
+    if slot == SWAPCHAIN_INVALID_SLOT {
+        return false
+    }
+    let idx: u64 = slot.to_u64()
+    t.entries[idx] = swapchain_entry_empty()
+    if t.active_count > 0u32 {
+        t.active_count = t.active_count - 1u32
+    }
+    true
+}
