@@ -43,8 +43,9 @@ pub fn fence_alloc(mut slab: FenceTimelineSlab, initial_point: u64) -> u32 {
     while i < FENCE_SLAB_CAP {
         let idx = i.to_u64()
         if slab.slots[idx].in_use == 0u32 {
-            let gen = slab.next_gen
-            slab.next_gen = gen + 1u32
+            let gen = if slab.next_gen == 0u32 { 1u32 } else { slab.next_gen }
+            let next = gen + 1u32
+            slab.next_gen = if next == 0u32 { 1u32 } else { next }
             slab.slots[idx].point = initial_point
             slab.slots[idx].generation = gen
             slab.slots[idx].in_use = 1u32
@@ -102,6 +103,8 @@ pub fn fence_free(mut slab: FenceTimelineSlab, slot: u32) -> i32 {
     slab.slots[idx].generation = 0u32
     slab.slots[idx].in_use = 0u32
     std.sync.fence(.Release)
-    slab.used = slab.used - 1u32
+    if slab.used > 0u32 {
+        slab.used = slab.used - 1u32
+    }
     DRM_CORE_OK
 }

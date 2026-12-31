@@ -53,6 +53,18 @@ pub struct Boot0Decoded {
 }
 
 pub fn decode_boot_regs(boot0_raw: u32, boot42_raw: u32) -> Boot0Decoded {
+    if boot0_raw == 0xFFFF_FFFFu32 || boot42_raw == 0xFFFF_FFFFu32 {
+        return Boot0Decoded {
+            boot0_raw,
+            boot42_raw,
+            arch: 0u32,
+            impl_id: 0u32,
+            rev_major: 0u32,
+            rev_minor: 0u32,
+            is_gb202: 0u32,
+            _pad: 0u32,
+        }
+    }
     let arch = (boot42_raw >> 24u32) & 0x1Fu32
     let impl_id = (boot42_raw >> 20u32) & 0xFu32
     let rev_major = (boot42_raw >> 16u32) & 0xFu32

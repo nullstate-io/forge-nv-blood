@@ -19,6 +19,14 @@ READY_TIMEOUT_S=20
 EXPECTED_MODE="3840x2160"
 EXPECTED_REFRESH="240"
 EXPECTED_COLORSPACE="1"
+REQUIRE_SRC2B="${FORGE_REQUIRE_SRC2B:-0}"
+STAGE2B_PROC_NODES=(
+  "/proc/driver/forge-nv/gsp_rpc"
+  "/proc/driver/forge-nv/vram_fifo"
+  "/proc/driver/forge-nv-modeset"
+)
+DMESG_ERR_RE='NVRM:.*(Xid|error|ERROR|failed|FAILED|GPU has fallen off)|Xid \(PCI:|Oops:|BUG:|Call Trace:|WARNING:.*nvidia'
+DMESG_ERR_BEFORE=""
 
 KO_NV="$REPO_ROOT/kernel/nv/nvidia.ko"
 KO_MODESET="$REPO_ROOT/kernel/modeset/nvidia-modeset.ko"
@@ -84,6 +92,9 @@ Flags:
   --dry-run      Print exact command plan and run .ko/vermagic checks without touching live state
   --arm          Run safety/guard.sh arm if /var/lib/forge-nv/test-in-progress is absent
   -h, --help     Show this help
+
+Environment:
+  FORGE_REQUIRE_SRC2B=1  Refuse swap if any *.o symlink under kernel/ targets *.o_binary
 USAGE
 }
 
@@ -215,6 +226,110 @@ check_ko() {
   log "[CHECK] $path: OK vermagic='$vermagic'"
 }
 
+find_o_binary_symlinks() {
+  local link target
+  while IFS= read -r -d '' link; do
+    target="$(readlink "$link" 2>/dev/null || true)"
+    case "$target" in
+      *.o_binary|*/nv-kernel.o_binary|*/nv-modeset-kernel.o_binary)
+        printf '%s -> %s\n' "$link" "$target"
+        ;;
+    esac
+  done < <(find "$REPO_ROOT/kernel" -maxdepth 3 -type l -name '*.o' -print0 2>/dev/null | sort -z)
+}
+
+check_src2b_symlinks() {
+  local hits count
+  hits="$(find_o_binary_symlinks)"
+  if [[ -z "$hits" ]]; then
+    log "[CHECK] Stage 2B .o_binary symlinks: 0 found (OK)"
+    return 0
+  fi
+  count="$(printf '%s\n' "$hits" | wc -l | tr -d '[:space:]')"
+  if [[ "$REQUIRE_SRC2B" == "1" ]]; then
+    if [[ "$DRY_RUN" -eq 1 ]]; then
+      log "[CHECK] Stage 2B .o_binary symlinks: FAIL ($count found, FORGE_REQUIRE_SRC2B=1)"
+      printf '%s\n' "$hits" | sed 's/^/  [CHECK] /'
+      PREFLIGHT_ISSUES=$((PREFLIGHT_ISSUES + 1))
+      return 0
+    fi
+    printf '%s\n' "$hits" >&2
+    die "FORGE_REQUIRE_SRC2B=1: found $count .o_binary symlink(s) under kernel/"
+  fi
+  log "[CHECK] Stage 2B .o_binary symlinks: $count present (allowed; set FORGE_REQUIRE_SRC2B=1 to enforce zero)"
+  printf '%s\n' "$hits" | sed 's/^/  [CHECK] /'
+}
+
+dmesg_error_count() {
+  local out
+  if ! out="$(dmesg 2>/dev/null)"; then
+    printf 'N/A'
+    return 0
+  fi
+  printf '%s\n' "$out" | grep -E -c "$DMESG_ERR_RE" || true
+}
+
+snapshot_dmesg_errors() {
+  if [[ "$DRY_RUN" -eq 1 ]]; then
+    printf '  [DRY-RUN] snapshot dmesg error count baseline (regex: NVRM Xid/error, Oops, BUG, Call Trace)\n'
+    DMESG_ERR_BEFORE="DRY_RUN"
+    return 0
+  fi
+  DMESG_ERR_BEFORE="$(dmesg_error_count)"
+  log "dmesg error baseline: ${DMESG_ERR_BEFORE}"
+}
+
+verify_stage2b() {
+  local mode="${1:-strict}"
+  local node after delta ok=1
+  log "step: Stage 2B post-load validation (procfs nodes + dmesg delta)"
+  if [[ "$DRY_RUN" -eq 1 ]]; then
+    for node in "${STAGE2B_PROC_NODES[@]}"; do
+      printf '  [DRY-RUN] if present, read %s\n' "$node"
+    done
+    printf '  [DRY-RUN] verify dmesg error count delta == 0\n'
+    if [[ "$REQUIRE_SRC2B" == "1" ]]; then
+      printf '  [DRY-RUN] verify zero .o_binary symlinks under kernel/ (FORGE_REQUIRE_SRC2B=1)\n'
+    fi
+    return 0
+  fi
+
+  for node in "${STAGE2B_PROC_NODES[@]}"; do
+    if [[ -e "$node" ]]; then
+      log "Stage 2B procfs present: $node"
+      head -n 10 "$node" 2>/dev/null | sed 's/^/  /' || warn "unreadable procfs node: $node"
+    else
+      log "Stage 2B procfs absent (optional): $node"
+    fi
+  done
+
+  if [[ "$DMESG_ERR_BEFORE" == "N/A" || -z "$DMESG_ERR_BEFORE" ]]; then
+    warn "dmesg unreadable for baseline; skipping error delta check"
+  else
+    after="$(dmesg_error_count)"
+    if [[ "$after" == "N/A" ]]; then
+      warn "dmesg unreadable post-load; skipping error delta check"
+    else
+      delta=$((after - DMESG_ERR_BEFORE))
+      if [[ "$delta" -gt 0 ]]; then
+        warn "dmesg error count INCREASED by $delta (before=$DMESG_ERR_BEFORE after=$after)"
+        ok=0
+      else
+        log "dmesg error count delta OK (before=$DMESG_ERR_BEFORE after=$after delta=$delta)"
+      fi
+    fi
+  fi
+
+  if [[ "$ok" -eq 0 ]]; then
+    if [[ "$mode" == "rollback" ]]; then
+      ROLLBACK_ERRORS=$((ROLLBACK_ERRORS + 1))
+      return 0
+    fi
+    return 1
+  fi
+  return 0
+}
+
 check_guard() {
   if [[ -f "$GUARD_MARKER" ]]; then
     log "[GUARD] armed (marker present: $GUARD_MARKER = $(cat "$GUARD_MARKER" 2>/dev/null || echo unreadable))"
@@ -250,11 +365,13 @@ preflight_for_cmd() {
   case "$CMD" in
     load-modeset)
       check_ko "$KO_MODESET" required
+      check_src2b_symlinks
       check_guard
       ;;
     load-drm)
       check_ko "$KO_MODESET" required
       check_ko "$KO_DRM" required
+      check_src2b_symlinks
       check_guard
       ;;
     load-all)
@@ -262,6 +379,7 @@ preflight_for_cmd() {
       check_ko "$KO_MODESET" required
       check_ko "$KO_DRM" required
       check_ko "$KO_UVM" optional
+      check_src2b_symlinks
       check_guard
       ;;
     restore-stock)
@@ -432,7 +550,7 @@ wait_ready() {
   for ((i = 1; i <= READY_TIMEOUT_S; i++)); do
     smi_ok=0
     x_ok=0
-    if timeout 2 timeout 2 nvidia-smi >/dev/null 2>&1; then
+    if timeout 2 nvidia-smi >/dev/null 2>&1; then
       smi_ok=1
     fi
     if run_x11 xrandr --query >/dev/null 2>&1; then
@@ -473,14 +591,22 @@ verify_display() {
     return 0
   fi
 
-  xout="$(run_x11 xrandr --query 2>&1 || true)"
-  if printf '%s\n' "$xout" | awk -v mode="$EXPECTED_MODE" -v hz="$EXPECTED_REFRESH" '
-      $1 == mode {
-        for (i = 2; i <= NF; i++) {
-          if ($i ~ ("^" hz "(\\.[0-9]+)?\\*")) found = 1
+  local mode_ok=0 mtry
+  for mtry in $(seq 1 10); do
+    xout="$(run_x11 xrandr --query 2>&1 || true)"
+    if printf '%s\n' "$xout" | awk -v mode="$EXPECTED_MODE" -v hz="$EXPECTED_REFRESH" '
+        $1 == mode {
+          for (i = 2; i <= NF; i++) {
+            if ($i ~ ("^" hz "(\\.[0-9]+)?\\*")) found = 1
+          }
         }
-      }
-      END { exit(found ? 0 : 1) }'; then
+        END { exit(found ? 0 : 1) }'; then
+      mode_ok=1
+      break
+    fi
+    sleep 1
+  done
+  if [[ "$mode_ok" -eq 1 ]]; then
     log "display mode OK: ${EXPECTED_MODE} @ ${EXPECTED_REFRESH}Hz active"
   else
     warn "display mode check FAILED (expected ${EXPECTED_MODE} @ ${EXPECTED_REFRESH}Hz active)"
@@ -560,6 +686,7 @@ do_swap() {
   fi
 
   log "=== SWAP: $CMD (dry_run=$DRY_RUN) ==="
+  snapshot_dmesg_errors
   stop_services strict
   wait_devices_free strict
 
@@ -597,6 +724,7 @@ do_swap() {
   wait_ready strict
   apply_power_limit strict
   verify_display strict
+  verify_stage2b strict
 
   trap - ERR
   if [[ "$DRY_RUN" -eq 1 ]]; then
@@ -635,8 +763,29 @@ do_status() {
   fi
 
   echo ""
+  echo "--- Stage 2B Checks (procfs / dmesg / .o_binary symlinks) ---"
+  local s2b_node s2b_links s2b_dmesg
+  for s2b_node in "${STAGE2B_PROC_NODES[@]}"; do
+    if [[ -e "$s2b_node" ]]; then
+      printf "  [%s] present\n" "$s2b_node"
+      head -n 20 "$s2b_node" 2>/dev/null | sed 's/^/    /' || echo "    (unreadable)"
+    else
+      printf "  [%s] absent\n" "$s2b_node"
+    fi
+  done
+  s2b_dmesg="$(dmesg_error_count)"
+  printf "  dmesg_errors: %s\n" "$s2b_dmesg"
+  s2b_links="$(find_o_binary_symlinks)"
+  if [[ -z "$s2b_links" ]]; then
+    echo "  o_binary_symlinks: 0"
+  else
+    printf "  o_binary_symlinks: %s (FORGE_REQUIRE_SRC2B=%s)\n" "$(printf '%s\n' "$s2b_links" | wc -l | tr -d '[:space:]')" "$REQUIRE_SRC2B"
+    printf '%s\n' "$s2b_links" | sed 's/^/    /'
+  fi
+
+  echo ""
   echo "--- nvidia-smi (power / clocks / pstate) ---"
-  if command -v timeout 2 timeout 2 nvidia-smi >/dev/null 2>&1; then
+  if command -v nvidia-smi >/dev/null 2>&1; then
     nvidia-smi --query-gpu=name,driver_version,power.draw,power.limit,clocks.current.graphics,clocks.current.memory,pstate --format=csv 2>&1 | sed 's/^/  /' || true
   else
     echo "  nvidia-smi unavailable"

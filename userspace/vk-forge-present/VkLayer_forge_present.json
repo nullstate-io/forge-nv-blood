@@ -5,12 +5,15 @@
     "type": "GLOBAL",
     "library_path": "./libVkLayer_forge_present.so",
     "api_version": "1.4.0",
-    "implementation_version": "1",
-    "description": "Forge Blood zero-alloc Vulkan present latency and swapchain telemetry layer",
+    "implementation_version": "2",
+    "description": "Forge Blood zero-copy Vulkan present layer (Protocol v2 atomic 1-slot mailbox and telemetry)",
     "functions": {
       "vkNegotiateLoaderLayerInterfaceVersion": "vkNegotiateLoaderLayerInterfaceVersion",
       "vkGetInstanceProcAddr": "vkGetInstanceProcAddr",
       "vkGetDeviceProcAddr": "vkGetDeviceProcAddr"
+    },
+    "enable_environment": {
+      "FORGE_PRESENT_CAPTURE": "1"
     },
     "disable_environment": {
       "DISABLE_FORGE_PRESENT": "1"

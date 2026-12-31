@@ -1,7 +1,15 @@
 namespace forge_nv_vram_fifo
 
 // Clean-room GB202 FIFO / TSG / Engine manager, GPFIFO descriptor builder, and
-// doorbell token encoder. Zero heap, fixed-capacity tables.
+// doorbell token encoder verified verbatim against open-gpu-kernel-modules
+// 620.70.10:
+//   - nvidia-uvm/clca6f.h (BLACKWELL_CHANNEL_GPFIFO_B = 0xCA6F, GP_ENTRY0/1)
+//   - src/common/inc/swref/published/blackwell/gb202/dev_vm.h (DOORBELL 0x30090)
+//   - src/common/inc/swref/published/blackwell/gb202/dev_runlist.h (CHRAM/PREEMPT)
+//   - src/common/inc/swref/published/blackwell/gb202/dev_esched_pbdma.h (PBDMA)
+//   - src/common/inc/swref/published/blackwell/gb202/dev_ram.h (PRAMIN/RAMRL)
+//   - src/nvidia/src/kernel/gpu/fifo/arch/blackwell/kernel_fifo_gb202.c
+// Zero heap, fixed-capacity tables.
 
 pub const FIFO_OK: i32 = 0i32
 pub const FIFO_ERR_ENOENT: i32 = -2i32
@@ -12,8 +20,51 @@ pub const FIFO_ERR_ENOSPC: i32 = -28i32
 
 pub const TSG_CAP: u32 = 64u32
 pub const CHANNEL_CAP: u32 = 256u32
-pub const FIFO_MAX_RUNLIST_ID: u32 = 255u32
+// gb202/dev_vm.h: NV_VIRTUAL_FUNCTION_DOORBELL_RUNLIST_ID is 7 bits (22:16);
+// 0x7F is NV_VIRTUAL_FUNCTION_DOORBELL_RUNLIST_ID_INVALID_RUNLIST (gb100/dev_vm.h).
+pub const FIFO_MAX_RUNLIST_ID: u32 = 0x7Eu32
+pub const FIFO_INVALID_RUNLIST_ID: u32 = 0x7Fu32
+pub const FIFO_MAX_DOORBELL_VECTOR: u32 = 0xFFFu32
 pub const FIFO_INVALID_ID: u32 = 0xFFFF_FFFFu32
+
+// RM class IDs (620.70.10 SDK headers).
+pub const CLASS_KEPLER_CHANNEL_GROUP_A: u32 = 0x0000_A06Cu32
+pub const CLASS_BLACKWELL_CHANNEL_GPFIFO_A: u32 = 0x0000_C96Fu32
+pub const CLASS_BLACKWELL_CHANNEL_GPFIFO_B: u32 = 0x0000_CA6Fu32
+
+// GB202 NV_VIRTUAL_FUNCTION_DOORBELL register & fields (gb202/dev_vm.h).
+pub const NVC361_NOTIFY_CHANNEL_PENDING: u32 = 0x0000_0090u32
+pub const USERMODE_DOORBELL_BAR0_OFFSET: u32 = 0x0081_0090u32
+pub const DOORBELL_REG_OFFSET: u32 = 0x0003_0090u32
+pub const DOORBELL_VECTOR_MASK: u32 = 0x0000_0FFFu32      // bits 11:0
+pub const DOORBELL_RUNLIST_SHIFT: u32 = 16u32             // bits 22:16
+pub const DOORBELL_RUNLIST_MASK: u32 = 0x0000_007Fu32
+pub const DOORBELL_ENABLE_BIT: u32 = 1u32 << 30u32        // bit 30:30 ENABLE=1
+
+// GB202 NV_CHRAM_CHANNEL update commands (gb202/dev_runlist.h).
+pub const CHRAM_UPDATE_ENABLE_CHANNEL: u32 = 0x0000_0002u32
+pub const CHRAM_UPDATE_DISABLE_CHANNEL: u32 = 0x0000_0003u32
+pub const CHRAM_UPDATE_RESET_PBDMA_FAULTED: u32 = 0x0000_0011u32
+pub const CHRAM_UPDATE_RESET_ENG_FAULTED: u32 = 0x0000_0021u32
+pub const CHRAM_UPDATE_FORCE_CTX_RELOAD: u32 = 0x0000_0200u32
+pub const CHRAM_UPDATE_CLEAR_CHANNEL: u32 = 0xFFFF_FFFFu32
+
+// GB202 NV_RUNLIST_PREEMPT register & fields (gb202/dev_runlist.h).
+pub const RUNLIST_PREEMPT_OFFSET: u32 = 0x0000_0014u32
+pub const RUNLIST_PREEMPT_ID_HW_MASK: u32 = 0x0000_07FFu32 // bits 10:0
+pub const RUNLIST_PREEMPT_TSG_PENDING_BIT: u32 = 1u32 << 20u32
+pub const RUNLIST_PREEMPT_RL_PENDING_BIT: u32 = 1u32 << 21u32
+pub const RUNLIST_PREEMPT_TYPE_SHIFT: u32 = 24u32          // bits 25:24
+pub const RUNLIST_PREEMPT_TYPE_RUNLIST: u32 = 0u32
+pub const RUNLIST_PREEMPT_TYPE_TSG: u32 = 1u32
+
+// GB202 NV_PBDMA_MISC_EXECUTE_STATE register & fields (gb202/dev_esched_pbdma.h).
+pub const PBDMA_MISC_EXECUTE_STATE_OFFSET: u32 = 0x0000_0050u32
+pub const PBDMA_MISC_TARGET_ENGINE_BIT: u32 = 1u32 << 0u32
+pub const PBDMA_MISC_TARGET_ENG_CTX_VALID_BIT: u32 = 1u32 << 1u32
+pub const PBDMA_MISC_TARGET_CE_CTX_VALID_BIT: u32 = 1u32 << 2u32
+pub const PBDMA_MISC_CONFIG_AUTH_LEVEL_PRIV_BIT: u32 = 1u32 << 12u32
+pub const PBDMA_MISC_CONFIG_EVICT_LAST_COPY_BIT: u32 = 1u32 << 16u32
 
 // Engine kind tags
 pub const ENGINE_GR: u32 = 0u32
@@ -41,13 +92,27 @@ pub const CH_EV_DRAIN: u32 = 4u32
 pub const CH_EV_FAULT: u32 = 5u32
 pub const CH_EV_RELEASE: u32 = 6u32
 
-// GPFIFO opcodes (guess: exact GB202 opcode bits vs NV906F/NVC36F reference)
-pub const GP_OP_FETCH: u32 = 0u32
-pub const GP_OP_NOP: u32 = 1u32
-pub const GP_OP_MEM_BAR: u32 = 2u32
-pub const GP_OP_SUB: u32 = 3u32
-pub const GP_MAX_LENGTH: u32 = 0x1F_FFFFu32 // 21-bit DWORD count
-pub const GP_MAX_VA_EXCLUSIVE: u64 = 1u64 << 40u64 // wire-ref: 40-bit pushbuffer VA
+// NVCA6F GPFIFO control opcodes (clca6f.h, valid when GP_ENTRY1_LENGTH == 0).
+pub const GP_OP_NOP: u32 = 0u32
+pub const GP_OP_ILLEGAL: u32 = 1u32
+pub const GP_OP_GP_CRC: u32 = 2u32
+pub const GP_OP_PB_CRC: u32 = 3u32
+pub const GP_OP_SET_PB_SEGMENT_EXTENDED_BASE: u32 = 4u32
+
+// NVCA6F GPFIFO entry masks & limits (clca6f.h, 8 bytes per entry).
+pub const GP_ENTRY_SIZE_BYTES: u32 = 8u32
+pub const GP_ENTRY0_FETCH_BIT: u32 = 1u32 << 0u32         // bit 0:0 (0=UNCOND, 1=COND)
+pub const GP_ENTRY0_RSVD_BIT1: u32 = 1u32 << 1u32         // bit 1:1 reserved MBZ on C36F+
+pub const GP_ENTRY0_GET_MASK: u32 = 0xFFFF_FFFCu32        // bits 31:2
+pub const GP_ENTRY0_PB_EXT_BASE_MASK: u32 = 0x01FF_FF00u32 // bits 24:8
+pub const GP_ENTRY1_GET_HI_MASK: u32 = 0x0000_00FFu32     // bits 7:0 (VA[39:32])
+pub const GP_ENTRY1_OPCODE_MASK: u32 = 0x0000_00FFu32     // bits 7:0 (when LENGTH == 0)
+pub const GP_ENTRY1_LEGACY_PRIV_BIT: u32 = 1u32 << 8u32   // bit 8:8 (absent/MBZ in NVCA6F)
+pub const GP_ENTRY1_LEVEL_BIT: u32 = 1u32 << 9u32         // bit 9:9 (0=MAIN, 1=SUBROUTINE)
+pub const GP_ENTRY1_LENGTH_SHIFT: u32 = 10u32             // bits 30:10 (21-bit DWORD count)
+pub const GP_ENTRY1_SYNC_BIT: u32 = 1u32 << 31u32         // bit 31:31 (0=PROCEED, 1=WAIT)
+pub const GP_MAX_LENGTH: u32 = 0x001F_FFFFu32
+pub const GP_MAX_VA_EXCLUSIVE: u64 = 1u64 << 40u64
 
 @derive(Copy, Eq)
 pub enum EngineKind {
@@ -94,14 +159,23 @@ pub struct ChannelTable {
     pub last_fault_code: [u32; 256],
 }
 
-// wire-ref: NV906F/NVC36F 8-byte GPFIFO entry layout (GB202 deltas marked guess:).
-//   lo[1:0]   = opcode (guess: 2-bit command selector)
-//   lo[31:2]  = get_put[31:2] (4-byte aligned pushbuffer VA low)
-//   hi[7:0]   = get_put[39:32] (pushbuffer VA high; guess: extended 48-bit mode TBD)
-//   hi[8]     = priv (guess: privileged submission bit position)
-//   hi[9]     = reserved (0)
-//   hi[30:10] = length (21-bit DWORD count, wire-ref NV906F)
-//   hi[31]    = reserved (0)
+// Exact NVCA6F 8-byte GPFIFO entry layout (nvidia-uvm/clca6f.h):
+//   Fetch entry (LENGTH != 0):
+//     lo[0:0]   = FETCH (0 = UNCONDITIONAL, 1 = CONDITIONAL)
+//     lo[1:1]   = reserved (0)
+//     lo[31:2]  = GET (pushbuffer VA[31:2], 4-byte aligned)
+//     hi[7:0]   = GET_HI (pushbuffer VA[39:32])
+//     hi[8:8]   = reserved MBZ in NVCA6F (auth level lives in PBDMA bit 12:12)
+//     hi[9:9]   = LEVEL (0 = MAIN, 1 = SUBROUTINE)
+//     hi[30:10] = LENGTH (21-bit DWORD count, 1..0x1FFFFF)
+//     hi[31:31] = SYNC (0 = PROCEED, 1 = WAIT)
+//   Control entry (LENGTH == 0):
+//     lo[31:0]  = OPERAND (bits 24:8 for SET_PB_SEGMENT_EXTENDED_BASE)
+//     hi[7:0]   = OPCODE (0=NOP, 1=ILLEGAL, 2=GP_CRC, 3=PB_CRC, 4=SET_PB_EXT_BASE)
+//     hi[8:8]   = reserved MBZ in NVCA6F
+//     hi[9:9]   = LEVEL
+//     hi[30:10] = 0
+//     hi[31:31] = SYNC
 @repr(C)
 @derive(Copy, Eq)
 pub struct GpEntry {
@@ -114,7 +188,9 @@ pub struct GpEntry {
 pub struct GpEntryFields {
     pub get_put: u64,
     pub length: u32,
-    pub priv_flag: u32,
+    pub fetch_cond: u32,
+    pub level: u32,
+    pub sync: u32,
     pub opcode: u32,
     pub _pad: u32,
 }
@@ -139,7 +215,9 @@ priv fn decode_engine_kind(tag: u32) -> EngineKind {
     else { .Gr }
 }
 
-// guess: nominal runlist ID mapping per engine class on GB202.
+// Software fallback slot assignment (0..5, valid 7-bit runlist ID < 0x7F).
+// On live GB202 silicon, runlist IDs are queried dynamically from GSP via
+// ENGINE_INFO_TYPE_RUNLIST rather than fixed constants.
 priv fn engine_default_runlist(e: EngineKind) -> u32 {
     match e {
         .Gr => 0u32,
@@ -327,6 +405,11 @@ priv fn channel_get_state(t: ChannelTable, channel_id: u32) -> u32 {
     ch_meta_state(t.meta[channel_id.to_u64()])
 }
 
+@overflow(wrap)
+priv fn fifo_wrap_inc_u32(v: u32) -> u32 {
+    v + 1u32
+}
+
 pub fn fifo_alloc_channel(mut t: ChannelTable, engine_tag: u32, tsg_id: u32, runlist_id: u32) -> i32 {
     if engine_tag > ENGINE_GSP { return FIFO_ERR_EINVAL }
     if tsg_id >= TSG_CAP { return FIFO_ERR_EINVAL }
@@ -340,7 +423,7 @@ pub fn fifo_alloc_channel(mut t: ChannelTable, engine_tag: u32, tsg_id: u32, run
             t.gp_get[i.to_u64()] = 0u32
             t.last_fault_code[i.to_u64()] = 0u32
             t.used_count = t.used_count + 1u32
-            t.transition_count = t.transition_count + 1u32
+            t.transition_count = fifo_wrap_inc_u32(t.transition_count)
             return i.to_i32()
         }
         i = i + 1u32
@@ -379,6 +462,12 @@ pub fn fifo_transition(mut t: ChannelTable, channel_id: u32, event: u32) -> i32 
         t.last_fault_code[channel_id.to_u64()] = 0u32
         t.used_count = t.used_count - 1u32
     } else {
+        if cur_tag == CH_STATE_FREE && target_tag == CH_STATE_ALLOCATED {
+            t.gp_put[channel_id.to_u64()] = 0u32
+            t.gp_get[channel_id.to_u64()] = 0u32
+            t.last_fault_code[channel_id.to_u64()] = 0u32
+            t.used_count = t.used_count + 1u32
+        }
         t.meta[channel_id.to_u64()] = pack_ch_meta(
             target_tag,
             ch_meta_engine(m),
@@ -387,51 +476,154 @@ pub fn fifo_transition(mut t: ChannelTable, channel_id: u32, event: u32) -> i32 
             ch_meta_flags(m),
         )
     }
-    t.transition_count = t.transition_count + 1u32
+    t.transition_count = fifo_wrap_inc_u32(t.transition_count)
     target_tag.to_i32()
 }
 
-// --- GPFIFO descriptor builder ---
+// --- Exact NVCA6F GPFIFO descriptor builder & validator ---
 
-pub fn fifo_pack_gp_entry(get_put: u64, length: u32, priv_flag: u32, opcode: u32, mut out: GpEntry) -> i32 {
+// Pack an NVCA6F pushbuffer fetch entry (LENGTH must be 1..0x1FFFFF).
+pub fn fifo_pack_gp_fetch(get_put: u64, length: u32, fetch_cond: u32, level: u32, sync: u32, mut out: GpEntry) -> i32 {
     if (get_put & 0x3u64) != 0u64 { return FIFO_ERR_EINVAL }
     if get_put >= GP_MAX_VA_EXCLUSIVE { return FIFO_ERR_EINVAL }
-    if length > GP_MAX_LENGTH { return FIFO_ERR_EINVAL }
-    if opcode > GP_OP_SUB { return FIFO_ERR_EINVAL }
-    if priv_flag > 1u32 { return FIFO_ERR_EINVAL }
+    if length == 0u32 || length > GP_MAX_LENGTH { return FIFO_ERR_EINVAL }
+    if fetch_cond > 1u32 || level > 1u32 || sync > 1u32 { return FIFO_ERR_EINVAL }
 
-    let lo = (get_put & 0xFFFF_FFFCu64).to_u32() | (opcode & 0x3u32)
+    let lo = (get_put & 0xFFFF_FFFCu64).to_u32() | (fetch_cond & 1u32)
     let hi = ((get_put >> 32u64) & 0xFFu64).to_u32()
-        | ((priv_flag & 0x1u32) << 8u32)
-        | ((length & GP_MAX_LENGTH) << 10u32)
+        | (if level != 0u32 { GP_ENTRY1_LEVEL_BIT } else { 0u32 })
+        | ((length & GP_MAX_LENGTH) << GP_ENTRY1_LENGTH_SHIFT)
+        | (if sync != 0u32 { GP_ENTRY1_SYNC_BIT } else { 0u32 })
     out = GpEntry { lo, hi }
     FIFO_OK
 }
 
-priv fn fifo_unpack_gp_entry(e: GpEntry) -> GpEntryFields {
-    let va_lo = (e.lo & 0xFFFF_FFFCu32).to_u64()
-    let va_hi = (e.hi & 0xFFu32).to_u64() << 32u64
-    GpEntryFields {
-        get_put: va_lo | va_hi,
-        length: (e.hi >> 10u32) & GP_MAX_LENGTH,
-        priv_flag: (e.hi >> 8u32) & 0x1u32,
-        opcode: e.lo & 0x3u32,
-        _pad: 0u32,
+// Pack an NVCA6F control entry (LENGTH == 0, OPCODE in hi[7:0], OPERAND in lo[31:0]).
+pub fn fifo_pack_gp_control(opcode: u32, operand: u32, level: u32, sync: u32, mut out: GpEntry) -> i32 {
+    if opcode == GP_OP_ILLEGAL || opcode > GP_OP_SET_PB_SEGMENT_EXTENDED_BASE {
+        return FIFO_ERR_EINVAL
+    }
+    if opcode == GP_OP_SET_PB_SEGMENT_EXTENDED_BASE && (operand & (0xFFFF_FFFFu32 ^ GP_ENTRY0_PB_EXT_BASE_MASK)) != 0u32 {
+        return FIFO_ERR_EINVAL
+    }
+    if level > 1u32 || sync > 1u32 { return FIFO_ERR_EINVAL }
+
+    let hi = (opcode & GP_ENTRY1_OPCODE_MASK)
+        | (if level != 0u32 { GP_ENTRY1_LEVEL_BIT } else { 0u32 })
+        | (if sync != 0u32 { GP_ENTRY1_SYNC_BIT } else { 0u32 })
+    out = GpEntry { lo: operand, hi }
+    FIFO_OK
+}
+
+// Legacy 4-arg C ABI wrapper forwarding to exact NVCA6F fetch/control packers:
+//   flags: bit 0 = fetch_cond, bit 1 = level (subroutine), bit 2 = sync (wait).
+pub fn fifo_pack_gp_entry(get_put: u64, length: u32, flags: u32, opcode: u32, mut out: GpEntry) -> i32 {
+    if flags > 0x7u32 { return FIFO_ERR_EINVAL }
+    let fetch_cond = flags & 1u32
+    let level = (flags >> 1u32) & 1u32
+    let sync = (flags >> 2u32) & 1u32
+    if length == 0u32 {
+        fifo_pack_gp_control(opcode, (get_put & 0xFFFF_FFFFu64).to_u32(), level, sync, mut out)
+    } else {
+        if opcode != 0u32 { return FIFO_ERR_EINVAL }
+        fifo_pack_gp_fetch(get_put, length, fetch_cond, level, sync, mut out)
     }
 }
 
-// --- Doorbell token encoder ---
-// guess: / wire-ref: exact GB202 NV_USERMODE_NOTIFY_CHANNEL_PENDING token format
-// requires verification against live silicon or open-gpu-kernel-modules; per brief,
-// encodes (runlist_id << 16) | channel_id.
-priv fn encode_doorbell_token(runlist_id: u32, channel_id: u32) -> u32 {
-    ((runlist_id & 0xFFFFu32) << 16u32) | (channel_id & 0xFFFFu32)
+priv fn fifo_unpack_gp_entry(e: GpEntry) -> GpEntryFields {
+    let length = (e.hi >> GP_ENTRY1_LENGTH_SHIFT) & GP_MAX_LENGTH
+    let level = if (e.hi & GP_ENTRY1_LEVEL_BIT) != 0u32 { 1u32 } else { 0u32 }
+    let sync = if (e.hi & GP_ENTRY1_SYNC_BIT) != 0u32 { 1u32 } else { 0u32 }
+    if length == 0u32 {
+        GpEntryFields {
+            get_put: e.lo.to_u64(),
+            length: 0u32,
+            fetch_cond: 0u32,
+            level,
+            sync,
+            opcode: e.hi & GP_ENTRY1_OPCODE_MASK,
+            _pad: 0u32,
+        }
+    } else {
+        let va_lo = (e.lo & GP_ENTRY0_GET_MASK).to_u64()
+        let va_hi = (e.hi & GP_ENTRY1_GET_HI_MASK).to_u64() << 32u64
+        GpEntryFields {
+            get_put: va_lo | va_hi,
+            length,
+            fetch_cond: e.lo & GP_ENTRY0_FETCH_BIT,
+            level,
+            sync,
+            opcode: 0u32,
+            _pad: 0u32,
+        }
+    }
 }
 
+// Strict NVCA6F 8-byte GPFIFO entry validator (zero-alloc, Ring-0 safe).
+@budget(max_heap_allocs: 0)
+pub fn fifo_validate_gp_entry_raw(lo: u32, hi: u32) -> i32 {
+    // Bit 8 of GP_ENTRY1 is absent/reserved in clca6f.h (auth level is in PBDMA).
+    if (hi & GP_ENTRY1_LEGACY_PRIV_BIT) != 0u32 {
+        return FIFO_ERR_EINVAL
+    }
+    let length = (hi >> GP_ENTRY1_LENGTH_SHIFT) & GP_MAX_LENGTH
+    if length == 0u32 {
+        let opcode = hi & GP_ENTRY1_OPCODE_MASK
+        if opcode == GP_OP_ILLEGAL || opcode > GP_OP_SET_PB_SEGMENT_EXTENDED_BASE {
+            return FIFO_ERR_EINVAL
+        }
+        if opcode == GP_OP_SET_PB_SEGMENT_EXTENDED_BASE {
+            if (lo & (0xFFFF_FFFFu32 ^ GP_ENTRY0_PB_EXT_BASE_MASK)) != 0u32 {
+                return FIFO_ERR_EINVAL
+            }
+        }
+        FIFO_OK
+    } else {
+        // Bit 1 of GP_ENTRY0 is reserved MBZ on C36F/CA6F.
+        if (lo & GP_ENTRY0_RSVD_BIT1) != 0u32 {
+            return FIFO_ERR_EINVAL
+        }
+        FIFO_OK
+    }
+}
+
+// --- Exact GB202 NV_VIRTUAL_FUNCTION_DOORBELL token encoder ---
+// Matches kfifoGenerateWorkSubmitTokenHal_GB202 in kernel_fifo_gb202.c and
+// gb202/dev_vm.h (offset 0x30090):
+//   bits [11:0]  = VECTOR (channel_id)
+//   bits [15:12] = 0
+//   bits [22:16] = RUNLIST_ID (0..126; 0x7F = INVALID_RUNLIST)
+//   bits [29:23] = 0
+//   bit  [30:30] = RUNLIST_DOORBELL_ENABLE (1)
+//   bit  [31:31] = 0
+@budget(max_heap_allocs: 0)
+pub fn encode_doorbell_token(runlist_id: u32, channel_id: u32) -> u32 {
+    if runlist_id > FIFO_MAX_RUNLIST_ID || channel_id > FIFO_MAX_DOORBELL_VECTOR {
+        return 0u32
+    }
+    DOORBELL_ENABLE_BIT
+        | ((runlist_id & DOORBELL_RUNLIST_MASK) << DOORBELL_RUNLIST_SHIFT)
+        | (channel_id & DOORBELL_VECTOR_MASK)
+}
+
+@budget(max_heap_allocs: 0)
 priv fn decode_doorbell_runlist(token: u32) -> u32 {
-    (token >> 16u32) & 0xFFFFu32
+    (token >> DOORBELL_RUNLIST_SHIFT) & DOORBELL_RUNLIST_MASK
 }
 
+@budget(max_heap_allocs: 0)
 priv fn decode_doorbell_channel(token: u32) -> u32 {
-    token & 0xFFFFu32
+    token & DOORBELL_VECTOR_MASK
+}
+
+@budget(max_heap_allocs: 0)
+priv fn is_doorbell_enabled(token: u32) -> bool {
+    (token & DOORBELL_ENABLE_BIT) != 0u32
+}
+
+// Exact GB202 NV_RUNLIST_PREEMPT encoder (gb202/dev_runlist.h, offset 0x014).
+@budget(max_heap_allocs: 0)
+priv fn encode_runlist_preempt(id_hw: u32, is_tsg: u32) -> u32 {
+    let t = if is_tsg != 0u32 { RUNLIST_PREEMPT_TYPE_TSG } else { RUNLIST_PREEMPT_TYPE_RUNLIST }
+    (id_hw & RUNLIST_PREEMPT_ID_HW_MASK) | (t << RUNLIST_PREEMPT_TYPE_SHIFT)
 }

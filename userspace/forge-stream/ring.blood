@@ -1,0 +1,620 @@
+/// Lock-free SPSC shared-memory bitstream ring (`forge-stream`) in pure Blood 0.0.26.
+/// Layout: 4 KiB header ("FGS1") + contiguous packet ring (default 16 MiB).
+namespace forge_stream
+
+pub shareable extern service FgsSys {
+    fn shm_create(name: u64, total_bytes: u64, @ptr mut out_fd: [i32]) -> u64 = "fgs_shm_create"
+    fn shm_open(name: u64, @ptr mut out_total: [u64], @ptr mut out_fd: [i32]) -> u64 = "fgs_shm_open"
+    fn shm_unmap(addr: u64, total_bytes: u64, fd: i32) = "fgs_shm_unmap"
+    fn shm_unlink(name: u64) -> i32 = "fgs_shm_unlink"
+    fn wake_open(name: u64) -> i32 = "fgs_wake_open"
+    fn wake_signal(fd: i32) = "fgs_wake_signal"
+    fn wake_drain(fd: i32) = "fgs_wake_drain"
+    fn wake_close(fd: i32) = "fgs_wake_close"
+    fn atomic_load_u64(addr: u64) -> u64 = "fgs_atomic_load_u64"
+    fn atomic_store_u64(addr: u64, v: u64) = "fgs_atomic_store_u64"
+    fn atomic_load_u32(addr: u64) -> u32 = "fgs_atomic_load_u32"
+    fn atomic_store_u32(addr: u64, v: u32) = "fgs_atomic_store_u32"
+    fn atomic_xchg_u32(addr: u64, v: u32) -> u32 = "fgs_atomic_xchg_u32"
+    fn now_ns() -> u64 = "fgs_now_ns"
+    fn malloc(n: u64) -> u64 = "malloc"
+    fn free(p: u64) = "free"
+    fn memset_raw(dst: u64, c: i32, n: u64) -> u64 = "memset"
+    fn memcpy_raw(dst: u64, src: u64, n: u64) -> u64 = "memcpy"
+    fn strlen_raw(s: u64) -> u64 = "strlen"
+}
+
+// ── Wire constants ─────────────────────────────────────────────────────────────
+pub const FGS_MAGIC: u32 = 0x3153_4746u32 // "FGS1" little-endian
+pub const FGS_VERSION: u32 = 1u32
+pub const FGS_HDR_SIZE: u64 = 4096u64
+pub const FGS_DEFAULT_RING_BYTES: u64 = 16777216u64 // 16 MiB
+pub const FGS_PKT_HDR_SIZE: u64 = 40u64
+pub const FGS_MAX_FRAME_BYTES: u64 = 0x7FFF_0000u64
+pub const FGS_MAX_RING_BYTES: u64 = 0x7FFF_FFFF_FFFF_EF00u64
+
+pub const FGS_CODEC_AV1: u32 = 1u32
+pub const FGS_CODEC_HEVC: u32 = 2u32
+pub const FGS_CODEC_H264: u32 = 3u32
+
+pub const FGS_FLAG_IDR: u32 = 1u32
+pub const FGS_FLAG_WRAP: u32 = 2u32
+pub const FGS_FLAG_HDR: u32 = 4u32
+
+pub const FGS_OK: i32 = 0i32
+pub const FGS_ERR_INVALID: i32 = -1i32
+pub const FGS_ERR_FULL: i32 = -2i32
+pub const FGS_ERR_TOO_BIG: i32 = -3i32
+
+// ── Shared-memory header offsets (4096 bytes) ──────────────────────────────────
+pub const OFF_MAGIC: u64 = 0
+pub const OFF_VERSION: u64 = 4
+pub const OFF_RING_CAP: u64 = 8
+pub const OFF_CODEC: u64 = 16
+pub const OFF_BIT_DEPTH: u64 = 20
+pub const OFF_HDR_ACTIVE: u64 = 24
+pub const OFF_WIDTH: u64 = 28
+pub const OFF_HEIGHT: u64 = 32
+pub const OFF_FPS: u64 = 36
+pub const OFF_GAME_PID: u64 = 40
+
+// Cache line 1: producer-owned hot fields
+pub const OFF_WRITE_POS: u64 = 64
+pub const OFF_SEQ: u64 = 72
+pub const OFF_LAST_IDR_SEQ: u64 = 80
+pub const OFF_PRODUCER_ALIVE_NS: u64 = 88
+pub const OFF_FRAMES_WRITTEN: u64 = 96
+pub const OFF_FRAMES_DROPPED_SLOW: u64 = 104
+
+// Cache line 2: consumer-owned hot fields
+pub const OFF_READ_POS: u64 = 128
+pub const OFF_FORCE_IDR_REQ: u64 = 136
+pub const OFF_CONSUMER_ALIVE_NS: u64 = 144
+pub const OFF_FRAMES_READ: u64 = 152
+
+// ── Frame packet header offsets (40 bytes) ─────────────────────────────────────
+pub const PKT_OFF_SEQ: u64 = 0
+pub const PKT_OFF_LEN: u64 = 8
+pub const PKT_OFF_FLAGS: u64 = 12
+pub const PKT_OFF_PRESENT_NS: u64 = 16
+pub const PKT_OFF_ENCODE_DONE_NS: u64 = 24
+pub const PKT_OFF_PTS_US: u64 = 32
+
+// ── Local handle struct (allocated via malloc, 48 bytes) ───────────────────────
+pub const H_SIZE: u64 = 48
+pub const H_OFF_BASE: u64 = 0
+pub const H_OFF_TOTAL_BYTES: u64 = 8
+pub const H_OFF_RING_CAP: u64 = 16
+pub const H_OFF_SHM_FD: u64 = 24
+pub const H_OFF_WAKE_FD: u64 = 28
+pub const H_OFF_IS_PRODUCER: u64 = 32
+
+@repr(C)
+@derive(Copy, Eq)
+pub struct ForgeStreamFrameMeta {
+    pub seq: u64,
+    pub payload_len: u32,
+    pub flags: u32,
+    pub present_ns: u64,
+    pub encode_done_ns: u64,
+    pub pts_us: u64,
+}
+
+@repr(C)
+@derive(Copy, Eq)
+pub struct ForgeStreamStats {
+    pub codec: u32,
+    pub bit_depth: u32,
+    pub hdr_active: u32,
+    pub width: u32,
+    pub height: u32,
+    pub fps: u32,
+    pub active_game_pid: u32,
+    pub force_idr_req: u32,
+    pub ring_capacity: u64,
+    pub write_pos: u64,
+    pub read_pos: u64,
+    pub seq: u64,
+    pub last_idr_seq: u64,
+    pub producer_alive_ns: u64,
+    pub consumer_alive_ns: u64,
+    pub frames_written: u64,
+    pub frames_dropped_slow: u64,
+    pub frames_read: u64,
+}
+
+// ── Pure helpers (tested directly in stream_tests.blood) ───────────────────────
+pub fn align8(n: u64) -> u64 {
+    if n > 0xFFFF_FFFF_FFFF_FFF8u64 {
+        return 0xFFFF_FFFF_FFFF_FFF8u64
+    }
+    (n + 7u64) & ~7u64
+}
+
+pub fn packet_total_size(payload_len: u32) -> u64 {
+    align8(FGS_PKT_HDR_SIZE + payload_len.to_u64())
+}
+
+pub fn is_producer_alive_at(now_ns: u64, alive_ns: u64, max_age_ns: u64) -> bool {
+    if alive_ns == 0u64 {
+        return false
+    }
+    if now_ns <= alive_ns {
+        return true
+    }
+    (now_ns - alive_ns) <= max_age_ns
+}
+
+// ── Raw memory field accessors (atomic acquire/release safe) ───────────────────
+priv fn rd_u32(addr: u64) -> u32 needs { FgsSys } {
+    FgsSys.atomic_load_u32(addr)
+}
+priv fn wr_u32(addr: u64, v: u32) needs { FgsSys } {
+    FgsSys.atomic_store_u32(addr, v)
+}
+priv fn rd_u64(addr: u64) -> u64 needs { FgsSys } {
+    FgsSys.atomic_load_u64(addr)
+}
+priv fn wr_u64(addr: u64, v: u64) needs { FgsSys } {
+    FgsSys.atomic_store_u64(addr, v)
+}
+priv fn rd_i32(addr: u64) -> i32 needs { FgsSys } {
+    FgsSys.atomic_load_u32(addr).to_i32()
+}
+priv fn wr_i32(addr: u64, v: i32) needs { FgsSys } {
+    FgsSys.atomic_store_u32(addr, v.to_u32())
+}
+
+priv fn alloc_handle(base: u64, total: u64, ring_cap: u64, shm_fd: i32, wake_fd: i32, is_prod: u32) -> u64 needs { FgsSys } {
+    let h = FgsSys.malloc(H_SIZE)
+    if h == 0u64 {
+        FgsSys.shm_unmap(base, total, shm_fd)
+        FgsSys.wake_close(wake_fd)
+        return 0u64
+    }
+    let _ = FgsSys.memset_raw(h, 0i32, H_SIZE)
+    wr_u64(h + H_OFF_BASE, base)
+    wr_u64(h + H_OFF_TOTAL_BYTES, total)
+    wr_u64(h + H_OFF_RING_CAP, ring_cap)
+    wr_i32(h + H_OFF_SHM_FD, shm_fd)
+    wr_i32(h + H_OFF_WAKE_FD, wake_fd)
+    wr_u32(h + H_OFF_IS_PRODUCER, is_prod)
+    h
+}
+
+pub fn create_impl(
+    name_ptr: u64,
+    ring_bytes: u64,
+    codec: u32,
+    bit_depth: u32,
+    hdr_active: u32,
+    width: u32,
+    height: u32,
+    fps: u32,
+) -> u64 needs { FgsSys } {
+    if name_ptr == 0u64 { return 0u64 }
+    if ring_bytes > FGS_MAX_RING_BYTES { return 0u64 }
+    let eff_ring = if ring_bytes == 0u64 { FGS_DEFAULT_RING_BYTES } else { align8(ring_bytes) }
+    if eff_ring < 128u64 || eff_ring > FGS_MAX_RING_BYTES { return 0u64 }
+    let total = FGS_HDR_SIZE + eff_ring
+    let fd_out: [i32; 1] = [-1i32]
+    let base = FgsSys.shm_create(name_ptr, total, mut fd_out)
+    if base == 0u64 { return 0u64 }
+    // Clear magic with release semantics first so a concurrent open() rejects half-initialized headers.
+    wr_u32(base + OFF_MAGIC, 0u32)
+    let _ = FgsSys.memset_raw(base + 4u64, 0i32, FGS_HDR_SIZE - 4u64)
+    wr_u32(base + OFF_VERSION, FGS_VERSION)
+    wr_u64(base + OFF_RING_CAP, eff_ring)
+    wr_u32(base + OFF_CODEC, codec)
+    wr_u32(base + OFF_BIT_DEPTH, bit_depth)
+    wr_u32(base + OFF_HDR_ACTIVE, hdr_active)
+    wr_u32(base + OFF_WIDTH, width)
+    wr_u32(base + OFF_HEIGHT, height)
+    wr_u32(base + OFF_FPS, fps)
+    wr_u64(base + OFF_PRODUCER_ALIVE_NS, FgsSys.now_ns())
+    // Publish magic last with release semantics so open() sees initialized header.
+    wr_u32(base + OFF_MAGIC, FGS_MAGIC)
+    let wfd = FgsSys.wake_open(name_ptr)
+    alloc_handle(base, total, eff_ring, fd_out[0], wfd, 1u32)
+}
+
+pub fn open_impl(name_ptr: u64) -> u64 needs { FgsSys } {
+    if name_ptr == 0u64 { return 0u64 }
+    let total_out: [u64; 1] = [0u64]
+    let fd_out: [i32; 1] = [-1i32]
+    let base = FgsSys.shm_open(name_ptr, mut total_out, mut fd_out)
+    if base == 0u64 { return 0u64 }
+    let magic = rd_u32(base + OFF_MAGIC)
+    let ver = rd_u32(base + OFF_VERSION)
+    let cap = rd_u64(base + OFF_RING_CAP)
+    if magic != FGS_MAGIC || ver != FGS_VERSION || cap < 128u64 || cap > FGS_MAX_RING_BYTES || total_out[0] < FGS_HDR_SIZE + cap {
+        FgsSys.shm_unmap(base, total_out[0], fd_out[0])
+        return 0u64
+    }
+    wr_u64(base + OFF_CONSUMER_ALIVE_NS, FgsSys.now_ns())
+    let wfd = FgsSys.wake_open(name_ptr)
+    alloc_handle(base, total_out[0], cap, fd_out[0], wfd, 0u32)
+}
+
+pub fn close_impl(h: u64) needs { FgsSys } {
+    if h == 0u64 { return }
+    let base = rd_u64(h + H_OFF_BASE)
+    let total = rd_u64(h + H_OFF_TOTAL_BYTES)
+    let shm_fd = rd_i32(h + H_OFF_SHM_FD)
+    let wake_fd = rd_i32(h + H_OFF_WAKE_FD)
+    FgsSys.wake_close(wake_fd)
+    FgsSys.shm_unmap(base, total, shm_fd)
+    FgsSys.free(h)
+}
+
+pub fn write_frame_impl(
+    h: u64,
+    data_ptr: u64,
+    len: u32,
+    flags: u32,
+    present_ns: u64,
+    encode_done_ns: u64,
+    pts_us: u64,
+) -> i32 needs { FgsSys } {
+    if h == 0u64 || (len > 0u32 && data_ptr == 0u64) { return FGS_ERR_INVALID }
+    let base = rd_u64(h + H_OFF_BASE)
+    let cap = rd_u64(h + H_OFF_RING_CAP)
+    if base == 0u64 || cap < 128u64 { return FGS_ERR_INVALID }
+
+    if len.to_u64() > FGS_MAX_FRAME_BYTES { return FGS_ERR_TOO_BIG }
+    let pkt_sz = packet_total_size(len)
+    if pkt_sz > cap { return FGS_ERR_TOO_BIG }
+
+    let now = FgsSys.now_ns()
+    let write_pos = rd_u64(base + OFF_WRITE_POS)
+    let read_pos = rd_u64(base + OFF_READ_POS)
+    let used = if write_pos >= read_pos { write_pos - read_pos } else { cap }
+
+    let off = write_pos % cap
+    let tail = cap - off
+    let need_wrap = tail < pkt_sz
+    let pad = if need_wrap { tail } else { 0u64 }
+
+    if used > cap || pad > cap - used || pkt_sz > cap - used - pad {
+        let dropped = rd_u64(base + OFF_FRAMES_DROPPED_SLOW)
+        wr_u64(base + OFF_FRAMES_DROPPED_SLOW, dropped + 1u64)
+        wr_u64(base + OFF_PRODUCER_ALIVE_NS, now)
+        return FGS_ERR_FULL
+    }
+
+    let ring_base = base + FGS_HDR_SIZE
+    let cur_write = write_pos
+    if need_wrap {
+        if tail >= FGS_PKT_HDR_SIZE {
+            let wp = ring_base + off
+            wr_u64(wp + PKT_OFF_SEQ, 0u64)
+            wr_u32(wp + PKT_OFF_LEN, 0u32)
+            wr_u32(wp + PKT_OFF_FLAGS, FGS_FLAG_WRAP)
+            wr_u64(wp + PKT_OFF_PRESENT_NS, 0u64)
+            wr_u64(wp + PKT_OFF_ENCODE_DONE_NS, 0u64)
+            wr_u64(wp + PKT_OFF_PTS_US, 0u64)
+        }
+        cur_write = write_pos + tail
+    }
+
+    let pkt_off = cur_write % cap
+    let pp = ring_base + pkt_off
+    let next_seq = rd_u64(base + OFF_SEQ) + 1u64
+
+    wr_u64(pp + PKT_OFF_SEQ, next_seq)
+    wr_u32(pp + PKT_OFF_LEN, len)
+    wr_u32(pp + PKT_OFF_FLAGS, flags & ~FGS_FLAG_WRAP)
+    wr_u64(pp + PKT_OFF_PRESENT_NS, present_ns)
+    wr_u64(pp + PKT_OFF_ENCODE_DONE_NS, encode_done_ns)
+    wr_u64(pp + PKT_OFF_PTS_US, pts_us)
+    if len > 0u32 {
+        let _ = FgsSys.memcpy_raw(pp + FGS_PKT_HDR_SIZE, data_ptr, len.to_u64())
+    }
+
+    wr_u64(base + OFF_SEQ, next_seq)
+    if (flags & FGS_FLAG_IDR) != 0u32 {
+        wr_u64(base + OFF_LAST_IDR_SEQ, next_seq)
+    }
+    let written = rd_u64(base + OFF_FRAMES_WRITTEN)
+    wr_u64(base + OFF_FRAMES_WRITTEN, written + 1u64)
+    wr_u64(base + OFF_PRODUCER_ALIVE_NS, now)
+    // Release write_pos last so consumer sees complete header + payload.
+    wr_u64(base + OFF_WRITE_POS, cur_write + pkt_sz)
+    FgsSys.wake_signal(rd_i32(h + H_OFF_WAKE_FD))
+    FGS_OK
+}
+
+pub fn read_frame_impl(
+    h: u64,
+    out_buf: u64,
+    out_cap: u32,
+    out_meta: Option<std.ffi.MutPtr<ForgeStreamFrameMeta>>,
+) -> i32 needs { FgsSys, std.Unsafe } {
+    if h == 0u64 { return FGS_ERR_INVALID }
+    let base = rd_u64(h + H_OFF_BASE)
+    let cap = rd_u64(h + H_OFF_RING_CAP)
+    if base == 0u64 || cap < 128u64 { return FGS_ERR_INVALID }
+
+    let now = FgsSys.now_ns()
+    wr_u64(base + OFF_CONSUMER_ALIVE_NS, now)
+
+    let ring_base = base + FGS_HDR_SIZE
+    let read_pos = rd_u64(base + OFF_READ_POS)
+    let write_pos = rd_u64(base + OFF_WRITE_POS)
+
+    // Drain any wrap sentinel(s) cleanly.
+    let guard: i32 = 0i32
+    while read_pos < write_pos && guard < 4i32 {
+        guard += 1i32
+        let off = read_pos % cap
+        let tail = cap - off
+        if tail < FGS_PKT_HDR_SIZE {
+            read_pos += tail
+            wr_u64(base + OFF_READ_POS, read_pos)
+        } else {
+            let pp = ring_base + off
+            let pflags = rd_u32(pp + PKT_OFF_FLAGS)
+            if (pflags & FGS_FLAG_WRAP) != 0u32 {
+                read_pos += tail
+                wr_u64(base + OFF_READ_POS, read_pos)
+            } else {
+                let plen = rd_u32(pp + PKT_OFF_LEN)
+                if plen.to_u64() > FGS_MAX_FRAME_BYTES {
+                    return FGS_ERR_INVALID
+                }
+                let pkt_sz = packet_total_size(plen)
+                let avail = write_pos - read_pos
+                if pkt_sz > tail || pkt_sz > avail {
+                    return FGS_ERR_INVALID
+                }
+                if plen > out_cap || (plen > 0u32 && out_buf == 0u64) {
+                    return FGS_ERR_FULL
+                }
+                if plen > 0u32 {
+                    let _ = FgsSys.memcpy_raw(out_buf, pp + FGS_PKT_HDR_SIZE, plen.to_u64())
+                }
+                match out_meta {
+                    .Some(mp) => {
+                        let meta = ForgeStreamFrameMeta {
+                            seq: rd_u64(pp + PKT_OFF_SEQ),
+                            payload_len: plen,
+                            flags: pflags,
+                            present_ns: rd_u64(pp + PKT_OFF_PRESENT_NS),
+                            encode_done_ns: rd_u64(pp + PKT_OFF_ENCODE_DONE_NS),
+                            pts_us: rd_u64(pp + PKT_OFF_PTS_US),
+                        }
+                        mp.write(meta)
+                    }
+                    .None => ()
+                }
+                let next_read = read_pos + pkt_sz
+                let rcnt = rd_u64(base + OFF_FRAMES_READ)
+                wr_u64(base + OFF_FRAMES_READ, rcnt + 1u64)
+                wr_u64(base + OFF_READ_POS, next_read)
+                let fresh_w = rd_u64(base + OFF_WRITE_POS)
+                if next_read >= fresh_w {
+                    let wfd = rd_i32(h + H_OFF_WAKE_FD)
+                    FgsSys.wake_drain(wfd)
+                    if rd_u64(base + OFF_WRITE_POS) > next_read {
+                        FgsSys.wake_signal(wfd)
+                    }
+                }
+                return plen.to_i32()
+            }
+        }
+    }
+    let fresh_w2 = rd_u64(base + OFF_WRITE_POS)
+    if read_pos >= fresh_w2 {
+        let wfd = rd_i32(h + H_OFF_WAKE_FD)
+        FgsSys.wake_drain(wfd)
+        if rd_u64(base + OFF_WRITE_POS) > read_pos {
+            FgsSys.wake_signal(wfd)
+        }
+    }
+    0i32
+}
+
+pub fn request_idr_impl(h: u64) -> i32 needs { FgsSys } {
+    if h == 0u64 { return FGS_ERR_INVALID }
+    let base = rd_u64(h + H_OFF_BASE)
+    if base == 0u64 { return FGS_ERR_INVALID }
+    wr_u32(base + OFF_FORCE_IDR_REQ, 1u32)
+    FGS_OK
+}
+
+pub fn take_idr_request_impl(h: u64) -> i32 needs { FgsSys } {
+    if h == 0u64 { return 0i32 }
+    let base = rd_u64(h + H_OFF_BASE)
+    if base == 0u64 { return 0i32 }
+    if FgsSys.atomic_xchg_u32(base + OFF_FORCE_IDR_REQ, 0u32) != 0u32 { 1i32 } else { 0i32 }
+}
+
+pub fn is_alive_impl(h: u64, max_age_ns: u64) -> i32 needs { FgsSys } {
+    if h == 0u64 { return 0i32 }
+    let base = rd_u64(h + H_OFF_BASE)
+    if base == 0u64 { return 0i32 }
+    let alive_ns = rd_u64(base + OFF_PRODUCER_ALIVE_NS)
+    let now = FgsSys.now_ns()
+    if is_producer_alive_at(now, alive_ns, max_age_ns) { 1i32 } else { 0i32 }
+}
+
+pub fn stats_impl(h: u64, out_stats: Option<std.ffi.MutPtr<ForgeStreamStats>>) -> i32 needs { FgsSys, std.Unsafe } {
+    if h == 0u64 { return FGS_ERR_INVALID }
+    let sp = match out_stats {
+        .Some(p) => p,
+        .None => { return FGS_ERR_INVALID }
+    }
+    let base = rd_u64(h + H_OFF_BASE)
+    if base == 0u64 { return FGS_ERR_INVALID }
+    let st = ForgeStreamStats {
+        codec: rd_u32(base + OFF_CODEC),
+        bit_depth: rd_u32(base + OFF_BIT_DEPTH),
+        hdr_active: rd_u32(base + OFF_HDR_ACTIVE),
+        width: rd_u32(base + OFF_WIDTH),
+        height: rd_u32(base + OFF_HEIGHT),
+        fps: rd_u32(base + OFF_FPS),
+        active_game_pid: rd_u32(base + OFF_GAME_PID),
+        force_idr_req: rd_u32(base + OFF_FORCE_IDR_REQ),
+        ring_capacity: rd_u64(base + OFF_RING_CAP),
+        write_pos: rd_u64(base + OFF_WRITE_POS),
+        read_pos: rd_u64(base + OFF_READ_POS),
+        seq: rd_u64(base + OFF_SEQ),
+        last_idr_seq: rd_u64(base + OFF_LAST_IDR_SEQ),
+        producer_alive_ns: rd_u64(base + OFF_PRODUCER_ALIVE_NS),
+        consumer_alive_ns: rd_u64(base + OFF_CONSUMER_ALIVE_NS),
+        frames_written: rd_u64(base + OFF_FRAMES_WRITTEN),
+        frames_dropped_slow: rd_u64(base + OFF_FRAMES_DROPPED_SLOW),
+        frames_read: rd_u64(base + OFF_FRAMES_READ),
+    }
+    sp.write(st)
+    FGS_OK
+}
+
+pub fn set_format_impl(
+    h: u64,
+    codec: u32,
+    bit_depth: u32,
+    hdr_active: u32,
+    width: u32,
+    height: u32,
+    fps: u32,
+) -> i32 needs { FgsSys } {
+    if h == 0u64 { return FGS_ERR_INVALID }
+    let base = rd_u64(h + H_OFF_BASE)
+    if base == 0u64 { return FGS_ERR_INVALID }
+    wr_u32(base + OFF_CODEC, codec)
+    wr_u32(base + OFF_BIT_DEPTH, bit_depth)
+    wr_u32(base + OFF_HDR_ACTIVE, hdr_active)
+    wr_u32(base + OFF_WIDTH, width)
+    wr_u32(base + OFF_HEIGHT, height)
+    wr_u32(base + OFF_FPS, fps)
+    wr_u64(base + OFF_PRODUCER_ALIVE_NS, FgsSys.now_ns())
+    FGS_OK
+}
+
+pub fn set_game_pid_impl(h: u64, pid: u32) -> i32 needs { FgsSys } {
+    if h == 0u64 { return FGS_ERR_INVALID }
+    let base = rd_u64(h + H_OFF_BASE)
+    if base == 0u64 { return FGS_ERR_INVALID }
+    wr_u32(base + OFF_GAME_PID, pid)
+    FGS_OK
+}
+
+pub fn poll_fd_impl(h: u64) -> i32 needs { FgsSys } {
+    if h == 0u64 { return -1i32 }
+    rd_i32(h + H_OFF_WAKE_FD)
+}
+
+pub fn touch_producer_alive_for_test(h: u64, ns: u64) needs { FgsSys } {
+    if h == 0u64 { return }
+    let base = rd_u64(h + H_OFF_BASE)
+    if base != 0u64 {
+        wr_u64(base + OFF_PRODUCER_ALIVE_NS, ns)
+    }
+}
+
+// ── Exported C ABI ─────────────────────────────────────────────────────────────
+@export("forge_stream_create")
+pub fn forge_stream_create(
+    name: u64,
+    ring_bytes: u64,
+    codec: u32,
+    bit_depth: u32,
+    hdr_active: u32,
+    width: u32,
+    height: u32,
+    fps: u32,
+) -> u64 {
+    provide { std.Unsafe, FgsSys } {
+        create_impl(name, ring_bytes, codec, bit_depth, hdr_active, width, height, fps)
+    }
+}
+
+@export("forge_stream_open")
+pub fn forge_stream_open(name: u64) -> u64 {
+    provide { std.Unsafe, FgsSys } { open_impl(name) }
+}
+
+@export("forge_stream_close")
+pub fn forge_stream_close(h: u64) {
+    provide { std.Unsafe, FgsSys } { close_impl(h) }
+}
+
+@export("forge_stream_unlink")
+pub fn forge_stream_unlink(name: u64) -> i32 {
+    provide { std.Unsafe, FgsSys } {
+        if name == 0u64 { FGS_ERR_INVALID } else { FgsSys.shm_unlink(name) }
+    }
+}
+
+@export("forge_stream_write_frame")
+pub fn forge_stream_write_frame(
+    h: u64,
+    data_ptr: u64,
+    len: u32,
+    flags: u32,
+    present_ns: u64,
+    encode_done_ns: u64,
+    pts_us: u64,
+) -> i32 {
+    provide { std.Unsafe, FgsSys } {
+        write_frame_impl(h, data_ptr, len, flags, present_ns, encode_done_ns, pts_us)
+    }
+}
+
+@export("forge_stream_read_frame")
+pub fn forge_stream_read_frame(
+    h: u64,
+    out_buf: u64,
+    out_cap: u32,
+    out_meta: Option<std.ffi.MutPtr<ForgeStreamFrameMeta>>,
+) -> i32 {
+    provide { std.Unsafe, FgsSys } {
+        read_frame_impl(h, out_buf, out_cap, out_meta)
+    }
+}
+
+@export("forge_stream_request_idr")
+pub fn forge_stream_request_idr(h: u64) -> i32 {
+    provide { std.Unsafe, FgsSys } { request_idr_impl(h) }
+}
+
+@export("forge_stream_take_idr_request")
+pub fn forge_stream_take_idr_request(h: u64) -> i32 {
+    provide { std.Unsafe, FgsSys } { take_idr_request_impl(h) }
+}
+
+@export("forge_stream_is_alive")
+pub fn forge_stream_is_alive(h: u64, max_age_ns: u64) -> i32 {
+    provide { std.Unsafe, FgsSys } { is_alive_impl(h, max_age_ns) }
+}
+
+@export("forge_stream_stats")
+pub fn forge_stream_stats(h: u64, out_stats: Option<std.ffi.MutPtr<ForgeStreamStats>>) -> i32 {
+    provide { std.Unsafe, FgsSys } { stats_impl(h, out_stats) }
+}
+
+@export("forge_stream_poll_fd")
+pub fn forge_stream_poll_fd(h: u64) -> i32 {
+    provide { std.Unsafe, FgsSys } { poll_fd_impl(h) }
+}
+
+@export("forge_stream_set_format")
+pub fn forge_stream_set_format(
+    h: u64,
+    codec: u32,
+    bit_depth: u32,
+    hdr_active: u32,
+    width: u32,
+    height: u32,
+    fps: u32,
+) -> i32 {
+    provide { std.Unsafe, FgsSys } {
+        set_format_impl(h, codec, bit_depth, hdr_active, width, height, fps)
+    }
+}
+
+@export("forge_stream_set_game_pid")
+pub fn forge_stream_set_game_pid(h: u64, pid: u32) -> i32 {
+    provide { std.Unsafe, FgsSys } { set_game_pid_impl(h, pid) }
+}

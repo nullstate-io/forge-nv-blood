@@ -148,7 +148,7 @@ pub fn preset_4k240_hdr(codec: NvEncCodec) -> HdrEncodeProfile {
 pub fn validate_hdr_profile(p: HdrEncodeProfile) -> bool {
     p.bit_depth == 10u32
         && p.frame_interval_p == 1i32
-        && p.buffer_format == FMT_YUV420_10BIT
+        && (p.buffer_format == FMT_YUV420_10BIT || p.buffer_format == FMT_ARGB || p.buffer_format == FMT_ABGR10)
         && p.tuning_info == TUNING_ULTRA_LOW_LATENCY
         && p.color_primaries == COLOR_PRIMARIES_BT2020
         && p.transfer_char == TRANSFER_SMPTE2084_PQ

@@ -1,0 +1,117 @@
+--- a/src/nvidia/src/kernel/gpu/gsp/message_queue_cpu.c
++++ b/src/nvidia/src/kernel/gpu/gsp/message_queue_cpu.c
+@@ -50,6 +50,13 @@
+ #include "nvdm_format.h"
+ #include "gpu/gsp/message_queue.h"
+ #include "gpu/gsp/message_queue_priv.h"
++
++#ifdef FORGE_NV_BLOOD_HOOKS
++extern void forge_gsp_rpc_hook_tx(NvU32 fn_id, NvU32 payload_bytes, NvU32 mctp_ok) __attribute__((weak));
++extern void forge_gsp_rpc_hook_rx(NvU32 fn_id, NvU32 payload_bytes,
++                                  NvU32 mctp_magic, NvU32 mctp_hdr, NvU32 nvdm_hdr,
++                                  NvU32 csum_ok) __attribute__((weak));
++#endif
+ #include "msgq/msgq_priv.h"
+ #include "gpu/gsp/kernel_gsp.h"
+ #include "nvrm_registry.h"
+@@ -612,6 +619,11 @@
+         nvStatus = NV_ERR_INVALID_STATE;
+         goto done;
+     }
++
++#ifdef FORGE_NV_BLOOD_HOOKS
++    if (forge_gsp_rpc_hook_tx != NULL)
++        forge_gsp_rpc_hook_tx(nvdmType, size, (pCQE->mctpMagic == MCTP_MAGIC) ? 1U : 0U);
++#endif
+ 
+     nvStatus = NV_OK;
+ 
+@@ -811,6 +823,16 @@
+ 
+ exit:
+ 
++#ifdef FORGE_NV_BLOOD_HOOKS
++    if (forge_gsp_rpc_hook_rx != NULL)
++        forge_gsp_rpc_hook_rx((pNvdmType != NULL) ? *pNvdmType : 0U,
++                              pCQE->mctpPayloadSize,
++                              pCQE->mctpMagic,
++                              pCQE->mctpHeader,
++                              pCQE->nvdmHeader,
++                              (nvStatus == NV_OK) ? 1U : 0U);
++#endif
++
+     nRet = msgqRxMarkConsumed(pMQI->hQueue, nElements);
+     if (nRet < 0)
+     {
+--- a/src/nvidia/src/kernel/gpu/fsp/arch/blackwell/kern_fsp_gb202.c
++++ b/src/nvidia/src/kernel/gpu/fsp/arch/blackwell/kern_fsp_gb202.c
+@@ -43,6 +43,12 @@
+ #include "nvport/time.h"
+ #include "nvrm_registry.h"
+ #include "nverror.h"
++
++#ifdef FORGE_NV_BLOOD_HOOKS
++extern NvS32 forge_gsp_rpc_hook_fsp_status(NvU32 therm_scratch,
++                                           NvU32 s0, NvU32 s1, NvU32 s2, NvU32 s3,
++                                           NvU32 elapsed_us) __attribute__((weak));
++#endif
+ 
+ // Keep NV_ERROR_LOG and CPER legacy-Xid text identical.
+ #define KFSP_GB202_GPU_INIT_ERROR_FMT \
+@@ -100,12 +106,31 @@
+         NvU32 s2 = GPU_REG_RD32(pGpu, NV_PFSP_FALCON_COMMON_SCRATCH_GROUP_2(2));
+         NvU32 s3 = GPU_REG_RD32(pGpu, NV_PFSP_FALCON_COMMON_SCRATCH_GROUP_2(3));
+ 
++#ifdef FORGE_NV_BLOOD_HOOKS
++        if (forge_gsp_rpc_hook_fsp_status != NULL)
++            forge_gsp_rpc_hook_fsp_status(fspBootComplete, s0, s1, s2, s3,
++                                          (NvU32)((waitEndNs - waitStartNs) / 1000ULL));
++#endif
++
+         NV_ASSERT_OK(gpuMarkDeviceForReset(pGpu));
+         eventEmit(FspBootTimeout, pKernelFsp, timeoutNs, waitEndNs - waitStartNs,
+                   status, fspBootComplete, s0, s1, s2, s3);
+ 
+         kfspDumpDebugState_HAL(pGpu, pKernelFsp);
+     }
++#ifdef FORGE_NV_BLOOD_HOOKS
++    else if (forge_gsp_rpc_hook_fsp_status != NULL)
++    {
++        NvU64 waitEndNs = portTimeGetUptimeNanosecondsHighPrecision();
++        NvU32 fspBootComplete = GPU_REG_RD32(pGpu, NV_THERM_I2CS_SCRATCH_FSP_BOOT_COMPLETE);
++        NvU32 s0 = GPU_REG_RD32(pGpu, NV_PFSP_FALCON_COMMON_SCRATCH_GROUP_2(0));
++        NvU32 s1 = GPU_REG_RD32(pGpu, NV_PFSP_FALCON_COMMON_SCRATCH_GROUP_2(1));
++        NvU32 s2 = GPU_REG_RD32(pGpu, NV_PFSP_FALCON_COMMON_SCRATCH_GROUP_2(2));
++        NvU32 s3 = GPU_REG_RD32(pGpu, NV_PFSP_FALCON_COMMON_SCRATCH_GROUP_2(3));
++        forge_gsp_rpc_hook_fsp_status(fspBootComplete, s0, s1, s2, s3,
++                                      (NvU32)((waitEndNs - waitStartNs) / 1000ULL));
++    }
++#endif
+ 
+     return status;
+ }
+--- a/src/nvidia/src/kernel/gpu/gsp/arch/hopper/kernel_gsp_gh100.c
++++ b/src/nvidia/src/kernel/gpu/gsp/arch/hopper/kernel_gsp_gh100.c
+@@ -43,6 +43,10 @@
+ #include "published/hopper/gh100/dev_falcon_v4.h"
+ #include "published/hopper/gh100/dev_gsp.h"
+ #include "published/hopper/gh100/dev_riscv_pri.h"
++
++#ifdef FORGE_NV_BLOOD_HOOKS
++extern NvS32 forge_gsp_rpc_hook_wpr2_meta(NvU64 magic, NvU64 revision, NvU64 verified) __attribute__((weak));
++#endif
+ #include "published/hopper/gh100/dev_vm.h"
+ #include "published/hopper/gh100/dev_bus.h"
+ #include "published/hopper/gh100/dev_bus_addendum.h"
+@@ -454,6 +458,11 @@
+         pWprMeta->flags &= ~GSP_FW_FLAGS_PPCIE_ENABLED;
+     }
+ 
++#ifdef FORGE_NV_BLOOD_HOOKS
++    if (forge_gsp_rpc_hook_wpr2_meta != NULL)
++        forge_gsp_rpc_hook_wpr2_meta(pWprMeta->magic, pWprMeta->revision, pWprMeta->verified);
++#endif
++
+     return NV_OK;
+ }
+ 

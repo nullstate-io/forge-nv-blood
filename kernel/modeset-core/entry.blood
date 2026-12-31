@@ -1,0 +1,68 @@
+namespace forge_nv_modeset_core
+
+@c_fn("forge_ms_core_validate_mode", signal_safe: true)
+pub fn ms_core_validate_mode(mut st: ModesetState, timing: ModeTiming, dsc: DscPpsParams) -> i32 {
+    core_validate_mode(mut st, timing, dsc)
+}
+
+@c_fn("forge_ms_core_set_hdr_vrr", signal_safe: true)
+pub fn ms_core_set_hdr_vrr(
+    mut st: ModesetState,
+    cfg: HdrVrrConfig,
+    requested_mhz: u32,
+    mut out_clamped_mhz: u32,
+) -> i32 {
+    core_set_hdr_vrr(mut st, cfg, requested_mhz, mut out_clamped_mhz)
+}
+
+@c_fn("forge_ms_core_record_commit", signal_safe: true)
+pub fn ms_core_record_commit(
+    mut st: ModesetState,
+    width: u32,
+    height: u32,
+    refresh_mhz: u32,
+    colorspace: u32,
+    color_range: u32,
+    is_tearing: u32,
+) -> i32 {
+    core_record_commit(mut st, width, height, refresh_mhz, colorspace, color_range, is_tearing)
+}
+
+@c_fn("forge_ms_core_record_flip", signal_safe: true)
+pub fn ms_core_record_flip(mut st: ModesetState, is_tearing: u32, vrr_active: u32, hdr_active: u32) -> u64 {
+    core_record_flip(mut st, is_tearing, vrr_active, hdr_active)
+}
+
+@c_fn("forge_ms_core_snapshot", signal_safe: true)
+pub fn ms_core_snapshot(st: ModesetState, mut out: ModesetSnapshot) -> i32 {
+    core_snapshot(st, mut out)
+}
+
+priv shareable extern service MsCoreSym {
+    @c_symbol("forge_ms_core_validate_mode")
+    fn validate_mode_sym() -> std.ffi.CFn<fn(mut ModesetState, ModeTiming, DscPpsParams) -> i32>
+    @c_symbol("forge_ms_core_set_hdr_vrr")
+    fn set_hdr_vrr_sym() -> std.ffi.CFn<fn(mut ModesetState, HdrVrrConfig, u32, mut u32) -> i32>
+    @c_symbol("forge_ms_core_record_commit")
+    fn record_commit_sym() -> std.ffi.CFn<fn(mut ModesetState, u32, u32, u32, u32, u32, u32) -> i32>
+    @c_symbol("forge_ms_core_record_flip")
+    fn record_flip_sym() -> std.ffi.CFn<fn(mut ModesetState, u32, u32, u32) -> u64>
+    @c_symbol("forge_ms_core_snapshot")
+    fn snapshot_sym() -> std.ffi.CFn<fn(ModesetState, mut ModesetSnapshot) -> i32>
+}
+
+pub fn main() -> u8 {
+    provide { MsCoreSym } {
+        let _f0 = MsCoreSym.validate_mode_sym()
+        let _f1 = MsCoreSym.set_hdr_vrr_sym()
+        let _f2 = MsCoreSym.record_commit_sym()
+        let _f3 = MsCoreSym.record_flip_sym()
+        let _f4 = MsCoreSym.snapshot_sym()
+        let st = modeset_state_new()
+        if st.colorspace == PA32UCDM_COLORSPACE_YCBCR422 && st.vrr_max_mhz == PA32UCDM_NATIVE_MHZ {
+            0u8
+        } else {
+            1u8
+        }
+    }
+}

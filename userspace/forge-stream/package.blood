@@ -1,0 +1,24 @@
+/// Lock-free SPSC shared-memory bitstream ring bridge (`forge-stream`) in Blood 0.0.26.
+Package {
+    name: "forge_stream"
+    version: "0.1.0"
+    src: "."
+    caps: [.Clock]
+    test_caps: [.Clock]
+    ffi: Ffi {
+        symbols: [
+            "forge_stream_*",
+            "fgs_*",
+            "malloc",
+            "free",
+            "memset",
+            "memcpy",
+            "strlen",
+            "strdup",
+            "@indirect",
+        ]
+        linux: Link {
+            c_sources: ["shm_glue.c"]
+        }
+    }
+}

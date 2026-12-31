@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: GPL-2.0
 # Blood-native lean Linux 7.0.0-44-generic Kbuild for single-GPU GB202 (RTX 5090).
-# Sheds 34 dead stock .c files (14,732 LOC: SPDM, NVSwitch, NVLink, Tegra, BPMP,
-# Host1x, Cray, DSI, IMP, Clk, Carveout, Backlight, Rsync, IMEX).
+# Stage 2B: source-built GB202-pruned nv-kernel.o_shipped + all 5 Blood Ring-0 objects.
 
 NV_STOCK_SRC ?= /usr/src/nvidia-620.70.10
 
@@ -32,33 +31,57 @@ NV_LIVE_OBJECTS := \
 	nv-report-gpu-op-event.o \
 	nv-msi.o \
 	nv-caps.o \
-	nv_uvm_interface.o
+	nv_uvm_interface.o \
+	forge_gsp_rpc_bridge.o \
+	forge_vram_fifo_bridge.o
 
 obj-m += nvidia.o
 nvidia-y := $(NV_LIVE_OBJECTS)
 
-# Prebuilt core RM binary symlinked as nv-kernel.o (never copied or cleaned directly).
-NV_KERNEL_BIN := $(NV_STOCK_SRC)/nvidia/nv-kernel.o_binary
-targets += nv-kernel.o
-quiet_cmd_symlink = SYMLINK $@
-      cmd_symlink = ln -sf $(abspath $<) $@
-$(obj)/nv-kernel.o: $(NV_KERNEL_BIN) FORCE
-	$(call if_changed,symlink)
+# Source-built GB202-pruned core RM object (auto-built if missing).
+NV_KERNEL_SHIPPED := $(src)/nv-kernel.o_shipped
+$(obj)/nv-kernel.o: $(NV_KERNEL_SHIPPED) FORCE
+	@rm -f $@ && cp $< $@
+	@printf "savedcmd_%s := cp %s %s\n" $@ $< $@ > $(dir $@).$(notdir $@).cmd
 nvidia-y += nv-kernel.o
 
-# Agent 5 Blood Ring-0 core object.
+$(NV_KERNEL_SHIPPED):
+	@$(src)/../../scripts/build-nv-src2b.sh --nv-kernel-only
+
+# Blood Ring-0 OS core object.
 FORGE_NV_CORE_SHIPPED := $(src)/../nv-core/build/forge_nv_os_core.o_shipped
 $(obj)/forge_nv_os_core.o: $(FORGE_NV_CORE_SHIPPED) FORCE
-	@cp $< $@
+	@rm -f $@ && cp $< $@
 	@printf "savedcmd_%s := cp %s %s\n" $@ $< $@ > $(dir $@).$(notdir $@).cmd
 nvidia-y += forge_nv_os_core.o
 
-# Agent 6 Blood dead-symbol stub object.
+# Blood Ring-0 dead-symbol stubs (Stage 2A OS-layer ballast).
 FORGE_NV_STUBS_SHIPPED := $(src)/../nv-stubs/build/forge_nv_dead_stubs.o_shipped
 $(obj)/forge_nv_dead_stubs.o: $(FORGE_NV_STUBS_SHIPPED) FORCE
-	@cp $< $@
+	@rm -f $@ && cp $< $@
 	@printf "savedcmd_%s := cp %s %s\n" $@ $< $@ > $(dir $@).$(notdir $@).cmd
 nvidia-y += forge_nv_dead_stubs.o
+
+# Blood Ring-0 pruned-RM stubs (Stage 2B non-GB202 bindata / libspdm / sli / tegra).
+FORGE_NV_RM_STUBS_2B_SHIPPED := $(src)/../nv-stubs/stage2b/build/forge_nv_rm_stubs_2b.o_shipped
+$(obj)/forge_nv_rm_stubs_2b.o: $(FORGE_NV_RM_STUBS_2B_SHIPPED) FORCE
+	@rm -f $@ && cp $< $@
+	@printf "savedcmd_%s := cp %s %s\n" $@ $< $@ > $(dir $@).$(notdir $@).cmd
+nvidia-y += forge_nv_rm_stubs_2b.o
+
+# Blood Ring-0 GSP-RPC telemetry and WPR2 verification core.
+FORGE_GSP_RPC_SHIPPED := $(src)/../gsp-rpc/build/forge_gsp_rpc.o_shipped
+$(obj)/forge_gsp_rpc.o: $(FORGE_GSP_RPC_SHIPPED) FORCE
+	@rm -f $@ && cp $< $@
+	@printf "savedcmd_%s := cp %s %s\n" $@ $< $@ > $(dir $@).$(notdir $@).cmd
+nvidia-y += forge_gsp_rpc.o
+
+# Blood Ring-0 VRAM buddy, GMMU v5, and FIFO/GPFIFO core.
+FORGE_VRAM_FIFO_SHIPPED := $(src)/../vram-fifo/build/forge_vram_fifo.o_shipped
+$(obj)/forge_vram_fifo.o: $(FORGE_VRAM_FIFO_SHIPPED) FORCE
+	@rm -f $@ && cp $< $@
+	@printf "savedcmd_%s := cp %s %s\n" $@ $< $@ > $(dir $@).$(notdir $@).cmd
+nvidia-y += forge_vram_fifo.o
 
 # Compiler version header required by nv-procfs.c.
 $(obj)/nv_compiler.h:

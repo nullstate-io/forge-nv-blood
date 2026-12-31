@@ -27,6 +27,7 @@
 #include "nv-linux.h"
 #include "nv_speculation_barrier.h"
 #include "forge_nv_os_core_iface.h"
+#include "forge_vram_fifo_bridge.h"
 
 /*
  * The 'struct vm_operations' open() callback is called by the Linux
@@ -549,19 +550,27 @@ int nvidia_mmap_helper(
                 NvU64 range_size = mmap_context->memArea.pRanges[idx].size;
                 NvU64 nextOffs = curOffs + range_size;
 
-                if (range_start >= FORGE_NV_GB202_BAR1_PHYS &&
-                    range_start < (FORGE_NV_GB202_BAR1_PHYS + FORGE_NV_GB202_BAR1_SIZE))
                 {
-                    s32 brc = forge_nv_os_validate_bar1_mmap(
-                        range_start - FORGE_NV_GB202_BAR1_PHYS,
-                        range_size,
-                        (caching == NV_MEMORY_WRITECOMBINED) ? 1U : 0U,
-                        &g_forge_nv_stats);
-                    if (brc != FORGE_NV_BAR1_OK)
+                    const NvU64 bar1_end = FORGE_NV_GB202_BAR1_PHYS + FORGE_NV_GB202_BAR1_SIZE;
+                    NvU64 range_end = (range_size > (~0ULL - range_start)) ? ~0ULL : (range_start + range_size);
+                    if (range_size > 0 && range_start < bar1_end && range_end > FORGE_NV_GB202_BAR1_PHYS)
                     {
-                        up(&nvl->mmap_lock);
-                        ret = (int)brc;
-                        goto done;
+                        NvU64 ov_start = (range_start > FORGE_NV_GB202_BAR1_PHYS) ? range_start : FORGE_NV_GB202_BAR1_PHYS;
+                        NvU64 ov_len = (range_size > (~0ULL - range_start))
+                            ? range_size
+                            : (range_end - ov_start);
+                        s32 brc = forge_nv_os_validate_bar1_mmap(
+                            ov_start - FORGE_NV_GB202_BAR1_PHYS,
+                            ov_len,
+                            (caching == NV_MEMORY_WRITECOMBINED) ? 1U : 0U,
+                            &g_forge_nv_stats);
+                        if (brc != FORGE_NV_BAR1_OK)
+                        {
+                            up(&nvl->mmap_lock);
+                            ret = (int)brc;
+                            goto done;
+                        }
+                        forge_vram_fifo_hook_alloc((u64)ov_len);
                     }
                 }
                 if (nv_io_remap_page_range(vma,

@@ -1,6 +1,6 @@
 Package {
     name: "forge_nv_vram_fifo"
-    version: "0.1.0"
+    version: "0.2.0"
     src: "."
     entry: "forge_nv_vram_fifo.main"
     caps: []
@@ -9,10 +9,19 @@ Package {
         "forge_nv_vram_init",
         "forge_nv_vram_alloc",
         "forge_nv_vram_free",
+        "forge_nv_vram_check_integrity",
         "forge_nv_mmu_split_va",
         "forge_nv_mmu_pack_pte",
         "forge_nv_fifo_alloc_channel",
         "forge_nv_fifo_transition",
         "forge_nv_fifo_gp_entry",
+        "forge_nv_fifo_doorbell_token",
+        "forge_vram_fifo_record_alloc",
+        "forge_vram_fifo_record_free",
+        "forge_vram_fifo_record_channel",
+        "forge_vram_fifo_record_tsg",
+        "forge_vram_fifo_record_trigger",
+        "forge_vram_fifo_validate_gp_entry",
+        "forge_vram_fifo_snapshot_stats",
     ] }
 }

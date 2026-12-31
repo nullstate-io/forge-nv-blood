@@ -293,10 +293,6 @@ pub fn put_i32(mut buf: [u8], off: u64, v: i32) {
     put_u32(mut buf, off, v.to_u32())
 }
 
-pub fn get_i32(buf: [u8], off: u64) -> i32 {
-    get_u32(buf, off).to_i32()
-}
-
 pub fn put_u64(mut buf: [u8], off: u64, v: u64) {
     for i in 0..8 {
         buf[off + i] = ((v >> (i * 8)) & 0xffu64).to_u8()
@@ -394,3 +390,41 @@ pub const SZ_FORGE_FRAME_MSG: u64 = 48
 pub const COLOR_PRIMARIES_BT709: u32 = 1u32
 pub const TRANSFER_BT709: u32 = 1u32
 pub const MATRIX_BT709: u32 = 1u32
+
+// Protocol v2 zero-copy atomic 1-slot mailbox (userspace/PROTOCOL-V2.md)
+pub const FORGE_IPC_INIT_V2_MAGIC: u32 = 0x3250_4746u32 // "FGP2"
+pub const FORGE_IPC_V2_VERSION: u32 = 2u32
+pub const SZ_FORGE_INIT_V2: u64 = 64
+pub const FORGE_MAILBOX_BYTES: u64 = 4096
+pub const FORGE_MAILBOX_SLOT_INVALID: u32 = 0xFFFF_FFFFu32
+pub const FORGE_MB_FLAG_SHUTDOWN: u32 = 1u32
+pub const FORGE_MB_FLAG_HDR_ACTIVE: u32 = 2u32
+
+// Init v2 hdr_flags bits
+pub const FORGE_HDR_ACTIVE: u32 = 1u32
+pub const FORGE_HDR_PQ: u32 = 2u32
+pub const FORGE_HDR_HLG: u32 = 4u32
+pub const FORGE_HDR_LINEAR: u32 = 8u32
+
+// Mailbox page offsets (4096 bytes, cache-line separated)
+pub const MB_OFF_VERSION: u64 = 0
+pub const MB_OFF_FLAGS: u64 = 4
+pub const MB_OFF_ENCODING_SLOT: u64 = 8
+pub const MB_OFF_PENDING_SLOT: u64 = 12
+pub const MB_OFF_PENDING_SEQ: u64 = 16
+pub const MB_OFF_PENDING_PRESENT_NS: u64 = 24
+pub const MB_OFF_FRAMES_PUBLISHED: u64 = 32
+pub const MB_OFF_FRAMES_OVERWRITTEN: u64 = 40
+pub const MB_OFF_FRAMES_SKIPPED_PACE: u64 = 48
+pub const MB_OFF_FRAMES_SKIPPED_BUSY: u64 = 56
+pub const MB_OFF_FORCE_IDR_REQ: u64 = 64
+pub const MB_OFF_TARGET_FPS_DYN: u64 = 68
+pub const MB_OFF_CONSUMER_ALIVE_NS: u64 = 72
+
+// forge-stream ring packet flags (matches forge_stream_bridge.h)
+pub const FGS_CODEC_AV1: u32 = 1u32
+pub const FGS_CODEC_HEVC: u32 = 2u32
+pub const FGS_FLAG_IDR: u32 = 1u32
+pub const FGS_FLAG_HDR: u32 = 4u32
+pub const FGS_OK: i32 = 0i32
+pub const FGS_ERR_FULL: i32 = -2i32

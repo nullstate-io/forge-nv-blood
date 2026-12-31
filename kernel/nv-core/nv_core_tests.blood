@@ -32,6 +32,9 @@ priv fn bench_state_machine() -> u32 {
     if dev_state_step(99u32, DEV_EV_PROBE) != DEV_STATE_FAULT { return 0u32 }
     if dev_state_step(DEV_STATE_ACTIVE, DEV_EV_FAULT) != DEV_STATE_FAULT { return 0u32 }
     if dev_state_step(DEV_STATE_GSP_READY, DEV_EV_SUSPEND) != DEV_STATE_SUSPENDED { return 0u32 }
+    // Reset request before probe completes must not jump Init -> Resetting -> Probed.
+    if dev_state_step(DEV_STATE_INIT, DEV_EV_RESET_REQ) != DEV_STATE_FAULT { return 0u32 }
+    if dev_state_step(DEV_STATE_INIT, DEV_EV_RESET_DONE) != DEV_STATE_FAULT { return 0u32 }
     1u32
 }
 
@@ -112,8 +115,15 @@ priv fn bench_ccd_msix_and_boot42() -> u32 {
     if is_gb != 1u32 || maj != 0xAu32 || min != 0x1u32 { return 0u32 }
     let is_other = boot42_decode(0x192000a1u32, 0x192a1000u32, mut maj, mut min)
     if is_other != 0u32 { return 0u32 }
-    let is_dead = boot42_decode(0xFFFF_FFFFu32, 0xFFFF_FFFFu32, mut maj, mut min)
-    if is_dead != 0u32 { return 0u32 }
+    // Sentinel 0xFFFF_FFFF must not mutate rev_major/rev_minor.
+    let smaj: u32 = 0x5u32
+    let smin: u32 = 0x3u32
+    let is_dead = boot42_decode(0xFFFF_FFFFu32, 0xFFFF_FFFFu32, mut smaj, mut smin)
+    if is_dead != 0u32 || smaj != 0x5u32 || smin != 0x3u32 { return 0u32 }
+    let is_dead_b0 = boot42_decode(0xFFFF_FFFFu32, 0x1b2a1000u32, mut smaj, mut smin)
+    if is_dead_b0 != 0u32 || smaj != 0x5u32 || smin != 0x3u32 { return 0u32 }
+    let is_dead_b42 = boot42_decode(0x1b2000a1u32, 0xFFFF_FFFFu32, mut smaj, mut smin)
+    if is_dead_b42 != 0u32 || smaj != 0x5u32 || smin != 0x3u32 { return 0u32 }
     1u32
 }
 

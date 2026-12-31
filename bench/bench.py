@@ -337,25 +337,39 @@ def summarize_gpu_csv(path: Path) -> dict[str, Any]:
 
 
 def aggregate_measured(run_metrics: list[dict[str, Any]], gpu_summaries: list[dict[str, Any]] | None = None) -> dict[str, Any]:
-    if not run_metrics:
+    valid_metrics = [
+        m for m in run_metrics
+        if isinstance(m, dict)
+        and "error" not in m
+        and "avg_fps" in m
+        and isinstance(m.get("frametime_ms"), dict)
+    ]
+    if not valid_metrics:
         return {"error": "no measured runs"}
 
     def stats_of(vals: list[float]) -> dict[str, float]:
+        if not vals:
+            return {}
         return {
             "min": round(min(vals), 3),
             "median": round(statistics.median(vals), 3),
             "max": round(max(vals), 3),
         }
 
+    max_fps_vals = [
+        round(1000.0 / float(m["frametime_ms"]["min"]), 2)
+        for m in valid_metrics
+        if float(m["frametime_ms"].get("min", 0.0)) > 0
+    ]
     out: dict[str, Any] = {
-        "n_measured": len(run_metrics),
-        "avg_fps": stats_of([float(m["avg_fps"]) for m in run_metrics]),
-        "low_1pct_fps": stats_of([float(m["low_1pct_fps"]) for m in run_metrics]),
-        "low_01pct_fps": stats_of([float(m["low_01pct_fps"]) for m in run_metrics]),
-        "frametime_median_ms": stats_of([float(m["frametime_ms"]["median"]) for m in run_metrics]),
-        "frametime_p99_ms": stats_of([float(m["frametime_ms"]["p99"]) for m in run_metrics]),
-        "frametime_p999_ms": stats_of([float(m["frametime_ms"]["p999"]) for m in run_metrics]),
-        "max_fps_est": stats_of([round(1000.0 / float(m["frametime_ms"]["min"]), 2) for m in run_metrics if float(m["frametime_ms"]["min"]) > 0]),
+        "n_measured": len(valid_metrics),
+        "avg_fps": stats_of([float(m["avg_fps"]) for m in valid_metrics]),
+        "low_1pct_fps": stats_of([float(m["low_1pct_fps"]) for m in valid_metrics]),
+        "low_01pct_fps": stats_of([float(m["low_01pct_fps"]) for m in valid_metrics]),
+        "frametime_median_ms": stats_of([float(m["frametime_ms"]["median"]) for m in valid_metrics]),
+        "frametime_p99_ms": stats_of([float(m["frametime_ms"]["p99"]) for m in valid_metrics]),
+        "frametime_p999_ms": stats_of([float(m["frametime_ms"]["p999"]) for m in valid_metrics]),
+        "max_fps_est": stats_of(max_fps_vals),
     }
     if gpu_summaries:
         for gk in ("clock_gr_mhz", "power_w", "pcie_gen", "util_gpu", "enc_util"):
@@ -659,6 +673,7 @@ def execute_suite(args: argparse.Namespace) -> int:
                 ))
                 gpu_csv = rdir / "gpu.csv"
                 gpu_proc: subprocess.Popen[str] | None = None
+                run_start_ts = time.time()
                 try:
                     if assisted:
                         ready = BENCH_DIR / ".ready"
@@ -741,14 +756,15 @@ def execute_suite(args: argparse.Namespace) -> int:
                     fts = frametimes.parse_mangohud_csv(mh_csv)
                     metrics = {"source": str(mh_csv), **frametimes.compute_metrics(fts)}
                     (rdir / "metrics.json").write_text(json.dumps(metrics, indent=2) + "\n")
-                    if is_measured:
+                    if is_measured and "error" not in metrics and "avg_fps" in metrics:
                         measured_metrics.append(metrics)
                 if prof_spec.get("benchmark_results_glob"):
                     matches = []
                     for root in find_steam_roots():
                         matches.extend(Path(m) for m in glob.glob(str(root / prof_spec["benchmark_results_glob"])))
-                    if matches:
-                        newest = max(matches, key=lambda p: p.stat().st_mtime)
+                    fresh = [p for p in matches if p.stat().st_mtime >= run_start_ts]
+                    if fresh:
+                        newest = max(fresh, key=lambda p: p.stat().st_mtime)
                         shutil.copy2(newest, rdir / "summary.json")
                 gs = summarize_gpu_csv(gpu_csv)
                 if is_measured and gs:
@@ -774,6 +790,17 @@ def execute_suite(args: argparse.Namespace) -> int:
             pass
     agg_path.write_text(json.dumps(agg_out, indent=2) + "\n")
     print(f"Wrote {agg_path}")
+    failed_profiles: list[str] = []
+    for pid, pdata in agg_out["profiles"].items():
+        if pdata.get("error"):
+            failed_profiles.append(f"{pid}:{pdata['error']}")
+            continue
+        for ak, av in pdata.get("assertions", {}).items():
+            if not av.get("ok"):
+                failed_profiles.append(f"{pid}:{ak}")
+    if failed_profiles:
+        print(f"Benchmark failures: {', '.join(failed_profiles)}", file=sys.stderr)
+        return 1
     return 0
 
 
@@ -783,7 +810,11 @@ def cmd_capture_template(args: argparse.Namespace) -> int:
         print(json.dumps({"error": "preflight_failed", "preflight": pf}, indent=2))
         return 1
     suite = load_suite(Path(args.suite))
-    cp = next(p for p in suite["profiles"] if p["id"] == "cp2077_4k_rt")
+    by_id = {p["id"]: p for p in suite.get("profiles", [])}
+    cp = by_id.get("cp2077_4k_rt") or by_id.get("cp2077_ian")
+    if cp is None:
+        print("No cp2077_4k_rt or cp2077_ian profile found in suite", file=sys.stderr)
+        return 1
     env = os.environ.copy()
     env.setdefault("DISPLAY", ":0")
     env.setdefault("XAUTHORITY", str(Path.home() / ".Xauthority"))

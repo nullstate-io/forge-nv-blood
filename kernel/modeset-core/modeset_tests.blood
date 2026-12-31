@@ -1,0 +1,189 @@
+namespace forge_nv_modeset_core
+
+priv fn empty_snapshot() -> ModesetSnapshot {
+    ModesetSnapshot {
+        state: STATE_UNINIT,
+        prev_state: STATE_UNINIT,
+        hactive: 0u32,
+        vactive: 0u32,
+        refresh_mhz: 0u32,
+        clamped_refresh_mhz: 0u32,
+        colorspace: 0u32,
+        color_range: 0u32,
+        bpc: 0u32,
+        dsc_active: 0u32,
+        vrr_enabled: 0u32,
+        hdr_enabled: 0u32,
+        hdr_eotf: 0u32,
+        max_cll: 0u32,
+        max_fall: 0u32,
+        last_error: 0u32,
+        atomic_commits: 0u64,
+        tearing_flips: 0u64,
+        sync_flips: 0u64,
+        mode_rejects: 0u64,
+        dsc_rejects: 0u64,
+        hdr_rejects: 0u64,
+        vrr_clamps: 0u64,
+        state_transitions: 0u64,
+        fault_count: 0u64,
+        suspend_count: 0u64,
+    }
+}
+
+priv fn pa32ucdm_timing() -> ModeTiming {
+    ModeTiming {
+        hactive: PA32UCDM_WIDTH,
+        vactive: PA32UCDM_HEIGHT,
+        htotal: 4000u32,
+        vtotal: 2222u32,
+        pixel_clk_khz: 2133156u32,
+        refresh_mhz: PA32UCDM_NATIVE_MHZ,
+        colorspace: PA32UCDM_COLORSPACE_YCBCR422,
+        color_range: PA32UCDM_COLOR_RANGE_LIMITED,
+        bpc: 10u32,
+        frl_lanes: 4u32,
+        frl_rate_gbps: 12u32,
+        dsc_enable: 1u32,
+    }
+}
+
+priv fn pa32ucdm_dsc_pps() -> DscPpsParams {
+    DscPpsParams {
+        dsc_enable: 1u32,
+        bpc: 10u32,
+        bpp_x16: 128u32,
+        slice_width: 960u32,
+        slice_height: 108u32,
+        slice_count: 4u32,
+        chunk_size: 960u32,
+        _pad: 0u32,
+    }
+}
+
+test "single-head HDMI-0 state machine follows valid lifecycle and rejects illegal jumps" {
+    let st = modeset_state_new()
+    assert transition_state(mut st, .Mode240) == MS_CORE_EPROTO
+    assert st.last_error == ERR_BAD_TRANSITION
+    assert transition_state(mut st, .Probe) == MS_CORE_OK
+    assert transition_state(mut st, .Mode240) == MS_CORE_OK
+    assert transition_state(mut st, .VrrActive) == MS_CORE_OK
+    assert transition_state(mut st, .Hdr10Active) == MS_CORE_OK
+    assert transition_state(mut st, .TearingFlip) == MS_CORE_OK
+    assert transition_state(mut st, .Suspend) == MS_CORE_OK
+    assert st.suspend_count == 1u64
+    assert transition_state(mut st, .Probe) == MS_CORE_OK
+    assert transition_state(mut st, .Fault) == MS_CORE_OK
+    assert st.fault_count == 1u64
+    assert transition_state(mut st, .TearingFlip) == MS_CORE_EPROTO
+    assert transition_state(mut st, .Uninit) == MS_CORE_OK
+    assert st.state_transitions == 9u64
+}
+
+test "HDMI 2.1 timing validator accepts PA32UCDM 4K240 YCbCr422 Limited and rejects bad inputs" {
+    let t = pa32ucdm_timing()
+    assert validate_hdmi21_timing(t) == MS_CORE_OK
+
+    let bad_tmds = pa32ucdm_timing()
+    bad_tmds.frl_lanes = 0u32
+    bad_tmds.frl_rate_gbps = 0u32
+    assert validate_hdmi21_timing(bad_tmds) == MS_CORE_ERANGE
+
+    let bad_cs = pa32ucdm_timing()
+    bad_cs.colorspace = 9u32
+    assert validate_hdmi21_timing(bad_cs) == MS_CORE_EINVAL
+
+    let bad_total = pa32ucdm_timing()
+    bad_total.htotal = 3840u32
+    assert validate_hdmi21_timing(bad_total) == MS_CORE_EINVAL
+
+    let bad_rate = pa32ucdm_timing()
+    bad_rate.refresh_mhz = 300000u32
+    assert validate_hdmi21_timing(bad_rate) == MS_CORE_ERANGE
+}
+
+test "DSC 1.2 PPS bounds checker validates 4-slice 4K240 and rejects out-of-bounds PPS" {
+    let dsc = pa32ucdm_dsc_pps()
+    assert validate_dsc_pps(dsc, PA32UCDM_WIDTH, PA32UCDM_HEIGHT) == MS_CORE_OK
+
+    let bad_bpp = pa32ucdm_dsc_pps()
+    bad_bpp.bpp_x16 = 64u32
+    assert validate_dsc_pps(bad_bpp, PA32UCDM_WIDTH, PA32UCDM_HEIGHT) == MS_CORE_ERANGE
+
+    let over_bpp = pa32ucdm_dsc_pps()
+    over_bpp.bpc = 12u32
+    over_bpp.bpp_x16 = 513u32
+    assert validate_dsc_pps(over_bpp, PA32UCDM_WIDTH, PA32UCDM_HEIGHT) == MS_CORE_ERANGE
+
+    let bad_slice = pa32ucdm_dsc_pps()
+    bad_slice.slice_width = 1000u32
+    assert validate_dsc_pps(bad_slice, PA32UCDM_WIDTH, PA32UCDM_HEIGHT) == MS_CORE_EINVAL
+
+    let bad_height = pa32ucdm_dsc_pps()
+    bad_height.slice_height = 4u32
+    assert validate_dsc_pps(bad_height, PA32UCDM_WIDTH, PA32UCDM_HEIGHT) == MS_CORE_ERANGE
+
+    let disabled = pa32ucdm_dsc_pps()
+    disabled.dsc_enable = 0u32
+    disabled.bpp_x16 = 0u32
+    assert validate_dsc_pps(disabled, PA32UCDM_WIDTH, PA32UCDM_HEIGHT) == MS_CORE_OK
+}
+
+test "VRR refresh clamp enforces floor/ceiling and HDR10 validates ST.2084 MaxCLL/MaxFALL" {
+    let st = modeset_state_new()
+    assert core_validate_mode(mut st, pa32ucdm_timing(), pa32ucdm_dsc_pps()) == MS_CORE_OK
+    assert st.state == STATE_MODE240
+    assert st.dsc_active == 1u32
+
+    let hdr_cfg = HdrVrrConfig {
+        vrr_enable: 1u32,
+        vrr_min_mhz: 48000u32,
+        vrr_max_mhz: PA32UCDM_NATIVE_MHZ,
+        hdr_enable: 1u32,
+        eotf: HDR_EOTF_ST2084,
+        max_cll: 1000u32,
+        max_fall: 450u32,
+        min_luma_x10000: 5u32,
+    }
+    let clamped: u32 = 0u32
+    assert core_set_hdr_vrr(mut st, hdr_cfg, 250000u32, mut clamped) == MS_CORE_OK
+    assert clamped == PA32UCDM_NATIVE_MHZ
+    assert st.vrr_clamps == 1u64
+    assert st.state == STATE_HDR10_ACTIVE
+
+    assert core_set_hdr_vrr(mut st, hdr_cfg, 30000u32, mut clamped) == MS_CORE_OK
+    assert clamped == 48000u32
+    assert st.vrr_clamps == 2u64
+
+    let bad_hdr = hdr_cfg
+    bad_hdr.max_fall = 1200u32
+    assert core_set_hdr_vrr(mut st, bad_hdr, 120000u32, mut clamped) == MS_CORE_ERANGE
+    assert st.hdr_rejects == 1u64
+
+    let bad_eotf = hdr_cfg
+    bad_eotf.eotf = HDR_EOTF_SDR
+    assert core_set_hdr_vrr(mut st, bad_eotf, 120000u32, mut clamped) == MS_CORE_EINVAL
+    assert st.hdr_rejects == 2u64
+}
+
+test "commit, tearing/sync flip counters, and snapshot preserve exact ABI fields" {
+    let st = modeset_state_new()
+    assert core_record_commit(mut st, PA32UCDM_WIDTH, PA32UCDM_HEIGHT, PA32UCDM_NATIVE_MHZ, 1u32, 1u32, 1u32) == MS_CORE_OK
+    assert st.state == STATE_TEARING_FLIP
+    assert st.atomic_commits == 1u64
+    assert st.tearing_flips == 1u64
+    assert core_record_flip(mut st, 1u32, 1u32, 1u32) == 2u64
+    assert core_record_flip(mut st, 0u32, 1u32, 1u32) == 3u64
+    assert st.state == STATE_HDR10_ACTIVE
+
+    let snap = empty_snapshot()
+    assert core_snapshot(st, mut snap) == MS_CORE_OK
+    assert snap.hactive == PA32UCDM_WIDTH
+    assert snap.vactive == PA32UCDM_HEIGHT
+    assert snap.refresh_mhz == PA32UCDM_NATIVE_MHZ
+    assert snap.colorspace == PA32UCDM_COLORSPACE_YCBCR422
+    assert snap.color_range == PA32UCDM_COLOR_RANGE_LIMITED
+    assert snap.tearing_flips == 2u64
+    assert snap.sync_flips == 1u64
+    assert snap.atomic_commits == 1u64
+}

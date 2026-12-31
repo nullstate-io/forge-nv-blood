@@ -138,10 +138,21 @@ priv fn bench_ref_slab_zero_alloc() -> u32 {
     if !ref_slab_inc(mut slab, 5u32) { return 0u32 }
     let (last1, p1) = ref_slab_dec(mut slab, 5u32)
     if last1 || p1 != 0u64 { return 0u32 }
+    // Cannot force-free a live slot (rc == 1).
+    if ref_slab_free(mut slab, 5u32) { return 0u32 }
     let (last2, p2) = ref_slab_dec(mut slab, 5u32)
     if !last2 || p2 != 0x1005u64 { return 0u32 }
-    if !ref_slab_free(mut slab, 5u32) { return 0u32 }
+    // dec on last ref clears in_use=0 and decrements used; inc & free must both reject.
+    if slab.used != MS_REF_SLAB_CAP - 1u32 { return 0u32 }
+    if ref_slab_inc(mut slab, 5u32) { return 0u32 }
     if ref_slab_free(mut slab, 5u32) { return 0u32 }
+    // Simulate a stale in_use=1, rc=0 slot: inc must reject, free must succeed cleanly.
+    slab.slots[5].in_use = 1u32
+    slab.slots[5].refcount = 0u32
+    slab.used = slab.used + 1u32
+    if ref_slab_inc(mut slab, 5u32) { return 0u32 }
+    if !ref_slab_free(mut slab, 5u32) { return 0u32 }
+    if slab.used != MS_REF_SLAB_CAP - 1u32 { return 0u32 }
     let reuse = ref_slab_alloc(mut slab, 0xBEEFu64)
     if reuse != 5u32 { return 0u32 }
     1u32
@@ -162,4 +173,20 @@ test "CCD1 affinity, GB202 modeset policies, and RefPtrSlab pass with zero heap 
     assert ms_power_tag(.Active) == MS_POWER_ACTIVE
     assert ms_power_tag(.Suspended) == MS_POWER_SUSPENDED
     assert ms_power_tag(.Unloading) == MS_POWER_UNLOADING
+}
+
+test "decode_boot_regs rejects 0xFFFF_FFFF disconnected PCI sentinel" {
+    let bad0 = decode_boot_regs(0xFFFF_FFFFu32, 0x1b2a1000u32)
+    assert bad0.is_gb202 == 0u32 && bad0.arch == 0u32 && bad0.impl_id == 0u32
+    assert bad0.rev_major == 0u32 && bad0.rev_minor == 0u32 && bad0.boot0_raw == 0xFFFF_FFFFu32
+
+    let bad42 = decode_boot_regs(0x1b2000a1u32, 0xFFFF_FFFFu32)
+    assert bad42.is_gb202 == 0u32 && bad42.arch == 0u32 && bad42.impl_id == 0u32
+    assert bad42.rev_major == 0u32 && bad42.rev_minor == 0u32 && bad42.boot42_raw == 0xFFFF_FFFFu32
+}
+
+test "Gb202State blocks Init -> Reset -> Init shortcut" {
+    assert state_tag(next_state(.Init, EV_RESET_REQ)) == STATE_INIT
+    assert state_tag(next_state(.GspBoot, EV_RESET_REQ)) == STATE_RESET
+    assert state_tag(next_state(.Fault { code: 42u32 }, EV_RESET_REQ)) == STATE_RESET
 }

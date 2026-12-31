@@ -81,16 +81,10 @@ def render_table(aggs: dict[str, dict[str, Any]]) -> str:
     return "\n".join(lines) + "\n"
 
 
-def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description="Render BENCH-TABLE.md from aggregate.json files")
-    ap.add_argument("--runs-dir", default=str(DEFAULT_RUNS))
-    ap.add_argument("--out", default=str(DEFAULT_OUT))
-    args = ap.parse_args(argv)
-
-    runs_dir = Path(args.runs_dir)
+def load_aggregates(runs_dir: Path) -> dict[str, dict[str, Any]]:
     aggs: dict[str, dict[str, Any]] = {}
     if runs_dir.is_dir():
-        for lbl in ("stock", "tuned"):
+        for lbl in ("stock", "tuned-stock", "tuned", "stage2a", "final"):
             p = runs_dir / lbl / "aggregate.json"
             if p.exists():
                 aggs[lbl] = json.loads(p.read_text())
@@ -98,6 +92,17 @@ def main(argv: list[str] | None = None) -> int:
             lbl = p.parent.name
             if lbl not in aggs:
                 aggs[lbl] = json.loads(p.read_text())
+    return aggs
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description="Render BENCH-TABLE.md from aggregate.json files")
+    ap.add_argument("--runs-dir", default=str(DEFAULT_RUNS))
+    ap.add_argument("--out", default=str(DEFAULT_OUT))
+    args = ap.parse_args(argv)
+
+    runs_dir = Path(args.runs_dir)
+    aggs = load_aggregates(runs_dir)
 
     out = Path(args.out)
     out.parent.mkdir(parents=True, exist_ok=True)

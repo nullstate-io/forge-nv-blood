@@ -103,7 +103,10 @@ pub fn dev_state_next(cur: Gb202DevState, ev: u32) -> Gb202DevState {
         return .Fault
     }
     if ev == DEV_EV_RESET_REQ {
-        return .Resetting
+        return match cur {
+            .Init => .Fault,
+            _ => .Resetting,
+        }
     }
     match cur {
         .Init => {
@@ -172,11 +175,11 @@ pub fn note_irq(mut stats: NvOsStats) {
 }
 
 pub fn boot42_decode(boot0: u32, boot42: u32, mut rev_major: u32, mut rev_minor: u32) -> u32 {
-    rev_major = (boot42 >> 16u32) & 0xFu32
-    rev_minor = (boot42 >> 12u32) & 0xFu32
     if boot0 == 0xFFFF_FFFFu32 || boot42 == 0xFFFF_FFFFu32 {
         return 0u32
     }
+    rev_major = (boot42 >> 16u32) & 0xFu32
+    rev_minor = (boot42 >> 12u32) & 0xFu32
     let arch_impl = (boot42 >> 20u32) & 0x1FFu32
     if arch_impl == GB202_ARCH_IMPL_ID { 1u32 } else { 0u32 }
 }

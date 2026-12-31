@@ -29,6 +29,70 @@ pub fn gsp_entry_cmdq_push_hdr(mut ring: GspSpscRing, hdr: MsgqElementHeader) ->
     gsp_cmdq_push_hdr(mut ring, hdr)
 }
 
+@c_fn("forge_gsp_rpc_record_tx", signal_safe: true)
+pub fn gsp_entry_record_tx(
+    mut st: GspRpcTelemetry,
+    fn_id: u32,
+    payload_bytes: u32,
+    mctp_ok: u32,
+) -> i32 {
+    rpc_record_tx(mut st, fn_id, payload_bytes, mctp_ok)
+}
+
+@c_fn("forge_gsp_rpc_record_rx", signal_safe: true)
+pub fn gsp_entry_record_rx(
+    mut st: GspRpcTelemetry,
+    fn_id: u32,
+    payload_bytes: u32,
+    mctp_magic: u32,
+    mctp_hdr: u32,
+    nvdm_hdr: u32,
+    csum_ok: u32,
+) -> i32 {
+    rpc_record_rx(mut st, fn_id, payload_bytes, mctp_magic, mctp_hdr, nvdm_hdr, csum_ok)
+}
+
+@c_fn("forge_gsp_rpc_validate_mctp", signal_safe: true)
+pub fn gsp_entry_validate_mctp(
+    mctp_magic: u32,
+    mctp_payload_size: u32,
+    mctp_hdr: u32,
+    nvdm_hdr: u32,
+    encrypted: u32,
+) -> i32 {
+    validate_mctp_elem(mctp_magic, mctp_payload_size, mctp_hdr, nvdm_hdr, encrypted)
+}
+
+@c_fn("forge_gsp_rpc_check_fsp_status", signal_safe: true)
+pub fn gsp_entry_check_fsp_status(
+    therm_scratch: u32,
+    s0: u32,
+    s1: u32,
+    s2: u32,
+    s3: u32,
+    elapsed_us: u32,
+    mut st: GspRpcTelemetry,
+) -> i32 {
+    fsp_check_boot_status(therm_scratch, s0, s1, s2, s3, elapsed_us, mut st)
+}
+
+@c_fn("forge_gsp_rpc_verify_wpr2_meta", signal_safe: true)
+pub fn gsp_entry_verify_wpr2_meta(
+    magic: u64,
+    revision: u64,
+    verified: u64,
+    mut st: GspRpcTelemetry,
+) -> i32 {
+    let rc = wpr2_verify_meta_fields(magic, revision, verified)
+    st.wpr2_verified = if rc == WPR2_OK { 1u32 } else { 0u32 }
+    rc
+}
+
+@c_fn("forge_gsp_rpc_snapshot_stats", signal_safe: true)
+pub fn gsp_entry_snapshot_stats(src: GspRpcTelemetry, mut dst: GspRpcTelemetry) -> i32 {
+    rpc_snapshot_stats(src, mut dst)
+}
+
 priv shareable extern service CoreSym {
     @c_symbol("forge_nv_gsp_wpr2_compute")
     fn wpr2_compute_sym() -> std.ffi.CFn<fn(u64, u64, u64, u64, u64, mut GspWpr2Layout) -> i32>
@@ -38,6 +102,18 @@ priv shareable extern service CoreSym {
     fn boot_step_sym() -> std.ffi.CFn<fn(mut GspBootContext, u32) -> i32>
     @c_symbol("forge_nv_gsp_cmdq_push_hdr")
     fn cmdq_push_hdr_sym() -> std.ffi.CFn<fn(mut GspSpscRing, MsgqElementHeader) -> i32>
+    @c_symbol("forge_gsp_rpc_record_tx")
+    fn record_tx_sym() -> std.ffi.CFn<fn(mut GspRpcTelemetry, u32, u32, u32) -> i32>
+    @c_symbol("forge_gsp_rpc_record_rx")
+    fn record_rx_sym() -> std.ffi.CFn<fn(mut GspRpcTelemetry, u32, u32, u32, u32, u32, u32) -> i32>
+    @c_symbol("forge_gsp_rpc_validate_mctp")
+    fn validate_mctp_sym() -> std.ffi.CFn<fn(u32, u32, u32, u32, u32) -> i32>
+    @c_symbol("forge_gsp_rpc_check_fsp_status")
+    fn check_fsp_sym() -> std.ffi.CFn<fn(u32, u32, u32, u32, u32, u32, mut GspRpcTelemetry) -> i32>
+    @c_symbol("forge_gsp_rpc_verify_wpr2_meta")
+    fn verify_wpr2_meta_sym() -> std.ffi.CFn<fn(u64, u64, u64, mut GspRpcTelemetry) -> i32>
+    @c_symbol("forge_gsp_rpc_snapshot_stats")
+    fn snapshot_stats_sym() -> std.ffi.CFn<fn(GspRpcTelemetry, mut GspRpcTelemetry) -> i32>
 }
 
 pub fn main() -> u8 {
@@ -46,6 +122,12 @@ pub fn main() -> u8 {
         let _f1 = CoreSym.checksum_sym()
         let _f2 = CoreSym.boot_step_sym()
         let _f3 = CoreSym.cmdq_push_hdr_sym()
+        let _f4 = CoreSym.record_tx_sym()
+        let _f5 = CoreSym.record_rx_sym()
+        let _f6 = CoreSym.validate_mctp_sym()
+        let _f7 = CoreSym.check_fsp_sym()
+        let _f8 = CoreSym.verify_wpr2_meta_sym()
+        let _f9 = CoreSym.snapshot_stats_sym()
         let (rc, _wpr) = wpr2_compute(
             GB202_FB_SIZE_BYTES,
             18874368u64,

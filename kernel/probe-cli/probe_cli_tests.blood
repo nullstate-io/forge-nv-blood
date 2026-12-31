@@ -1,0 +1,39 @@
+namespace probe_cli
+
+test "UAPI struct sizes match kernel ioctl encodings" {
+    assert std.mem.size_of<Boot0Decoded>() == 32u64
+    assert std.mem.size_of<ProbeInfo>() == 72u64
+    assert std.mem.size_of<StateSnapshot>() == 16u64
+    assert std.mem.size_of<StateReq>() == 24u64
+    assert std.mem.size_of<DmaResult>() == 32u64
+    assert std.mem.size_of<DmaReq>() == 40u64
+    assert std.mem.size_of<SlabResult>() == 32u64
+    assert std.mem.size_of<TimelineResult>() == 32u64
+    assert IOC_INFO == 0x80484601u64
+    assert IOC_STATE_STEP == 0xC0184602u64
+    assert IOC_DMA_TEST == 0xC0284603u64
+    assert IOC_SLAB_TEST == 0x80204604u64
+    assert IOC_TIMELINE_TEST == 0x80204605u64
+}
+
+test "state and event tag constants are distinct and ordered" {
+    assert STATE_IDLE == 2u32
+    assert STATE_GAMING == 3u32
+    assert STATE_GAMING_STREAM == 4u32
+    assert STATE_FAULT == 7u32
+    assert EV_START_GSP == 1u32
+    assert EV_GSP_READY == 2u32
+    assert EV_ENTER_GAMING == 3u32
+    assert EV_START_STREAM == 4u32
+    assert EV_STOP_STREAM == 5u32
+    assert EV_EXIT_GAMING == 6u32
+    assert EV_FAULT == 11u32
+}
+
+test "hex_u64 formats zero, nibble, ioctl, and max values" {
+    assert hex_u64(0u64) == "0x0"
+    assert hex_u64(0xFu64) == "0xf"
+    assert hex_u64(0x10u64) == "0x10"
+    assert hex_u64(0x80484601u64) == "0x80484601"
+    assert hex_u64(0xFFFFFFFFFFFFFFFFu64) == "0xffffffffffffffff"
+}

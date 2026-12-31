@@ -1,6 +1,7 @@
 namespace forge_nv_core
 
-// Header occupies 4 u32 words (16 bytes) per 32-byte GSP RPC ring slot.
+// Stage 1 probe synthetic DMA ring test (distinct from kernel/gsp-rpc/ 620.70.10 MSGQ v2.0 wire format).
+// Header occupies 4 u32 words (16 bytes) per 32-byte synthetic probe ring slot.
 pub const GSP_SLOT_WORDS: u32 = 8u32
 pub const GSP_HDR_MAGIC: u32 = 0x47535031u32
 

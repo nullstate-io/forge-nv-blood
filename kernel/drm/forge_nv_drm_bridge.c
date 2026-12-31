@@ -13,6 +13,7 @@
 #include <linux/module.h>
 #include <linux/file.h>
 #include <linux/ktime.h>
+#include <linux/mutex.h>
 #include <linux/spinlock.h>
 #include <drm/drm_crtc.h>
 #include <drm/drm_device.h>
@@ -136,6 +137,9 @@ int forge_nv_drm_scanout_export_ioctl(struct drm_device *dev,
 	if (!drm_core_check_feature(dev, DRIVER_MODESET))
 		return -EOPNOTSUPP;
 
+	if (req->flags & ~DRM_RDWR)
+		return -EINVAL;
+
 	drm_modeset_lock_all(dev);
 	drm_for_each_crtc(crtc, dev) {
 		if (crtc->state && crtc->state->active &&
@@ -162,7 +166,7 @@ int forge_nv_drm_scanout_export_ioctl(struct drm_device *dev,
 	rc = forge_nv_drm_scanout_latest(&g_scanout_ring, &req->snapshot);
 	spin_unlock_irqrestore(&g_forge_drm_lock, flags);
 
-	if (rc != 0) {
+	if (rc != 0 || req->snapshot.fb_id != active_fb->base.id) {
 		memset(&req->snapshot, 0, sizeof(req->snapshot));
 		req->snapshot.fb_id = active_fb->base.id;
 		req->snapshot.width = active_fb->width;
@@ -177,10 +181,12 @@ int forge_nv_drm_scanout_export_ioctl(struct drm_device *dev,
 	if (req->flags & DRM_RDWR)
 		fd_flags |= O_RDWR;
 
-	if (gem->dma_buf) {
+	mutex_lock(&dev->object_name_lock);
+	if (gem->dma_buf && get_file_active(&gem->dma_buf->file))
 		dmabuf = gem->dma_buf;
-		get_dma_buf(dmabuf);
-	} else {
+	mutex_unlock(&dev->object_name_lock);
+
+	if (!dmabuf) {
 		dmabuf = drm_gem_prime_export(gem, fd_flags);
 		if (IS_ERR(dmabuf)) {
 			int err = PTR_ERR(dmabuf);
@@ -194,8 +200,10 @@ int forge_nv_drm_scanout_export_ioctl(struct drm_device *dev,
 	fd = dma_buf_fd(dmabuf, fd_flags);
 	drm_gem_object_put(gem);
 	drm_framebuffer_put(active_fb);
-	if (fd < 0)
+	if (fd < 0) {
+		dma_buf_put(dmabuf);
 		return fd;
+	}
 
 	req->dmabuf_fd = fd;
 	req->timeline_point = req->snapshot.timeline_point;

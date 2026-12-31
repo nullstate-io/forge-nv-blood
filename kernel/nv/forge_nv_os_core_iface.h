@@ -2,7 +2,7 @@
 #ifndef FORGE_NV_OS_CORE_IFACE_H
 #define FORGE_NV_OS_CORE_IFACE_H
 
-/* Reuse Agent 5 canonical @repr(C) ABI header directly to guarantee zero drift. */
+/* Reuse the canonical forge-nv-blood OS core @repr(C) ABI header directly to prevent drift. */
 #ifdef __KERNEL__
 #include <linux/string.h>
 #endif

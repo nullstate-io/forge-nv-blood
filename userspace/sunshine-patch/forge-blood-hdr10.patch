@@ -1,0 +1,695 @@
+diff --git a/src/forge_stream_hook.hpp b/src/forge_stream_hook.hpp
+new file mode 100644
+index 0000000..489b3a7
+--- /dev/null
++++ b/src/forge_stream_hook.hpp
+@@ -0,0 +1,312 @@
++/**
++ * @file src/forge_stream_hook.hpp
++ * @brief Optional runtime dlopen hook for forge-nv-blood zero-copy stream bridge.
++ */
++#pragma once
++
++#if defined(__linux__)
++
++#include <algorithm>
++#include <chrono>
++#include <cstdint>
++#include <cstdlib>
++#include <dlfcn.h>
++#include <poll.h>
++#include <string>
++#include <vector>
++
++#include "logging.h"
++
++namespace forge_stream {
++
++  inline constexpr uint32_t CODEC_AV1 = 1u;
++  inline constexpr uint32_t CODEC_HEVC = 2u;
++  inline constexpr uint32_t CODEC_H264 = 3u;
++  inline constexpr uint32_t FLAG_IDR = (1u << 0);
++  inline constexpr int32_t ERR_FULL = -2;
++  inline constexpr size_t MAX_SCRATCH_BYTES = 8u * 1024u * 1024u;
++  inline constexpr uint64_t DEFAULT_MAX_AGE_NS = 500000000ULL;
++  inline constexpr const char *DEFAULT_SO_PATH = "/home/ian/work/blood/forge-nv-blood/userspace/forge-stream/build/libforge_stream_bridge.so";
++  inline constexpr const char *DEFAULT_RING_NAME = "/forge-stream-ring";
++
++  struct ForgeStreamHandle;
++
++  struct ForgeStreamFrameMeta {
++    uint64_t seq;
++    uint32_t payload_len;
++    uint32_t flags;
++    uint64_t present_ns;
++    uint64_t encode_done_ns;
++    uint64_t pts_us;
++  };
++
++  struct ForgeStreamStats {
++    uint32_t codec;
++    uint32_t bit_depth;
++    uint32_t hdr_active;
++    uint32_t width;
++    uint32_t height;
++    uint32_t fps;
++    uint32_t active_game_pid;
++    uint32_t force_idr_req;
++    uint64_t ring_capacity;
++    uint64_t write_pos;
++    uint64_t read_pos;
++    uint64_t seq;
++    uint64_t last_idr_seq;
++    uint64_t producer_alive_ns;
++    uint64_t consumer_alive_ns;
++    uint64_t frames_written;
++    uint64_t frames_dropped_slow;
++    uint64_t frames_read;
++  };
++
++  using fn_open_t = ForgeStreamHandle *(*)(const char *);
++  using fn_close_t = void (*)(ForgeStreamHandle *);
++  using fn_read_frame_t = int32_t (*)(ForgeStreamHandle *, uint8_t *, uint32_t, ForgeStreamFrameMeta *);
++  using fn_request_idr_t = int32_t (*)(ForgeStreamHandle *);
++  using fn_is_alive_t = int32_t (*)(const ForgeStreamHandle *, uint64_t);
++  using fn_stats_t = int32_t (*)(const ForgeStreamHandle *, ForgeStreamStats *);
++  using fn_poll_fd_t = int32_t (*)(const ForgeStreamHandle *);
++
++  inline uint32_t codec_from_sunshine(int video_format) {
++    switch (video_format) {
++      case 2:
++        return CODEC_AV1;
++      case 1:
++        return CODEC_HEVC;
++      case 0:
++      default:
++        return CODEC_H264;
++    }
++  }
++
++  class bridge_t {
++  public:
++    bridge_t() {
++      const char *disabled = std::getenv("FORGE_STREAM_DISABLE");
++      if (disabled && disabled[0] == '1') {
++        return;
++      }
++
++      const char *so_path = std::getenv("FORGE_STREAM_BRIDGE_SO");
++      if (!so_path || !so_path[0]) {
++        so_path = DEFAULT_SO_PATH;
++      }
++
++      const char *ring_name = std::getenv("FORGE_STREAM_RING_NAME");
++      ring_name_ = (ring_name && ring_name[0]) ? ring_name : DEFAULT_RING_NAME;
++
++      dl_ = dlopen(so_path, RTLD_NOW | RTLD_LOCAL);
++      if (!dl_) {
++        BOOST_LOG(debug) << "forge-stream: bridge library unavailable (" << so_path << "): " << dlerror();
++        return;
++      }
++
++      fn_open_ = reinterpret_cast<fn_open_t>(dlsym(dl_, "forge_stream_open"));
++      fn_close_ = reinterpret_cast<fn_close_t>(dlsym(dl_, "forge_stream_close"));
++      fn_read_frame_ = reinterpret_cast<fn_read_frame_t>(dlsym(dl_, "forge_stream_read_frame"));
++      fn_request_idr_ = reinterpret_cast<fn_request_idr_t>(dlsym(dl_, "forge_stream_request_idr"));
++      fn_is_alive_ = reinterpret_cast<fn_is_alive_t>(dlsym(dl_, "forge_stream_is_alive"));
++      fn_stats_ = reinterpret_cast<fn_stats_t>(dlsym(dl_, "forge_stream_stats"));
++      fn_poll_fd_ = reinterpret_cast<fn_poll_fd_t>(dlsym(dl_, "forge_stream_poll_fd"));
++
++      if (!fn_open_ || !fn_close_ || !fn_read_frame_ || !fn_request_idr_ || !fn_is_alive_ || !fn_stats_ || !fn_poll_fd_) {
++        BOOST_LOG(warning) << "forge-stream: missing symbols in " << so_path << ", disabling zero-copy hook";
++        dlclose(dl_);
++        dl_ = nullptr;
++        return;
++      }
++
++      scratch_.resize(512u * 1024u);
++      BOOST_LOG(info) << "forge-stream: loaded bridge " << so_path << " (ring=" << ring_name_ << ")";
++    }
++
++    ~bridge_t() {
++      close_handle();
++      if (dl_) {
++        dlclose(dl_);
++        dl_ = nullptr;
++      }
++    }
++
++    bridge_t(const bridge_t &) = delete;
++    bridge_t &operator=(const bridge_t &) = delete;
++
++    bool loaded() const {
++      return dl_ != nullptr;
++    }
++
++    bool active() const {
++      return active_;
++    }
++
++    bool awaiting_idr() const {
++      return awaiting_idr_;
++    }
++
++    void deactivate() {
++      if (active_) {
++        active_ = false;
++        awaiting_idr_ = false;
++      }
++    }
++
++    bool check_live(int video_format, int width, int height, int dynamic_range) {
++      if (!dl_) {
++        return false;
++      }
++
++      const auto now = std::chrono::steady_clock::now();
++      if (!handle_) {
++        if (now < next_open_attempt_) {
++          return false;
++        }
++        handle_ = fn_open_(ring_name_.c_str());
++        if (!handle_) {
++          next_open_attempt_ = now + std::chrono::milliseconds(500);
++          return false;
++        }
++      }
++
++      if (!fn_is_alive_(handle_, DEFAULT_MAX_AGE_NS)) {
++        if (active_) {
++          BOOST_LOG(info) << "forge-stream: producer inactive, falling back to desktop capture";
++          active_ = false;
++          awaiting_idr_ = false;
++        }
++        close_handle();
++        next_open_attempt_ = now + std::chrono::milliseconds(250);
++        return false;
++      }
++
++      ForgeStreamStats st {};
++      if (fn_stats_(handle_, &st) != 0) {
++        if (active_) {
++          BOOST_LOG(info) << "forge-stream: stats failed, falling back to desktop capture";
++          active_ = false;
++          awaiting_idr_ = false;
++        }
++        return false;
++      }
++
++      const uint32_t expected_codec = codec_from_sunshine(video_format);
++      const bool hdr_ok = (dynamic_range != 0) ? (st.bit_depth >= 10u && st.hdr_active != 0u) : (st.hdr_active == 0u);
++      const bool match = (st.codec == expected_codec) &&
++                         (st.width == static_cast<uint32_t>(width)) &&
++                         (st.height == static_cast<uint32_t>(height)) &&
++                         hdr_ok;
++
++      if (!match) {
++        if (active_) {
++          BOOST_LOG(info) << "forge-stream: format mismatch (ring codec=" << st.codec
++                          << " " << st.width << "x" << st.height << " " << st.bit_depth
++                          << "-bit hdr=" << st.hdr_active << "), falling back";
++          active_ = false;
++          awaiting_idr_ = false;
++        }
++        return false;
++      }
++
++      if (!active_) {
++        active_ = true;
++        awaiting_idr_ = true;
++        dropped_pre_idr_ = 0u;
++        BOOST_LOG(info) << "forge-stream: zero-copy bypass ACTIVE (codec=" << st.codec
++                        << " " << st.width << "x" << st.height << " " << st.bit_depth
++                        << "-bit hdr=" << st.hdr_active << " pid=" << st.active_game_pid << "), awaiting IDR";
++        fn_request_idr_(handle_);
++      }
++      return true;
++    }
++
++    void request_idr() {
++      if (handle_ && fn_request_idr_) {
++        fn_request_idr_(handle_);
++      }
++    }
++
++    int poll_wait(int timeout_ms) const {
++      if (!handle_ || !fn_poll_fd_) {
++        return 0;
++      }
++      const int fd = fn_poll_fd_(handle_);
++      if (fd < 0) {
++        return 0;
++      }
++      struct pollfd pfd {};
++      pfd.fd = fd;
++      pfd.events = POLLIN;
++      return ::poll(&pfd, 1, timeout_ms);
++    }
++
++    // Returns > 0 when a frame was copied into out_data, 0 when empty, < 0 on error.
++    // Retries after resizing up to MAX_SCRATCH_BYTES (8 MiB), and drops non-IDR frames
++    // until the first IDR arrives after activation.
++    int32_t read_frame(std::vector<uint8_t> &out_data, ForgeStreamFrameMeta &out_meta) {
++      if (!handle_ || !fn_read_frame_) {
++        return -1;
++      }
++      while (true) {
++        int32_t rc = 0;
++        while (true) {
++          rc = fn_read_frame_(handle_, scratch_.data(), static_cast<uint32_t>(scratch_.size()), &out_meta);
++          if (rc == ERR_FULL && scratch_.size() < MAX_SCRATCH_BYTES) {
++            const size_t next_sz = std::min<size_t>(scratch_.size() * 2u, MAX_SCRATCH_BYTES);
++            scratch_.resize(next_sz);
++            continue;
++          }
++          break;
++        }
++        if (rc == ERR_FULL) {
++          BOOST_LOG(warning) << "forge-stream: frame exceeds " << MAX_SCRATCH_BYTES << " bytes; falling back";
++          active_ = false;
++          awaiting_idr_ = false;
++          return ERR_FULL;
++        }
++        if (rc <= 0) {
++          return rc;
++        }
++        const bool is_idr = (out_meta.flags & FLAG_IDR) != 0u;
++        if (awaiting_idr_) {
++          if (!is_idr) {
++            ++dropped_pre_idr_;
++            continue;
++          }
++          awaiting_idr_ = false;
++          BOOST_LOG(info) << "forge-stream: first IDR received (dropped " << dropped_pre_idr_ << " pre-IDR frame(s))";
++        }
++        out_data.assign(scratch_.data(), scratch_.data() + rc);
++        return rc;
++      }
++    }
++
++  private:
++    void close_handle() {
++      if (handle_ && fn_close_) {
++        fn_close_(handle_);
++      }
++      handle_ = nullptr;
++    }
++
++    void *dl_ = nullptr;
++    std::string ring_name_ = DEFAULT_RING_NAME;
++    ForgeStreamHandle *handle_ = nullptr;
++    bool active_ = false;
++    bool awaiting_idr_ = false;
++    uint32_t dropped_pre_idr_ = 0u;
++    std::chrono::steady_clock::time_point next_open_attempt_ {};
++    std::vector<uint8_t> scratch_;
++
++    fn_open_t fn_open_ = nullptr;
++    fn_close_t fn_close_ = nullptr;
++    fn_read_frame_t fn_read_frame_ = nullptr;
++    fn_request_idr_t fn_request_idr_ = nullptr;
++    fn_is_alive_t fn_is_alive_ = nullptr;
++    fn_stats_t fn_stats_ = nullptr;
++    fn_poll_fd_t fn_poll_fd_ = nullptr;
++  };
++
++}  // namespace forge_stream
++
++#endif  // defined(__linux__)
+diff --git a/src/platform/linux/cuda.cpp b/src/platform/linux/cuda.cpp
+index 0cacea4..096ed20 100644
+--- a/src/platform/linux/cuda.cpp
++++ b/src/platform/linux/cuda.cpp
+@@ -190,8 +190,8 @@ namespace cuda {
+ 
+       auto hwframe_ctx = (AVHWFramesContext *) hw_frames_ctx->data;
+ 
+-      if (hwframe_ctx->sw_format != AV_PIX_FMT_NV12 && hwframe_ctx->sw_format != AV_PIX_FMT_YUV444P) {
+-        BOOST_LOG(error) << "cuda::cuda_t doesn't support any format other than AV_PIX_FMT_NV12 and AV_PIX_FMT_YUV444P"sv;
++      if (hwframe_ctx->sw_format != AV_PIX_FMT_NV12 && hwframe_ctx->sw_format != AV_PIX_FMT_YUV444P && hwframe_ctx->sw_format != AV_PIX_FMT_P010LE) {
++        BOOST_LOG(error) << "cuda::cuda_t doesn't support any format other than AV_PIX_FMT_NV12, AV_PIX_FMT_P010LE and AV_PIX_FMT_YUV444P"sv;
+         return -1;
+       }
+ 
+@@ -203,6 +203,7 @@ namespace cuda {
+       }
+ 
+       is_yuv444 = (hwframe_ctx->sw_format == AV_PIX_FMT_YUV444P);
++      is_p010 = (hwframe_ctx->sw_format == AV_PIX_FMT_P010LE);
+ 
+       auto cuda_ctx = (AVCUDADeviceContext *) hwframe_ctx->device_ctx->hwctx;
+ 
+@@ -255,6 +256,8 @@ namespace cuda {
+ 
+       if (is_yuv444) {
+         sws.convert_yuv444(frame->data[0], frame->data[1], frame->data[2], frame->linesize[0], tex->texture.linear, stream.get(), {frame->width, frame->height, 0, 0});
++      } else if (is_p010) {
++        sws.convert_p010(frame->data[0], frame->data[1], frame->linesize[0], frame->linesize[1], tex->texture.linear, stream.get(), {frame->width, frame->height, 0, 0});
+       } else {
+         sws.convert_nv12(frame->data[0], frame->data[1], frame->linesize[0], frame->linesize[1], tex->texture.linear, stream.get(), {frame->width, frame->height, 0, 0});
+       }
+@@ -279,7 +282,8 @@ namespace cuda {
+     // When height and width don't change, it's not necessary to use linear interpolation
+     bool linear_interpolation;  ///< Whether the CUDA converter uses linear interpolation.
+ 
+-    bool is_yuv444;  ///< Whether the CUDA converter outputs YUV 4:4:4.
++    bool is_yuv444 = false;  ///< Whether the CUDA converter outputs YUV 4:4:4.
++    bool is_p010 = false;  ///< Whether the CUDA converter outputs 10-bit P010LE.
+ 
+     sws_t sws;  ///< Software scaler used for CUDA frame conversion fallback paths.
+   };
+@@ -299,6 +303,9 @@ namespace cuda {
+       if (is_yuv444) {
+         return sws.load_ram(img, tex.array) || sws.convert_yuv444(frame->data[0], frame->data[1], frame->data[2], frame->linesize[0], tex_obj(tex), stream.get());
+       }
++      if (is_p010) {
++        return sws.load_ram(img, tex.array) || sws.convert_p010(frame->data[0], frame->data[1], frame->linesize[0], frame->linesize[1], tex_obj(tex), stream.get());
++      }
+       return sws.load_ram(img, tex.array) || sws.convert_nv12(frame->data[0], frame->data[1], frame->linesize[0], frame->linesize[1], tex_obj(tex), stream.get());
+     }
+ 
+@@ -342,6 +349,9 @@ namespace cuda {
+       if (is_yuv444) {
+         return sws.convert_yuv444(frame->data[0], frame->data[1], frame->data[2], frame->linesize[0], tex_obj(((img_t *) &img)->tex), stream.get());
+       }
++      if (is_p010) {
++        return sws.convert_p010(frame->data[0], frame->data[1], frame->linesize[0], frame->linesize[1], tex_obj(((img_t *) &img)->tex), stream.get());
++      }
+       return sws.convert_nv12(frame->data[0], frame->data[1], frame->linesize[0], frame->linesize[1], tex_obj(((img_t *) &img)->tex), stream.get());
+     }
+   };
+diff --git a/src/platform/linux/cuda.cu b/src/platform/linux/cuda.cu
+index fbc5401..0200e3e 100644
+--- a/src/platform/linux/cuda.cu
++++ b/src/platform/linux/cuda.cu
+@@ -217,6 +217,67 @@ namespace cuda {
+     dstY1[1] = calcY(rgb_rb, color_matrix) * 245.0f;  // 245.0f is a magic number to ensure slight changes in luminosity are more visible
+   }
+ 
++  inline __device__ std::uint16_t to_p010_sample(float v) {
++    float clamped = fminf(fmaxf(v, 0.0f), 1.0f);
++    return static_cast<std::uint16_t>(__float2uint_rn(clamped * 1023.0f) << 6);
++  }
++
++  __global__ void RGBA_to_P010(
++    cudaTextureObject_t srcImage,
++    std::uint8_t *dstY,
++    std::uint8_t *dstUV,
++    std::uint32_t dstPitchY,
++    std::uint32_t dstPitchUV,
++    float scale,
++    const viewport_t viewport,
++    const cuda_color_t *const color_matrix
++  ) {
++    int localX = (threadIdx.x + blockDim.x * blockIdx.x) * 2;
++    int localY = (threadIdx.y + blockDim.y * blockIdx.y) * 2;
++
++    if (localX >= viewport.width || localY >= viewport.height) {
++      return;
++    }
++
++    const bool has_right = (localX + 1 < viewport.width);
++    const bool has_bottom = (localY + 1 < viewport.height);
++
++    float x = localX * scale;
++    float y = localY * scale;
++
++    int idX = localX + viewport.offsetX;
++    int idY = localY + viewport.offsetY;
++
++    auto *dstY0 = reinterpret_cast<std::uint16_t *>(dstY + static_cast<std::size_t>(idY) * dstPitchY) + idX;
++    auto *dstUV16 = reinterpret_cast<std::uint16_t *>(dstUV + static_cast<std::size_t>(idY / 2) * dstPitchUV) + idX;
++
++    float3 rgb_lt = bgra_to_rgb(tex2D<float4>(srcImage, x, y));
++    float3 rgb_rt = has_right ? bgra_to_rgb(tex2D<float4>(srcImage, x + scale, y)) : rgb_lt;
++    float3 rgb_lb = has_bottom ? bgra_to_rgb(tex2D<float4>(srcImage, x, y + scale)) : rgb_lt;
++    float3 rgb_rb = (has_right && has_bottom) ? bgra_to_rgb(tex2D<float4>(srcImage, x + scale, y + scale)) : (has_right ? rgb_rt : rgb_lb);
++
++    float2 uv = (
++      calcUV(rgb_lt, color_matrix) +
++      calcUV(rgb_rt, color_matrix) +
++      calcUV(rgb_lb, color_matrix) +
++      calcUV(rgb_rb, color_matrix)
++    ) * 0.25f;
++
++    dstUV16[0] = to_p010_sample(uv.x);
++    dstUV16[1] = to_p010_sample(uv.y);
++    dstY0[0] = to_p010_sample(calcY(rgb_lt, color_matrix));
++    if (has_right) {
++      dstY0[1] = to_p010_sample(calcY(rgb_rt, color_matrix));
++    }
++    if (has_bottom) {
++      auto *dstY1 = reinterpret_cast<std::uint16_t *>(dstY + static_cast<std::size_t>(idY + 1) * dstPitchY) + idX;
++      dstY1[0] = to_p010_sample(calcY(rgb_lb, color_matrix));
++      if (has_right) {
++        dstY1[1] = to_p010_sample(calcY(rgb_rb, color_matrix));
++      }
++    }
++  }
++
+   __global__ void RGBA_to_YUV444(
+     cudaTextureObject_t srcImage,
+     std::uint8_t *dstY,
+@@ -378,6 +439,22 @@ namespace cuda {
+     return CU_CHECK_IGNORE(cudaGetLastError(), "RGBA_to_NV12 failed");
+   }
+ 
++  int sws_t::convert_p010(std::uint8_t *Y, std::uint8_t *UV, std::uint32_t pitchY, std::uint32_t pitchUV, cudaTextureObject_t texture, stream_t::pointer stream) {
++    return convert_p010(Y, UV, pitchY, pitchUV, texture, stream, viewport);
++  }
++
++  int sws_t::convert_p010(std::uint8_t *Y, std::uint8_t *UV, std::uint32_t pitchY, std::uint32_t pitchUV, cudaTextureObject_t texture, stream_t::pointer stream, const viewport_t &viewport) {
++    int threadsX = div_align(viewport.width, 2);
++    int threadsY = div_align(viewport.height, 2);
++
++    dim3 block(threadsPerBlock);
++    dim3 grid(div_align(threadsX, threadsPerBlock), threadsY);
++
++    RGBA_to_P010<<<grid, block, 0, stream>>>(texture, Y, UV, pitchY, pitchUV, scale, viewport, (cuda_color_t *) color_matrix.get());
++
++    return CU_CHECK_IGNORE(cudaGetLastError(), "RGBA_to_P010 failed");
++  }
++
+   int sws_t::convert_yuv444(std::uint8_t *Y, std::uint8_t *U, std::uint8_t *V, std::uint32_t pitch, cudaTextureObject_t texture, stream_t::pointer stream) {
+     return convert_yuv444(Y, U, V, pitch, texture, stream, viewport);
+   }
+diff --git a/src/platform/linux/cuda.h b/src/platform/linux/cuda.h
+index 7149e76..58ba8f3 100644
+--- a/src/platform/linux/cuda.h
++++ b/src/platform/linux/cuda.h
+@@ -112,6 +112,8 @@ namespace cuda {
+     // Converts loaded image into a CUDevicePtr
+     int convert_nv12(std::uint8_t *Y, std::uint8_t *UV, std::uint32_t pitchY, std::uint32_t pitchUV, cudaTextureObject_t texture, stream_t::pointer stream);
+     int convert_nv12(std::uint8_t *Y, std::uint8_t *UV, std::uint32_t pitchY, std::uint32_t pitchUV, cudaTextureObject_t texture, stream_t::pointer stream, const viewport_t &viewport);
++    int convert_p010(std::uint8_t *Y, std::uint8_t *UV, std::uint32_t pitchY, std::uint32_t pitchUV, cudaTextureObject_t texture, stream_t::pointer stream);
++    int convert_p010(std::uint8_t *Y, std::uint8_t *UV, std::uint32_t pitchY, std::uint32_t pitchUV, cudaTextureObject_t texture, stream_t::pointer stream, const viewport_t &viewport);
+     int convert_yuv444(std::uint8_t *Y, std::uint8_t *U, std::uint8_t *V, std::uint32_t pitch, cudaTextureObject_t texture, stream_t::pointer stream);
+     int convert_yuv444(std::uint8_t *Y, std::uint8_t *U, std::uint8_t *V, std::uint32_t pitch, cudaTextureObject_t texture, stream_t::pointer stream, const viewport_t &viewport);
+ 
+diff --git a/src/platform/linux/misc.cpp b/src/platform/linux/misc.cpp
+index ca32309..5c53c48 100644
+--- a/src/platform/linux/misc.cpp
++++ b/src/platform/linux/misc.cpp
+@@ -540,9 +540,50 @@ namespace platf {
+     }
+ 
+     if (!success) {
++#if !defined(__FreeBSD__)
++      struct scoped_sys_nice_t {
++        bool raised = false;
++        scoped_sys_nice_t() {
++          cap_t caps = cap_get_proc();
++          if (!caps) {
++            return;
++          }
++          cap_flag_value_t perm = CAP_CLEAR;
++          cap_flag_value_t eff = CAP_CLEAR;
++          cap_get_flag(caps, CAP_SYS_NICE, CAP_PERMITTED, &perm);
++          cap_get_flag(caps, CAP_SYS_NICE, CAP_EFFECTIVE, &eff);
++          if (perm == CAP_SET && eff != CAP_SET) {
++            cap_value_t c = CAP_SYS_NICE;
++            cap_set_flag(caps, CAP_EFFECTIVE, 1, &c, CAP_SET);
++            if (cap_set_proc(caps) == 0) {
++              raised = true;
++            }
++          }
++          cap_free(caps);
++        }
++        ~scoped_sys_nice_t() {
++          if (!raised) {
++            return;
++          }
++          if (cap_t caps = cap_get_proc()) {
++            cap_value_t c = CAP_SYS_NICE;
++            cap_set_flag(caps, CAP_EFFECTIVE, 1, &c, CAP_CLEAR);
++            if (cap_set_proc(caps) != 0) {
++              BOOST_LOG(debug) << "Failed to clear CAP_SYS_NICE effective flag: "sv << strerror(errno);
++            }
++            cap_free(caps);
++          }
++        }
++      } nice_guard;
++#endif
+       // This will run on FreeBSD OR Linux if RTKit failed/was missing
+       if (setpriority(PRIO_PROCESS, 0, linux_nice) == -1) {
+-        BOOST_LOG(warning) << "setpriority failed for nice "sv << linux_nice << ": "sv << strerror(errno);
++        const int err_no = errno;
++        if (err_no == EPERM || err_no == EACCES) {
++          BOOST_LOG(debug) << "setpriority unavailable for nice "sv << linux_nice << ": "sv << strerror(err_no);
++        } else {
++          BOOST_LOG(warning) << "setpriority failed for nice "sv << linux_nice << ": "sv << strerror(err_no);
++        }
+       } else {
+         BOOST_LOG(debug) << "setpriority success for nice "sv << linux_nice;
+       }
+@@ -1545,7 +1586,13 @@ namespace platf {
+     }
+ 
+     cap_set_flag(caps, CAP_EFFECTIVE, caps_to_drop.size(), caps_to_drop.data(), CAP_CLEAR);
+-    cap_set_flag(caps, CAP_PERMITTED, caps_to_drop.size(), caps_to_drop.data(), CAP_CLEAR);
++    if (all_caps) {
++      // Keep CAP_SYS_NICE permitted-only so adjust_thread_priority() can apply nice -10/-15 without warnings.
++      const cap_value_t admin_only[] = {CAP_SYS_ADMIN};
++      cap_set_flag(caps, CAP_PERMITTED, 1, admin_only, CAP_CLEAR);
++    } else {
++      cap_set_flag(caps, CAP_PERMITTED, caps_to_drop.size(), caps_to_drop.data(), CAP_CLEAR);
++    }
+ 
+     if (cap_set_proc(caps) != 0) {
+       BOOST_LOG(error) << "[misc] drop_elevated_privileges failed to prune capabilities: "sv << std::strerror(errno);
+diff --git a/src/video.cpp b/src/video.cpp
+index 843a19a..621e0ff 100644
+--- a/src/video.cpp
++++ b/src/video.cpp
+@@ -8,6 +8,7 @@
+ #include <atomic>
+ #include <bitset>
+ #include <list>
++#include <unordered_set>
+ #include <thread>
+ #include <utility>
+ 
+@@ -33,6 +34,7 @@ extern "C" {
+ #include "logging.h"
+ #include "nvenc/nvenc_encoder.h"
+ #include "platform/common.h"
++#include "forge_stream_hook.hpp"
+ #include "sync.h"
+ #include "video.h"
+ 
+@@ -2451,12 +2453,19 @@ namespace video {
+       }
+     }
+ 
++#if defined(__linux__)
++    forge_stream::bridge_t fgs_bridge;
++    bool fgs_was_active = false;
++#endif
+     while (true) {
+       bool requested_idr_frame = false;
+ 
+       while (invalidate_ref_frames_events->peek()) {
+         if (auto frames = invalidate_ref_frames_events->pop(0ms)) {
+           session->invalidate_ref_frames(frames->first, frames->second);
++#if defined(__linux__)
++          fgs_bridge.request_idr();
++#endif
+         }
+       }
+ 
+@@ -2467,7 +2476,38 @@ namespace video {
+ 
+       if (requested_idr_frame) {
+         session->request_idr_frame();
++#if defined(__linux__)
++        fgs_bridge.request_idr();
++#endif
++      }
++
++#if defined(__linux__)
++      if (fgs_bridge.check_live(config.videoFormat, config.width, config.height, config.dynamicRange)) {
++        fgs_was_active = true;
++        if (shutdown_event->peek() || !images->running() || (reinit_event.peek() && frame_nr > 1)) {
++          break;
++        }
++        std::vector<uint8_t> fgs_data;
++        forge_stream::ForgeStreamFrameMeta fgs_meta {};
++        int drained = 0;
++        while (fgs_bridge.read_frame(fgs_data, fgs_meta) > 0) {
++          const bool is_idr = (fgs_meta.flags & forge_stream::FLAG_IDR) != 0u;
++          auto packet = std::make_unique<packet_raw_generic>(std::move(fgs_data), frame_nr++, is_idr);
++          packet->channel_data = channel_data;
++          packet->frame_timestamp = std::chrono::steady_clock::now();
++          packets->raise(std::move(packet));
++          ++drained;
++        }
++        if (drained == 0) {
++          fgs_bridge.poll_wait(10);
++        }
++        platf::enable_mouse_keys();
++        continue;
++      } else if (fgs_was_active) {
++        fgs_was_active = false;
++        session->request_idr_frame();
+       }
++#endif
+ 
+       std::optional<std::chrono::steady_clock::time_point> frame_timestamp;
+ 
+@@ -2738,6 +2778,10 @@ namespace video {
+       synced_sessions.emplace_back(std::move(*synced_session));
+     }
+ 
++#if defined(__linux__)
++    forge_stream::bridge_t fgs_bridge;
++    std::unordered_set<const sync_session_ctx_t *> fgs_active_sessions;
++#endif
+     auto ec = platf::capture_e::ok;
+     while (encode_session_ctx_queue.running()) {
+       auto push_captured_image_callback = [&](std::shared_ptr<platf::img_t> &&img, bool frame_captured) -> bool {
+@@ -2761,6 +2805,9 @@ namespace video {
+         KITTY_WHILE_LOOP(auto pos = std::begin(synced_sessions), pos != std::end(synced_sessions), {
+           auto ctx = pos->ctx;
+           if (ctx->shutdown_event->peek()) {
++#if defined(__linux__)
++            fgs_active_sessions.erase(ctx);
++#endif
+             // Let waiting thread know it can delete shutdown_event
+             ctx->join_event->raise(true);
+ 
+@@ -2778,9 +2825,35 @@ namespace video {
+ 
+           if (ctx->idr_events->peek()) {
+             pos->session->request_idr_frame();
++#if defined(__linux__)
++            fgs_bridge.request_idr();
++#endif
+             ctx->idr_events->pop();
+           }
+ 
++#if defined(__linux__)
++          if (synced_sessions.size() == 1 && fgs_bridge.check_live(ctx->config.videoFormat, ctx->config.width, ctx->config.height, ctx->config.dynamicRange)) {
++            fgs_active_sessions.insert(ctx);
++            std::vector<uint8_t> fgs_data;
++            forge_stream::ForgeStreamFrameMeta fgs_meta {};
++            while (fgs_bridge.read_frame(fgs_data, fgs_meta) > 0) {
++              const bool is_idr = (fgs_meta.flags & forge_stream::FLAG_IDR) != 0u;
++              auto packet = std::make_unique<packet_raw_generic>(std::move(fgs_data), ctx->frame_nr++, is_idr);
++              packet->channel_data = ctx->channel_data;
++              packet->frame_timestamp = std::chrono::steady_clock::now();
++              ctx->packets->raise(std::move(packet));
++            }
++            ++pos;
++            continue;
++          }
++          if (synced_sessions.size() > 1) {
++            fgs_bridge.deactivate();
++          }
++          if (fgs_active_sessions.erase(ctx) > 0) {
++            pos->session->request_idr_frame();
++          }
++#endif
++
+           if (frame_captured && pos->session->convert(*img)) {
+             BOOST_LOG(error) << "Could not convert image"sv;
+             ctx->shutdown_event->raise(true);

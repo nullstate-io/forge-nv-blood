@@ -1,0 +1,183 @@
+/// Unit tests for `forge-stream` SPSC shared-memory bitstream ring.
+namespace forge_stream_tests
+
+extern service TestMem {
+    fn cstr_dup(s: std.ffi.CStr) -> u64 = "strdup"
+    fn free_raw(p: u64) = "free"
+}
+
+test "pure helpers: alignment, packet size, and stale-producer detection" {
+    assert forge_stream.align8(0u64) == 0u64
+    assert forge_stream.align8(1u64) == 8u64
+    assert forge_stream.align8(40u64) == 40u64
+    assert forge_stream.align8(41u64) == 48u64
+    assert forge_stream.packet_total_size(0u32) == 40u64
+    assert forge_stream.packet_total_size(1u32) == 48u64
+    assert forge_stream.packet_total_size(16u32) == 56u64
+
+    assert forge_stream.is_producer_alive_at(1000u64, 900u64, 200u64)
+    assert !forge_stream.is_producer_alive_at(1200u64, 900u64, 200u64)
+    assert !forge_stream.is_producer_alive_at(1200u64, 0u64, 200u64)
+    assert forge_stream.is_producer_alive_at(500u64, 600u64, 100u64)
+}
+
+test "ring wraparound preserves contiguous payload bytes and sequence numbers" {
+    provide { std.Unsafe, forge_stream.FgsSys, TestMem } {
+        let name = TestMem.cstr_dup(c"/forge-stream-test-wrap")
+        let _ = forge_stream.FgsSys.shm_unlink(name)
+        // Small 256-byte ring: each 56-byte payload -> 40+56=96 bytes packet.
+        // 2 packets fit (192 bytes); 3rd packet triggers wrap sentinel at offset 192.
+        let prod = forge_stream.create_impl(name, 256u64, forge_stream.FGS_CODEC_AV1, 10u32, 1u32, 3840u32, 2160u32, 120u32)
+        assert prod != 0u64
+        let cons = forge_stream.open_impl(name)
+        assert cons != 0u64
+        assert forge_stream.poll_fd_impl(cons) >= 0i32
+
+        let p_addr = forge_stream.FgsSys.malloc(56u64)
+        let o_addr = forge_stream.FgsSys.malloc(128u64)
+        assert p_addr != 0u64 && o_addr != 0u64
+
+        // Write & read 10 frames across multiple wraparounds.
+        for i in 0..10 {
+            let tag = (i + 1).to_u32()
+            let _ = forge_stream.FgsSys.memset_raw(p_addr, tag.to_i32(), 56u64)
+            let _ = forge_stream.FgsSys.memset_raw(o_addr, 0i32, 128u64)
+            let flags = if i == 0 || i == 5 { forge_stream.FGS_FLAG_IDR | forge_stream.FGS_FLAG_HDR } else { forge_stream.FGS_FLAG_HDR }
+            let wr = forge_stream.write_frame_impl(prod, p_addr, 56u32, flags, 1000u64 + i, 2000u64 + i, 3000u64 + i)
+            assert wr == forge_stream.FGS_OK
+
+            let rn = forge_stream.read_frame_impl(cons, o_addr, 128u32, .None)
+            assert rn == 56i32
+            let first_word = forge_stream.FgsSys.atomic_load_u32(o_addr)
+            let last_word = forge_stream.FgsSys.atomic_load_u32(o_addr + 52u64)
+            let expected = tag | (tag << 8) | (tag << 16) | (tag << 24)
+            assert first_word == expected
+            assert last_word == expected
+        }
+
+        // Empty read returns 0.
+        assert forge_stream.read_frame_impl(cons, o_addr, 128u32, .None) == 0i32
+
+        TestMem.free_raw(p_addr)
+        TestMem.free_raw(o_addr)
+        forge_stream.close_impl(cons)
+        forge_stream.close_impl(prod)
+        let _ = forge_stream.FgsSys.shm_unlink(name)
+        TestMem.free_raw(name)
+    }
+}
+
+test "IDR flag request/consume and last_idr_seq tracking" {
+    provide { std.Unsafe, forge_stream.FgsSys, TestMem } {
+        let name = TestMem.cstr_dup(c"/forge-stream-test-idr")
+        let _ = forge_stream.FgsSys.shm_unlink(name)
+        let prod = forge_stream.create_impl(name, 4096u64, forge_stream.FGS_CODEC_HEVC, 10u32, 1u32, 1920u32, 1080u32, 240u32)
+        assert prod != 0u64
+        let cons = forge_stream.open_impl(name)
+        assert cons != 0u64
+
+        assert forge_stream.take_idr_request_impl(prod) == 0i32
+        assert forge_stream.request_idr_impl(cons) == forge_stream.FGS_OK
+        assert forge_stream.take_idr_request_impl(prod) == 1i32
+        assert forge_stream.take_idr_request_impl(prod) == 0i32
+
+        let p_addr = forge_stream.FgsSys.malloc(16u64)
+        let _ = forge_stream.FgsSys.memset_raw(p_addr, 0xABi32, 16u64)
+
+        // Frame 1: IDR, Frame 2: non-IDR
+        assert forge_stream.write_frame_impl(prod, p_addr, 16u32, forge_stream.FGS_FLAG_IDR, 10u64, 20u64, 30u64) == forge_stream.FGS_OK
+        assert forge_stream.write_frame_impl(prod, p_addr, 16u32, 0u32, 40u64, 50u64, 60u64) == forge_stream.FGS_OK
+
+        // Verify via header atomic offsets directly.
+        let base = forge_stream.FgsSys.atomic_load_u64(prod + forge_stream.H_OFF_BASE)
+        assert forge_stream.FgsSys.atomic_load_u64(base + forge_stream.OFF_SEQ) == 2u64
+        assert forge_stream.FgsSys.atomic_load_u64(base + forge_stream.OFF_LAST_IDR_SEQ) == 1u64
+
+        // Frame 3: IDR
+        assert forge_stream.write_frame_impl(prod, p_addr, 16u32, forge_stream.FGS_FLAG_IDR, 70u64, 80u64, 90u64) == forge_stream.FGS_OK
+        assert forge_stream.FgsSys.atomic_load_u64(base + forge_stream.OFF_LAST_IDR_SEQ) == 3u64
+
+        TestMem.free_raw(p_addr)
+        forge_stream.close_impl(cons)
+        forge_stream.close_impl(prod)
+        let _ = forge_stream.FgsSys.shm_unlink(name)
+        TestMem.free_raw(name)
+    }
+}
+
+test "slow consumer drop increments frames_dropped_slow and recovers on drain" {
+    provide { std.Unsafe, forge_stream.FgsSys, TestMem } {
+        let name = TestMem.cstr_dup(c"/forge-stream-test-drop")
+        let _ = forge_stream.FgsSys.shm_unlink(name)
+        // 192-byte ring holds at most 2 packets of 96 bytes (40 hdr + 56 payload).
+        let prod = forge_stream.create_impl(name, 192u64, forge_stream.FGS_CODEC_AV1, 10u32, 1u32, 3840u32, 2160u32, 240u32)
+        assert prod != 0u64
+        let cons = forge_stream.open_impl(name)
+        assert cons != 0u64
+
+        let p_addr = forge_stream.FgsSys.malloc(56u64)
+        let o_addr = forge_stream.FgsSys.malloc(64u64)
+        let _ = forge_stream.FgsSys.memset_raw(p_addr, 0x33i32, 56u64)
+        let _ = forge_stream.FgsSys.memset_raw(o_addr, 0i32, 64u64)
+
+        assert forge_stream.write_frame_impl(prod, p_addr, 56u32, forge_stream.FGS_FLAG_IDR, 1u64, 2u64, 3u64) == forge_stream.FGS_OK
+        assert forge_stream.write_frame_impl(prod, p_addr, 56u32, 0u32, 4u64, 5u64, 6u64) == forge_stream.FGS_OK
+        // 3rd write must fail with FGS_ERR_FULL without corrupting queued frames.
+        assert forge_stream.write_frame_impl(prod, p_addr, 56u32, 0u32, 7u64, 8u64, 9u64) == forge_stream.FGS_ERR_FULL
+
+        let base = forge_stream.FgsSys.atomic_load_u64(prod + forge_stream.H_OFF_BASE)
+        assert forge_stream.FgsSys.atomic_load_u64(base + forge_stream.OFF_FRAMES_WRITTEN) == 2u64
+        assert forge_stream.FgsSys.atomic_load_u64(base + forge_stream.OFF_FRAMES_DROPPED_SLOW) == 1u64
+
+        // Drain 1 frame -> next write succeeds.
+        assert forge_stream.read_frame_impl(cons, o_addr, 64u32, .None) == 56i32
+        assert forge_stream.write_frame_impl(prod, p_addr, 56u32, forge_stream.FGS_FLAG_IDR, 10u64, 11u64, 12u64) == forge_stream.FGS_OK
+        assert forge_stream.read_frame_impl(cons, o_addr, 64u32, .None) == 56i32
+        assert forge_stream.read_frame_impl(cons, o_addr, 64u32, .None) == 56i32
+        assert forge_stream.read_frame_impl(cons, o_addr, 64u32, .None) == 0i32
+
+        TestMem.free_raw(p_addr)
+        TestMem.free_raw(o_addr)
+        forge_stream.close_impl(cons)
+        forge_stream.close_impl(prod)
+        let _ = forge_stream.FgsSys.shm_unlink(name)
+        TestMem.free_raw(name)
+    }
+}
+
+test "stale producer detection flags old heartbeat as not alive" {
+    provide { std.Unsafe, forge_stream.FgsSys, TestMem } {
+        let name = TestMem.cstr_dup(c"/forge-stream-test-stale")
+        let _ = forge_stream.FgsSys.shm_unlink(name)
+        let prod = forge_stream.create_impl(name, 4096u64, forge_stream.FGS_CODEC_AV1, 10u32, 1u32, 3840u32, 2160u32, 120u32)
+        assert prod != 0u64
+        let cons = forge_stream.open_impl(name)
+        assert cons != 0u64
+
+        // Fresh heartbeat -> alive within 2 seconds.
+        assert forge_stream.is_alive_impl(cons, 2_000_000_000u64) == 1i32
+
+        // Backdate heartbeat -> stale.
+        let old_ns = forge_stream.FgsSys.now_ns() - 5_000_000_000u64
+        forge_stream.touch_producer_alive_for_test(prod, old_ns)
+        assert forge_stream.is_alive_impl(cons, 2_000_000_000u64) == 0i32
+
+        // Zero heartbeat -> stale.
+        forge_stream.touch_producer_alive_for_test(prod, 0u64)
+        assert forge_stream.is_alive_impl(cons, 2_000_000_000u64) == 0i32
+
+        // Format and game pid updates.
+        assert forge_stream.set_format_impl(prod, forge_stream.FGS_CODEC_HEVC, 8u32, 0u32, 2560u32, 1440u32, 144u32) == forge_stream.FGS_OK
+        assert forge_stream.set_game_pid_impl(prod, 4242u32) == forge_stream.FGS_OK
+        assert forge_stream.is_alive_impl(cons, 2_000_000_000u64) == 1i32
+
+        let base = forge_stream.FgsSys.atomic_load_u64(cons + forge_stream.H_OFF_BASE)
+        assert forge_stream.FgsSys.atomic_load_u32(base + forge_stream.OFF_CODEC) == forge_stream.FGS_CODEC_HEVC
+        assert forge_stream.FgsSys.atomic_load_u32(base + forge_stream.OFF_GAME_PID) == 4242u32
+
+        forge_stream.close_impl(cons)
+        forge_stream.close_impl(prod)
+        let _ = forge_stream.FgsSys.shm_unlink(name)
+        TestMem.free_raw(name)
+    }
+}

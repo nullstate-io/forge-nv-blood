@@ -58,26 +58,43 @@
         }                                                    \
     } while (0)
 
-static void forge_nv_pin_current_ccd1(void)
+static bool forge_nv_pin_current_ccd1(void)
 {
     u64 raw_mask = forge_nv_os_ccd1_cpu_mask();
     cpumask_var_t ccd1_mask;
     unsigned int cpu;
-    if (zalloc_cpumask_var(&ccd1_mask, GFP_KERNEL)) {
-        for_each_online_cpu(cpu) {
-            if (cpu < 64 && ((raw_mask >> cpu) & 1ULL))
-                cpumask_set_cpu(cpu, ccd1_mask);
-        }
-        if (!cpumask_empty(ccd1_mask))
-            set_cpus_allowed_ptr(current, ccd1_mask);
-        free_cpumask_var(ccd1_mask);
+    int rc;
+
+    if (!zalloc_cpumask_var(&ccd1_mask, GFP_KERNEL)) {
+        pr_warn("nv_kthread_q: %s: cpumask alloc failed, skipping CCD1 pin\n", current->comm);
+        return false;
     }
+    for_each_online_cpu(cpu) {
+        if (cpu < 64 && ((raw_mask >> cpu) & 1ULL))
+            cpumask_set_cpu(cpu, ccd1_mask);
+    }
+    if (cpumask_empty(ccd1_mask)) {
+        pr_warn("nv_kthread_q: %s: empty online CCD1 cpumask (raw=0x%llx)\n",
+                current->comm, (unsigned long long)raw_mask);
+        free_cpumask_var(ccd1_mask);
+        return false;
+    }
+    rc = set_cpus_allowed_ptr(current, ccd1_mask);
+    free_cpumask_var(ccd1_mask);
+    if (rc != 0) {
+        pr_warn("nv_kthread_q: %s: set_cpus_allowed_ptr(CCD1) failed: %d\n",
+                current->comm, rc);
+        return false;
+    }
+    return true;
 }
 
 static int _main_loop(void *args)
 {
     nv_kthread_q_t *q = (nv_kthread_q_t *)args;
-    forge_nv_pin_current_ccd1();
+    bool ccd1_pinned = forge_nv_pin_current_ccd1();
+    if (ccd1_pinned)
+        __sync_fetch_and_add(&g_forge_nv_stats.ccd1_kthreads_pinned, 1U);
     nv_kthread_q_item_t *q_item = NULL;
     unsigned long flags;
 
@@ -120,6 +137,9 @@ static int _main_loop(void *args)
 
     while (!kthread_should_stop())
         schedule();
+
+    if (ccd1_pinned)
+        __sync_fetch_and_sub(&g_forge_nv_stats.ccd1_kthreads_pinned, 1U);
 
     return 0;
 }
@@ -243,25 +263,6 @@ int nv_kthread_q_init_on_node(nv_kthread_q_t *q, const char *q_name, int preferr
         q->q_kthread = NULL;
 
         return err;
-    }
-
-    {
-        /* Blood-native: pin driver kthreads to Ryzen 9 9950X3D CCD1 (0xFF00_FF00). */
-        u64 raw_mask = forge_nv_os_ccd1_cpu_mask();
-        cpumask_var_t ccd1_mask;
-        unsigned int cpu;
-
-        if (zalloc_cpumask_var(&ccd1_mask, GFP_KERNEL)) {
-            for_each_online_cpu(cpu) {
-                if (cpu < 64 && ((raw_mask >> cpu) & 1ULL))
-                    cpumask_set_cpu(cpu, ccd1_mask);
-            }
-            if (!cpumask_empty(ccd1_mask) &&
-                set_cpus_allowed_ptr(q->q_kthread, ccd1_mask) == 0) {
-                __sync_fetch_and_add(&g_forge_nv_stats.ccd1_kthreads_pinned, 1U);
-            }
-            free_cpumask_var(ccd1_mask);
-        }
     }
 
     wake_up_process(q->q_kthread);

@@ -1,0 +1,399 @@
+namespace forge_nv_modeset_core
+
+pub const HDMI21_MAX_TMDS_KHZ: u32 = 600000u32
+pub const HDMI21_MAX_FRL_PIX_KHZ: u32 = 2970000u32
+pub const HDMI21_MAX_HTOTAL: u32 = 8192u32
+pub const HDMI21_MAX_VTOTAL: u32 = 4608u32
+pub const HDMI21_MIN_REFRESH_MHZ: u32 = 23900u32
+pub const HDMI21_MAX_REFRESH_MHZ: u32 = 240500u32
+
+pub const DSC_MIN_BPP_X16: u32 = 128u32     // 8.0 bpp
+pub const DSC_MAX_BPP_X16: u32 = 512u32     // 32.0 bpp (OGKM nvt_dsc_pps.c:87)
+pub const DSC_MAX_SLICE_WIDTH: u32 = 2560u32
+pub const DSC_MIN_SLICE_HEIGHT: u32 = 8u32
+pub const DSC_MAX_CHUNK_SIZE: u32 = 16384u32
+
+pub const VRR_MIN_FLOOR_MHZ: u32 = 24000u32
+pub const VRR_MAX_CEIL_MHZ: u32 = PA32UCDM_NATIVE_MHZ
+
+pub const HDR10_MAX_NITS: u32 = 10000u32
+
+@repr(C)
+@derive(Copy, Eq)
+pub struct ModeTiming {
+    pub hactive: u32,
+    pub vactive: u32,
+    pub htotal: u32,
+    pub vtotal: u32,
+    pub pixel_clk_khz: u32,
+    pub refresh_mhz: u32,
+    pub colorspace: u32,
+    pub color_range: u32,
+    pub bpc: u32,
+    pub frl_lanes: u32,
+    pub frl_rate_gbps: u32,
+    pub dsc_enable: u32,
+}
+
+@repr(C)
+@derive(Copy, Eq)
+pub struct DscPpsParams {
+    pub dsc_enable: u32,
+    pub bpc: u32,
+    pub bpp_x16: u32,
+    pub slice_width: u32,
+    pub slice_height: u32,
+    pub slice_count: u32,
+    pub chunk_size: u32,
+    pub _pad: u32,
+}
+
+@repr(C)
+@derive(Copy, Eq)
+pub struct HdrVrrConfig {
+    pub vrr_enable: u32,
+    pub vrr_min_mhz: u32,
+    pub vrr_max_mhz: u32,
+    pub hdr_enable: u32,
+    pub eotf: u32,
+    pub max_cll: u32,
+    pub max_fall: u32,
+    pub min_luma_x10000: u32,
+}
+
+@budget(max_heap_allocs: 0)
+pub fn is_valid_bpc(bpc: u32) -> bool {
+    bpc == 8u32 || bpc == 10u32 || bpc == 12u32
+}
+
+@budget(max_heap_allocs: 0)
+pub fn is_valid_colorspace(cs: u32, range: u32) -> bool {
+    if cs != COLORSPACE_RGB && cs != COLORSPACE_YCBCR422 && cs != COLORSPACE_YCBCR444 {
+        return false
+    }
+    range == COLOR_RANGE_FULL || range == COLOR_RANGE_LIMITED
+}
+
+@budget(max_heap_allocs: 0)
+pub fn is_valid_frl(lanes: u32, rate_gbps: u32) -> bool {
+    if lanes == 0u32 {
+        return rate_gbps == 0u32
+    }
+    if lanes == 3u32 {
+        return rate_gbps == 3u32 || rate_gbps == 6u32
+    }
+    if lanes == 4u32 {
+        return rate_gbps == 6u32 || rate_gbps == 8u32 || rate_gbps == 10u32 || rate_gbps == 12u32
+    }
+    false
+}
+
+@budget(max_heap_allocs: 0)
+pub fn validate_hdmi21_timing(t: ModeTiming) -> i32 {
+    if t.hactive == 0u32 || t.vactive == 0u32 {
+        return MS_CORE_EINVAL
+    }
+    if t.hactive > PA32UCDM_WIDTH || t.vactive > PA32UCDM_HEIGHT {
+        return MS_CORE_ERANGE
+    }
+    if t.htotal <= t.hactive || t.vtotal <= t.vactive {
+        return MS_CORE_EINVAL
+    }
+    if t.htotal > HDMI21_MAX_HTOTAL || t.vtotal > HDMI21_MAX_VTOTAL {
+        return MS_CORE_ERANGE
+    }
+    if t.refresh_mhz < HDMI21_MIN_REFRESH_MHZ || t.refresh_mhz > HDMI21_MAX_REFRESH_MHZ {
+        return MS_CORE_ERANGE
+    }
+    if !is_valid_bpc(t.bpc) {
+        return MS_CORE_EINVAL
+    }
+    if !is_valid_colorspace(t.colorspace, t.color_range) {
+        return MS_CORE_EINVAL
+    }
+    if !is_valid_frl(t.frl_lanes, t.frl_rate_gbps) {
+        return MS_CORE_EINVAL
+    }
+    if t.pixel_clk_khz == 0u32 {
+        return MS_CORE_EINVAL
+    }
+    if t.frl_lanes == 0u32 {
+        if t.pixel_clk_khz > HDMI21_MAX_TMDS_KHZ {
+            return MS_CORE_ERANGE
+        }
+    } else if t.pixel_clk_khz > HDMI21_MAX_FRL_PIX_KHZ {
+        return MS_CORE_ERANGE
+    }
+    MS_CORE_OK
+}
+
+@budget(max_heap_allocs: 0)
+pub fn validate_dsc_pps(dsc: DscPpsParams, hactive: u32, vactive: u32) -> i32 {
+    if dsc.dsc_enable == 0u32 {
+        return MS_CORE_OK
+    }
+    if dsc.dsc_enable != 1u32 || hactive == 0u32 || vactive == 0u32 {
+        return MS_CORE_EINVAL
+    }
+    if !is_valid_bpc(dsc.bpc) {
+        return MS_CORE_EINVAL
+    }
+    let max_uncompressed_x16 = dsc.bpc * 3u32 * 16u32
+    if dsc.bpp_x16 < DSC_MIN_BPP_X16 || dsc.bpp_x16 > DSC_MAX_BPP_X16 || dsc.bpp_x16 > max_uncompressed_x16 {
+        return MS_CORE_ERANGE
+    }
+    let valid_slices = dsc.slice_count == 1u32 || dsc.slice_count == 2u32 || dsc.slice_count == 4u32 || dsc.slice_count == 8u32
+    if !valid_slices {
+        return MS_CORE_EINVAL
+    }
+    if dsc.slice_width == 0u32 || dsc.slice_width > DSC_MAX_SLICE_WIDTH || dsc.slice_width > hactive {
+        return MS_CORE_ERANGE
+    }
+    if (hactive % dsc.slice_width) != 0u32 || (hactive / dsc.slice_width) != dsc.slice_count {
+        return MS_CORE_EINVAL
+    }
+    if dsc.slice_height < DSC_MIN_SLICE_HEIGHT || dsc.slice_height > vactive {
+        return MS_CORE_ERANGE
+    }
+    if (vactive % dsc.slice_height) != 0u32 {
+        return MS_CORE_EINVAL
+    }
+    if dsc.chunk_size == 0u32 || dsc.chunk_size > DSC_MAX_CHUNK_SIZE {
+        return MS_CORE_ERANGE
+    }
+    MS_CORE_OK
+}
+
+@budget(max_heap_allocs: 0)
+pub fn clamp_vrr_refresh(requested_mhz: u32, min_mhz: u32, max_mhz: u32, mut was_clamped: u32) -> i32 {
+    if min_mhz < VRR_MIN_FLOOR_MHZ || max_mhz > VRR_MAX_CEIL_MHZ || min_mhz > max_mhz {
+        was_clamped = 0u32
+        return MS_CORE_ERANGE
+    }
+    if requested_mhz < min_mhz {
+        was_clamped = 1u32
+        return min_mhz.to_i32()
+    }
+    if requested_mhz > max_mhz {
+        was_clamped = 1u32
+        return max_mhz.to_i32()
+    }
+    was_clamped = 0u32
+    requested_mhz.to_i32()
+}
+
+@budget(max_heap_allocs: 0)
+pub fn validate_hdr10_meta(cfg: HdrVrrConfig) -> i32 {
+    if cfg.hdr_enable == 0u32 {
+        if cfg.eotf == HDR_EOTF_SDR {
+            return MS_CORE_OK
+        }
+        return MS_CORE_EINVAL
+    }
+    if cfg.hdr_enable != 1u32 {
+        return MS_CORE_EINVAL
+    }
+    if cfg.eotf != HDR_EOTF_ST2084 {
+        return MS_CORE_EINVAL
+    }
+    if cfg.max_cll == 0u32 || cfg.max_cll > HDR10_MAX_NITS {
+        return MS_CORE_ERANGE
+    }
+    if cfg.max_fall == 0u32 || cfg.max_fall > cfg.max_cll {
+        return MS_CORE_ERANGE
+    }
+    if cfg.min_luma_x10000 > (cfg.max_cll * 10000u32) {
+        return MS_CORE_ERANGE
+    }
+    MS_CORE_OK
+}
+
+@overflow(wrap)
+@budget(max_heap_allocs: 0)
+pub fn core_validate_mode(mut st: ModesetState, timing: ModeTiming, dsc: DscPpsParams) -> i32 {
+    let rc_t = validate_hdmi21_timing(timing)
+    if rc_t != MS_CORE_OK {
+        st.mode_rejects = st.mode_rejects + 1u64
+        st.last_error = ERR_BAD_TIMING
+        return rc_t
+    }
+    let rc_d = validate_dsc_pps(dsc, timing.hactive, timing.vactive)
+    if rc_d != MS_CORE_OK {
+        st.dsc_rejects = st.dsc_rejects + 1u64
+        st.last_error = ERR_BAD_DSC_PPS
+        return rc_d
+    }
+    if st.state == STATE_UNINIT {
+        let _ = transition_state(mut st, .Probe)
+    }
+    if timing.hactive == PA32UCDM_WIDTH
+        && timing.vactive == PA32UCDM_HEIGHT
+        && timing.refresh_mhz >= 239000u32
+        && timing.refresh_mhz <= PA32UCDM_NATIVE_MHZ
+    {
+        if st.state == STATE_PROBE || st.state == STATE_SUSPEND {
+            let _ = transition_state(mut st, .Mode240)
+        }
+    }
+    st.hactive = timing.hactive
+    st.vactive = timing.vactive
+    st.refresh_mhz = timing.refresh_mhz
+    st.clamped_refresh_mhz = timing.refresh_mhz
+    st.colorspace = timing.colorspace
+    st.color_range = timing.color_range
+    st.bpc = timing.bpc
+    st.dsc_active = dsc.dsc_enable
+    st.last_error = ERR_NONE
+    MS_CORE_OK
+}
+
+@overflow(wrap)
+@budget(max_heap_allocs: 0)
+pub fn core_set_hdr_vrr(
+    mut st: ModesetState,
+    cfg: HdrVrrConfig,
+    requested_mhz: u32,
+    mut out_clamped_mhz: u32,
+) -> i32 {
+    let rc_h = validate_hdr10_meta(cfg)
+    if rc_h != MS_CORE_OK {
+        st.hdr_rejects = st.hdr_rejects + 1u64
+        st.last_error = ERR_BAD_HDR_META
+        return rc_h
+    }
+    let clamped: u32 = requested_mhz
+    if cfg.vrr_enable != 0u32 {
+        let was_clamped: u32 = 0u32
+        let cr = clamp_vrr_refresh(requested_mhz, cfg.vrr_min_mhz, cfg.vrr_max_mhz, mut was_clamped)
+        if cr < 0i32 {
+            st.last_error = ERR_BAD_VRR_RANGE
+            return cr
+        }
+        clamped = cr.to_u32()
+        if was_clamped != 0u32 {
+            st.vrr_clamps = st.vrr_clamps + 1u64
+        }
+        st.vrr_enabled = 1u32
+        st.vrr_min_mhz = cfg.vrr_min_mhz
+        st.vrr_max_mhz = cfg.vrr_max_mhz
+    } else {
+        st.vrr_enabled = 0u32
+    }
+
+    st.hdr_enabled = cfg.hdr_enable
+    st.hdr_eotf = cfg.eotf
+    st.max_cll = cfg.max_cll
+    st.max_fall = cfg.max_fall
+    st.clamped_refresh_mhz = clamped
+    out_clamped_mhz = clamped
+
+    if st.state == STATE_MODE240 || st.state == STATE_VRR_ACTIVE || st.state == STATE_HDR10_ACTIVE || st.state == STATE_TEARING_FLIP {
+        if cfg.hdr_enable != 0u32 {
+            let _ = transition_state(mut st, .Hdr10Active)
+        } else if cfg.vrr_enable != 0u32 {
+            let _ = transition_state(mut st, .VrrActive)
+        } else {
+            let _ = transition_state(mut st, .Mode240)
+        }
+    }
+    st.last_error = ERR_NONE
+    MS_CORE_OK
+}
+
+@overflow(wrap)
+@budget(max_heap_allocs: 0)
+pub fn core_record_commit(
+    mut st: ModesetState,
+    width: u32,
+    height: u32,
+    refresh_mhz: u32,
+    colorspace: u32,
+    color_range: u32,
+    is_tearing: u32,
+) -> i32 {
+    if width == 0u32 || height == 0u32 || refresh_mhz < HDMI21_MIN_REFRESH_MHZ || refresh_mhz > HDMI21_MAX_REFRESH_MHZ {
+        st.mode_rejects = st.mode_rejects + 1u64
+        st.last_error = ERR_BAD_TIMING
+        return MS_CORE_EINVAL
+    }
+    if !is_valid_colorspace(colorspace, color_range) {
+        st.mode_rejects = st.mode_rejects + 1u64
+        st.last_error = ERR_BAD_COLORSPACE
+        return MS_CORE_EINVAL
+    }
+    if st.state == STATE_UNINIT {
+        let _ = transition_state(mut st, .Probe)
+    }
+    if st.state == STATE_PROBE || st.state == STATE_SUSPEND {
+        let _ = transition_state(mut st, .Mode240)
+    }
+    st.hactive = width
+    st.vactive = height
+    st.refresh_mhz = refresh_mhz
+    st.colorspace = colorspace
+    st.color_range = color_range
+    st.atomic_commits = st.atomic_commits + 1u64
+    if is_tearing != 0u32 {
+        st.tearing_flips = st.tearing_flips + 1u64
+        let _ = transition_state(mut st, .TearingFlip)
+    } else {
+        st.sync_flips = st.sync_flips + 1u64
+    }
+    std.sync.fence(.Release)
+    st.last_error = ERR_NONE
+    MS_CORE_OK
+}
+
+@overflow(wrap)
+@budget(max_heap_allocs: 0)
+pub fn core_record_flip(mut st: ModesetState, is_tearing: u32, vrr_active: u32, hdr_active: u32) -> u64 {
+    if is_tearing != 0u32 {
+        st.tearing_flips = st.tearing_flips + 1u64
+        if st.state == STATE_MODE240 || st.state == STATE_VRR_ACTIVE || st.state == STATE_HDR10_ACTIVE {
+            let _ = transition_state(mut st, .TearingFlip)
+        }
+    } else {
+        st.sync_flips = st.sync_flips + 1u64
+        if hdr_active != 0u32 && (st.state == STATE_MODE240 || st.state == STATE_VRR_ACTIVE || st.state == STATE_TEARING_FLIP) {
+            let _ = transition_state(mut st, .Hdr10Active)
+        } else if vrr_active != 0u32 && (st.state == STATE_MODE240 || st.state == STATE_HDR10_ACTIVE || st.state == STATE_TEARING_FLIP) {
+            let _ = transition_state(mut st, .VrrActive)
+        }
+    }
+    std.sync.fence(.Release)
+    st.tearing_flips + st.sync_flips
+}
+
+@budget(max_heap_allocs: 0)
+pub fn core_snapshot(st: ModesetState, mut out: ModesetSnapshot) -> i32 {
+    std.sync.fence(.Acquire)
+    out = ModesetSnapshot {
+        state: st.state,
+        prev_state: st.prev_state,
+        hactive: st.hactive,
+        vactive: st.vactive,
+        refresh_mhz: st.refresh_mhz,
+        clamped_refresh_mhz: st.clamped_refresh_mhz,
+        colorspace: st.colorspace,
+        color_range: st.color_range,
+        bpc: st.bpc,
+        dsc_active: st.dsc_active,
+        vrr_enabled: st.vrr_enabled,
+        hdr_enabled: st.hdr_enabled,
+        hdr_eotf: st.hdr_eotf,
+        max_cll: st.max_cll,
+        max_fall: st.max_fall,
+        last_error: st.last_error,
+        atomic_commits: st.atomic_commits,
+        tearing_flips: st.tearing_flips,
+        sync_flips: st.sync_flips,
+        mode_rejects: st.mode_rejects,
+        dsc_rejects: st.dsc_rejects,
+        hdr_rejects: st.hdr_rejects,
+        vrr_clamps: st.vrr_clamps,
+        state_transitions: st.state_transitions,
+        fault_count: st.fault_count,
+        suspend_count: st.suspend_count,
+    }
+    MS_CORE_OK
+}

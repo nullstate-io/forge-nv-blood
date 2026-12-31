@@ -82,6 +82,11 @@ void NV_API_CALL nv_init_msix(nv_state_t *nv)
         goto failed;
 
     num_intr = nv_get_max_irq(nvl->pci_dev);
+    if (num_intr <= 0)
+    {
+        NV_DEV_PRINTF(NV_DBG_ERRORS, nv, "Invalid MSI-X vector count %d.\n", num_intr);
+        goto failed;
+    }
 
     if (num_intr > NV_RM_MAX_MSIX_LINES)
     {
@@ -118,8 +123,10 @@ void NV_API_CALL nv_init_msix(nv_state_t *nv)
         goto failed;
 
     /* Blood-native: pin MSI-X vectors 0..7 to CCD1 physical cores 8..15. */
+    if (nvl->num_intr > 0)
     {
-        u32 max_pin = (nvl->num_intr < 8) ? (u32)nvl->num_intr : 8U;
+        u32 n_intr = (nvl->num_intr > NV_RM_MAX_MSIX_LINES) ? (u32)NV_RM_MAX_MSIX_LINES : (u32)nvl->num_intr;
+        u32 max_pin = (n_intr < 8U) ? n_intr : 8U;
         u32 pinned = 0U;
 
         for (i = 0; i < (int)max_pin; i++)
@@ -146,11 +153,13 @@ failed:
     if (nvl->msix_entries)
     {
         NV_KFREE(nvl->msix_entries, sizeof(struct msix_entry) * num_intr);
+        nvl->msix_entries = NULL;
     }
 
     if (nvl->irq_count)
     {
         NV_KFREE(nvl->irq_count, sizeof(nv_irq_count_info_t) * num_intr);
+        nvl->irq_count = NULL;
     }
 
     if (nvl->msix_bh_mutex)
@@ -167,10 +176,12 @@ void forge_nv_clear_msix_affinity(void *nvl_ptr)
     u32 max_pin;
     u32 i;
 
-    if (!nvl || !nvl->msix_entries)
+    if (!nvl || !nvl->msix_entries || nvl->num_intr <= 0)
         return;
 
-    max_pin = (nvl->num_intr < 8) ? (u32)nvl->num_intr : 8U;
+    max_pin = (nvl->num_intr > NV_RM_MAX_MSIX_LINES) ? (u32)NV_RM_MAX_MSIX_LINES : (u32)nvl->num_intr;
+    if (max_pin > 8U)
+        max_pin = 8U;
     for (i = 0; i < max_pin; i++)
     {
         irq_set_affinity_hint(nvl->msix_entries[i].vector, NULL);

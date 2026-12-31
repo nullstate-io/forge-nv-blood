@@ -1,0 +1,482 @@
+// Pure Ring-0 Blood 0.0.26 Stage 2B pruned-RM stubs for single RTX 5090 (GB202).
+// Covers: 59 pruned non-GB202/CC/SPDM g_bindata accessors + 33 libspdm protocol funcs
+// + RmInitScalability (SLI) + RmPowerManagementTegra (Tegra).
+
+namespace forge_nv_rm_stubs_2b
+
+pub const NV_ERR_NOT_SUPPORTED: u32 = 0x56u32
+pub const LIBSPDM_STATUS_UNSUPPORTED_CAP: u32 = 0x80010002u32
+
+// void no-op (single-GPU GB202, SLI pruned)
+@c_fn("RmInitScalability", signal_safe: true)
+pub fn stub_RmInitScalability() -> u8 { 0u8 }
+
+// NV_ERR_NOT_SUPPORTED (desktop x86_64, Tegra pruned)
+@c_fn("RmPowerManagementTegra", signal_safe: true)
+pub fn stub_RmPowerManagementTegra() -> u32 { NV_ERR_NOT_SUPPORTED }
+
+// NULL (pruned non-GB202/CC bindata g_bindata_kgspGetBinArchiveBooterLoadUcode_AD102.c)
+@c_fn("kgspGetBinArchiveBooterLoadUcode_AD102", signal_safe: true)
+pub fn stub_kgspGetBinArchiveBooterLoadUcode_AD102() -> u64 { 0u64 }
+
+// NULL (pruned non-GB202/CC bindata g_bindata_kgspGetBinArchiveBooterLoadUcode_GA100.c)
+@c_fn("kgspGetBinArchiveBooterLoadUcode_GA100", signal_safe: true)
+pub fn stub_kgspGetBinArchiveBooterLoadUcode_GA100() -> u64 { 0u64 }
+
+// NULL (pruned non-GB202/CC bindata g_bindata_kgspGetBinArchiveBooterLoadUcode_GA102.c)
+@c_fn("kgspGetBinArchiveBooterLoadUcode_GA102", signal_safe: true)
+pub fn stub_kgspGetBinArchiveBooterLoadUcode_GA102() -> u64 { 0u64 }
+
+// NULL (pruned non-GB202/CC bindata g_bindata_kgspGetBinArchiveBooterLoadUcode_TU102.c)
+@c_fn("kgspGetBinArchiveBooterLoadUcode_TU102", signal_safe: true)
+pub fn stub_kgspGetBinArchiveBooterLoadUcode_TU102() -> u64 { 0u64 }
+
+// NULL (pruned non-GB202/CC bindata g_bindata_kgspGetBinArchiveBooterLoadUcode_TU116.c)
+@c_fn("kgspGetBinArchiveBooterLoadUcode_TU116", signal_safe: true)
+pub fn stub_kgspGetBinArchiveBooterLoadUcode_TU116() -> u64 { 0u64 }
+
+// NULL (pruned non-GB202/CC bindata g_bindata_kgspGetBinArchiveBooterUnloadUcode_AD102.c)
+@c_fn("kgspGetBinArchiveBooterUnloadUcode_AD102", signal_safe: true)
+pub fn stub_kgspGetBinArchiveBooterUnloadUcode_AD102() -> u64 { 0u64 }
+
+// NULL (pruned non-GB202/CC bindata g_bindata_kgspGetBinArchiveBooterUnloadUcode_GA100.c)
+@c_fn("kgspGetBinArchiveBooterUnloadUcode_GA100", signal_safe: true)
+pub fn stub_kgspGetBinArchiveBooterUnloadUcode_GA100() -> u64 { 0u64 }
+
+// NULL (pruned non-GB202/CC bindata g_bindata_kgspGetBinArchiveBooterUnloadUcode_GA102.c)
+@c_fn("kgspGetBinArchiveBooterUnloadUcode_GA102", signal_safe: true)
+pub fn stub_kgspGetBinArchiveBooterUnloadUcode_GA102() -> u64 { 0u64 }
+
+// NULL (pruned non-GB202/CC bindata g_bindata_kgspGetBinArchiveBooterUnloadUcode_TU102.c)
+@c_fn("kgspGetBinArchiveBooterUnloadUcode_TU102", signal_safe: true)
+pub fn stub_kgspGetBinArchiveBooterUnloadUcode_TU102() -> u64 { 0u64 }
+
+// NULL (pruned non-GB202/CC bindata g_bindata_kgspGetBinArchiveBooterUnloadUcode_TU116.c)
+@c_fn("kgspGetBinArchiveBooterUnloadUcode_TU116", signal_safe: true)
+pub fn stub_kgspGetBinArchiveBooterUnloadUcode_TU116() -> u64 { 0u64 }
+
+// NULL (pruned non-GB202/CC bindata g_bindata_kgspGetBinArchiveConcatenatedFMCDesc_GB100.c)
+@c_fn("kgspGetBinArchiveConcatenatedFMCDesc_GB100", signal_safe: true)
+pub fn stub_kgspGetBinArchiveConcatenatedFMCDesc_GB100() -> u64 { 0u64 }
+
+// NULL (pruned non-GB202/CC bindata g_bindata_kgspGetBinArchiveConcatenatedFMCDesc_GH100.c)
+@c_fn("kgspGetBinArchiveConcatenatedFMCDesc_GH100", signal_safe: true)
+pub fn stub_kgspGetBinArchiveConcatenatedFMCDesc_GH100() -> u64 { 0u64 }
+
+// NULL (pruned non-GB202/CC bindata g_bindata_kgspGetBinArchiveConcatenatedFMCDesc_GR100.c)
+@c_fn("kgspGetBinArchiveConcatenatedFMCDesc_GR100", signal_safe: true)
+pub fn stub_kgspGetBinArchiveConcatenatedFMCDesc_GR100() -> u64 { 0u64 }
+
+// NULL (pruned non-GB202/CC bindata g_bindata_kgspGetBinArchiveConcatenatedFMC_GB100.c)
+@c_fn("kgspGetBinArchiveConcatenatedFMC_GB100", signal_safe: true)
+pub fn stub_kgspGetBinArchiveConcatenatedFMC_GB100() -> u64 { 0u64 }
+
+// NULL (pruned non-GB202/CC bindata g_bindata_kgspGetBinArchiveConcatenatedFMC_GH100.c)
+@c_fn("kgspGetBinArchiveConcatenatedFMC_GH100", signal_safe: true)
+pub fn stub_kgspGetBinArchiveConcatenatedFMC_GH100() -> u64 { 0u64 }
+
+// NULL (pruned non-GB202/CC bindata g_bindata_kgspGetBinArchiveConcatenatedFMC_GR100.c)
+@c_fn("kgspGetBinArchiveConcatenatedFMC_GR100", signal_safe: true)
+pub fn stub_kgspGetBinArchiveConcatenatedFMC_GR100() -> u64 { 0u64 }
+
+// NULL (pruned non-GB202/CC bindata g_bindata_kgspGetBinArchiveGspRmBoot_AD102.c)
+@c_fn("kgspGetBinArchiveGspRmBoot_AD102", signal_safe: true)
+pub fn stub_kgspGetBinArchiveGspRmBoot_AD102() -> u64 { 0u64 }
+
+// NULL (pruned non-GB202/CC bindata g_bindata_kgspGetBinArchiveGspRmBoot_GA100.c)
+@c_fn("kgspGetBinArchiveGspRmBoot_GA100", signal_safe: true)
+pub fn stub_kgspGetBinArchiveGspRmBoot_GA100() -> u64 { 0u64 }
+
+// NULL (pruned non-GB202/CC bindata g_bindata_kgspGetBinArchiveGspRmBoot_GA102.c)
+@c_fn("kgspGetBinArchiveGspRmBoot_GA102", signal_safe: true)
+pub fn stub_kgspGetBinArchiveGspRmBoot_GA102() -> u64 { 0u64 }
+
+// NULL (pruned non-GB202/CC bindata g_bindata_kgspGetBinArchiveGspRmBoot_GB100.c)
+@c_fn("kgspGetBinArchiveGspRmBoot_GB100", signal_safe: true)
+pub fn stub_kgspGetBinArchiveGspRmBoot_GB100() -> u64 { 0u64 }
+
+// NULL (pruned non-GB202/CC bindata g_bindata_kgspGetBinArchiveGspRmBoot_GB10B.c)
+@c_fn("kgspGetBinArchiveGspRmBoot_GB10B", signal_safe: true)
+pub fn stub_kgspGetBinArchiveGspRmBoot_GB10B() -> u64 { 0u64 }
+
+// NULL (pruned non-GB202/CC bindata g_bindata_kgspGetBinArchiveGspRmBoot_GB20B.c)
+@c_fn("kgspGetBinArchiveGspRmBoot_GB20B", signal_safe: true)
+pub fn stub_kgspGetBinArchiveGspRmBoot_GB20B() -> u64 { 0u64 }
+
+// NULL (pruned non-GB202/CC bindata g_bindata_kgspGetBinArchiveGspRmBoot_GH100.c)
+@c_fn("kgspGetBinArchiveGspRmBoot_GH100", signal_safe: true)
+pub fn stub_kgspGetBinArchiveGspRmBoot_GH100() -> u64 { 0u64 }
+
+// NULL (pruned non-GB202/CC bindata g_bindata_kgspGetBinArchiveGspRmBoot_GR100.c)
+@c_fn("kgspGetBinArchiveGspRmBoot_GR100", signal_safe: true)
+pub fn stub_kgspGetBinArchiveGspRmBoot_GR100() -> u64 { 0u64 }
+
+// NULL (pruned non-GB202/CC bindata g_bindata_kgspGetBinArchiveGspRmBoot_TU102.c)
+@c_fn("kgspGetBinArchiveGspRmBoot_TU102", signal_safe: true)
+pub fn stub_kgspGetBinArchiveGspRmBoot_TU102() -> u64 { 0u64 }
+
+// NULL (pruned non-GB202/CC bindata g_bindata_kgspGetBinArchiveGspRmCcFmcGfwProdSigned_GB100.c)
+@c_fn("kgspGetBinArchiveGspRmCcFmcGfwProdSigned_GB100", signal_safe: true)
+pub fn stub_kgspGetBinArchiveGspRmCcFmcGfwProdSigned_GB100() -> u64 { 0u64 }
+
+// NULL (pruned non-GB202/CC bindata g_bindata_kgspGetBinArchiveGspRmCcFmcGfwProdSigned_GB202.c)
+@c_fn("kgspGetBinArchiveGspRmCcFmcGfwProdSigned_GB202", signal_safe: true)
+pub fn stub_kgspGetBinArchiveGspRmCcFmcGfwProdSigned_GB202() -> u64 { 0u64 }
+
+// NULL (pruned non-GB202/CC bindata g_bindata_kgspGetBinArchiveGspRmCcFmcGfwProdSigned_GH100.c)
+@c_fn("kgspGetBinArchiveGspRmCcFmcGfwProdSigned_GH100", signal_safe: true)
+pub fn stub_kgspGetBinArchiveGspRmCcFmcGfwProdSigned_GH100() -> u64 { 0u64 }
+
+// NULL (pruned non-GB202/CC bindata g_bindata_kgspGetBinArchiveGspRmCcFmcGfwProdSigned_GR100.c)
+@c_fn("kgspGetBinArchiveGspRmCcFmcGfwProdSigned_GR100", signal_safe: true)
+pub fn stub_kgspGetBinArchiveGspRmCcFmcGfwProdSigned_GR100() -> u64 { 0u64 }
+
+// NULL (pruned non-GB202/CC bindata g_bindata_kgspGetBinArchiveGspRmFmcGfwDebugSigned_GB100.c)
+@c_fn("kgspGetBinArchiveGspRmFmcGfwDebugSigned_GB100", signal_safe: true)
+pub fn stub_kgspGetBinArchiveGspRmFmcGfwDebugSigned_GB100() -> u64 { 0u64 }
+
+// NULL (pruned non-GB202/CC bindata g_bindata_kgspGetBinArchiveGspRmFmcGfwDebugSigned_GB10B.c)
+@c_fn("kgspGetBinArchiveGspRmFmcGfwDebugSigned_GB10B", signal_safe: true)
+pub fn stub_kgspGetBinArchiveGspRmFmcGfwDebugSigned_GB10B() -> u64 { 0u64 }
+
+// NULL (pruned non-GB202/CC bindata g_bindata_kgspGetBinArchiveGspRmFmcGfwDebugSigned_GB20B.c)
+@c_fn("kgspGetBinArchiveGspRmFmcGfwDebugSigned_GB20B", signal_safe: true)
+pub fn stub_kgspGetBinArchiveGspRmFmcGfwDebugSigned_GB20B() -> u64 { 0u64 }
+
+// NULL (pruned non-GB202/CC bindata g_bindata_kgspGetBinArchiveGspRmFmcGfwDebugSigned_GH100.c)
+@c_fn("kgspGetBinArchiveGspRmFmcGfwDebugSigned_GH100", signal_safe: true)
+pub fn stub_kgspGetBinArchiveGspRmFmcGfwDebugSigned_GH100() -> u64 { 0u64 }
+
+// NULL (pruned non-GB202/CC bindata g_bindata_kgspGetBinArchiveGspRmFmcGfwDebugSigned_GR100.c)
+@c_fn("kgspGetBinArchiveGspRmFmcGfwDebugSigned_GR100", signal_safe: true)
+pub fn stub_kgspGetBinArchiveGspRmFmcGfwDebugSigned_GR100() -> u64 { 0u64 }
+
+// NULL (pruned non-GB202/CC bindata g_bindata_kgspGetBinArchiveGspRmFmcGfwProdSigned_GB100.c)
+@c_fn("kgspGetBinArchiveGspRmFmcGfwProdSigned_GB100", signal_safe: true)
+pub fn stub_kgspGetBinArchiveGspRmFmcGfwProdSigned_GB100() -> u64 { 0u64 }
+
+// NULL (pruned non-GB202/CC bindata g_bindata_kgspGetBinArchiveGspRmFmcGfwProdSigned_GB10B.c)
+@c_fn("kgspGetBinArchiveGspRmFmcGfwProdSigned_GB10B", signal_safe: true)
+pub fn stub_kgspGetBinArchiveGspRmFmcGfwProdSigned_GB10B() -> u64 { 0u64 }
+
+// NULL (pruned non-GB202/CC bindata g_bindata_kgspGetBinArchiveGspRmFmcGfwProdSigned_GB20B.c)
+@c_fn("kgspGetBinArchiveGspRmFmcGfwProdSigned_GB20B", signal_safe: true)
+pub fn stub_kgspGetBinArchiveGspRmFmcGfwProdSigned_GB20B() -> u64 { 0u64 }
+
+// NULL (pruned non-GB202/CC bindata g_bindata_kgspGetBinArchiveGspRmFmcGfwProdSigned_GH100.c)
+@c_fn("kgspGetBinArchiveGspRmFmcGfwProdSigned_GH100", signal_safe: true)
+pub fn stub_kgspGetBinArchiveGspRmFmcGfwProdSigned_GH100() -> u64 { 0u64 }
+
+// NULL (pruned non-GB202/CC bindata g_bindata_kgspGetBinArchiveGspRmFmcGfwProdSigned_GR100.c)
+@c_fn("kgspGetBinArchiveGspRmFmcGfwProdSigned_GR100", signal_safe: true)
+pub fn stub_kgspGetBinArchiveGspRmFmcGfwProdSigned_GR100() -> u64 { 0u64 }
+
+// NULL (pruned non-GB202/CC bindata g_bindata_ksec2GetBinArchiveBlUcode_TU102.c)
+@c_fn("ksec2GetBinArchiveBlUcode_TU102", signal_safe: true)
+pub fn stub_ksec2GetBinArchiveBlUcode_TU102() -> u64 { 0u64 }
+
+// NULL (pruned non-GB202/CC bindata g_bindata_ksec2GetBinArchiveSecurescrubUcode_AD10X.c)
+@c_fn("ksec2GetBinArchiveSecurescrubUcode_AD10X", signal_safe: true)
+pub fn stub_ksec2GetBinArchiveSecurescrubUcode_AD10X() -> u64 { 0u64 }
+
+// false (libspdm pruned)
+@c_fn("libspdm_check_context", signal_safe: true)
+pub fn stub_libspdm_check_context() -> u8 { 0u8 }
+
+// UNSUPPORTED_CAP
+@c_fn("libspdm_decode_secured_message", signal_safe: true)
+pub fn stub_libspdm_decode_secured_message() -> u32 { LIBSPDM_STATUS_UNSUPPORTED_CAP }
+
+// void no-op
+@c_fn("libspdm_deinit_context", signal_safe: true)
+pub fn stub_libspdm_deinit_context() -> u8 { 0u8 }
+
+// false
+@c_fn("libspdm_der_to_pem", signal_safe: true)
+pub fn stub_libspdm_der_to_pem() -> u8 { 0u8 }
+
+// UNSUPPORTED_CAP
+@c_fn("libspdm_encode_secured_message", signal_safe: true)
+pub fn stub_libspdm_encode_secured_message() -> u32 { LIBSPDM_STATUS_UNSUPPORTED_CAP }
+
+// UNSUPPORTED_CAP
+@c_fn("libspdm_get_certificate", signal_safe: true)
+pub fn stub_libspdm_get_certificate() -> u32 { LIBSPDM_STATUS_UNSUPPORTED_CAP }
+
+// 0
+@c_fn("libspdm_get_connection_version", signal_safe: true)
+pub fn stub_libspdm_get_connection_version() -> u8 { 0u8 }
+
+// 0 bytes
+@c_fn("libspdm_get_context_size", signal_safe: true)
+pub fn stub_libspdm_get_context_size() -> u64 { 0u64 }
+
+// UNSUPPORTED_CAP
+@c_fn("libspdm_get_data", signal_safe: true)
+pub fn stub_libspdm_get_data() -> u32 { LIBSPDM_STATUS_UNSUPPORTED_CAP }
+
+// 0
+@c_fn("libspdm_get_hash_size", signal_safe: true)
+pub fn stub_libspdm_get_hash_size() -> u32 { 0u32 }
+
+// UNSUPPORTED_CAP
+@c_fn("libspdm_get_measurement_ex", signal_safe: true)
+pub fn stub_libspdm_get_measurement_ex() -> u32 { LIBSPDM_STATUS_UNSUPPORTED_CAP }
+
+// 0
+@c_fn("libspdm_get_msg_log_size", signal_safe: true)
+pub fn stub_libspdm_get_msg_log_size() -> u64 { 0u64 }
+
+// NULL
+@c_fn("libspdm_get_secured_message_context_via_session_id", signal_safe: true)
+pub fn stub_libspdm_get_secured_message_context_via_session_id() -> u64 { 0u64 }
+
+// 0
+@c_fn("libspdm_get_sizeof_required_scratch_buffer", signal_safe: true)
+pub fn stub_libspdm_get_sizeof_required_scratch_buffer() -> u64 { 0u64 }
+
+// UNSUPPORTED_CAP
+@c_fn("libspdm_init_connection", signal_safe: true)
+pub fn stub_libspdm_init_connection() -> u32 { LIBSPDM_STATUS_UNSUPPORTED_CAP }
+
+// UNSUPPORTED_CAP
+@c_fn("libspdm_init_context", signal_safe: true)
+pub fn stub_libspdm_init_context() -> u32 { LIBSPDM_STATUS_UNSUPPORTED_CAP }
+
+// void no-op
+@c_fn("libspdm_init_msg_log", signal_safe: true)
+pub fn stub_libspdm_init_msg_log() -> u8 { 0u8 }
+
+// UNSUPPORTED_CAP
+@c_fn("libspdm_key_update", signal_safe: true)
+pub fn stub_libspdm_key_update() -> u32 { LIBSPDM_STATUS_UNSUPPORTED_CAP }
+
+// false
+@c_fn("libspdm_pem_to_der", signal_safe: true)
+pub fn stub_libspdm_pem_to_der() -> u8 { 0u8 }
+
+// void no-op
+@c_fn("libspdm_register_device_buffer_func", signal_safe: true)
+pub fn stub_libspdm_register_device_buffer_func() -> u8 { 0u8 }
+
+// void no-op
+@c_fn("libspdm_register_device_io_func", signal_safe: true)
+pub fn stub_libspdm_register_device_io_func() -> u8 { 0u8 }
+
+// void no-op
+@c_fn("libspdm_register_transport_layer_func", signal_safe: true)
+pub fn stub_libspdm_register_transport_layer_func() -> u8 { 0u8 }
+
+// void no-op
+@c_fn("libspdm_register_verify_spdm_cert_chain_func", signal_safe: true)
+pub fn stub_libspdm_register_verify_spdm_cert_chain_func() -> u8 { 0u8 }
+
+// void no-op
+@c_fn("libspdm_reset_context", signal_safe: true)
+pub fn stub_libspdm_reset_context() -> u8 { 0u8 }
+
+// void no-op
+@c_fn("libspdm_reset_msg_log", signal_safe: true)
+pub fn stub_libspdm_reset_msg_log() -> u8 { 0u8 }
+
+// void no-op
+@c_fn("libspdm_secured_message_clear_export_master_secret", signal_safe: true)
+pub fn stub_libspdm_secured_message_clear_export_master_secret() -> u8 { 0u8 }
+
+// false
+@c_fn("libspdm_secured_message_export_master_secret", signal_safe: true)
+pub fn stub_libspdm_secured_message_export_master_secret() -> u8 { 0u8 }
+
+// UNSUPPORTED_CAP
+@c_fn("libspdm_send_receive_data", signal_safe: true)
+pub fn stub_libspdm_send_receive_data() -> u32 { LIBSPDM_STATUS_UNSUPPORTED_CAP }
+
+// UNSUPPORTED_CAP
+@c_fn("libspdm_set_data", signal_safe: true)
+pub fn stub_libspdm_set_data() -> u32 { LIBSPDM_STATUS_UNSUPPORTED_CAP }
+
+// void no-op
+@c_fn("libspdm_set_msg_log_mode", signal_safe: true)
+pub fn stub_libspdm_set_msg_log_mode() -> u8 { 0u8 }
+
+// void no-op
+@c_fn("libspdm_set_scratch_buffer", signal_safe: true)
+pub fn stub_libspdm_set_scratch_buffer() -> u8 { 0u8 }
+
+// UNSUPPORTED_CAP
+@c_fn("libspdm_start_session", signal_safe: true)
+pub fn stub_libspdm_start_session() -> u32 { LIBSPDM_STATUS_UNSUPPORTED_CAP }
+
+// false
+@c_fn("nvspdm_check_and_clear_libspdm_assert", signal_safe: true)
+pub fn stub_nvspdm_check_and_clear_libspdm_assert() -> u8 { 0u8 }
+
+// NULL (pruned non-GB202/CC bindata g_bindata_spdmGetBinArchiveFspL1Certificate_IMPL.c)
+@c_fn("spdmGetBinArchiveFspL1Certificate_IMPL", signal_safe: true)
+pub fn stub_spdmGetBinArchiveFspL1Certificate_IMPL() -> u64 { 0u64 }
+
+// NULL (pruned non-GB202/CC bindata g_bindata_spdmGetBinArchiveIndividualL2Certificate_GB100.c)
+@c_fn("spdmGetBinArchiveIndividualL2Certificate_GB100", signal_safe: true)
+pub fn stub_spdmGetBinArchiveIndividualL2Certificate_GB100() -> u64 { 0u64 }
+
+// NULL (pruned non-GB202/CC bindata g_bindata_spdmGetBinArchiveIndividualL2Certificate_GB20X.c)
+@c_fn("spdmGetBinArchiveIndividualL2Certificate_GB20X", signal_safe: true)
+pub fn stub_spdmGetBinArchiveIndividualL2Certificate_GB20X() -> u64 { 0u64 }
+
+// NULL (pruned non-GB202/CC bindata g_bindata_spdmGetBinArchiveIndividualL2Certificate_GH100.c)
+@c_fn("spdmGetBinArchiveIndividualL2Certificate_GH100", signal_safe: true)
+pub fn stub_spdmGetBinArchiveIndividualL2Certificate_GH100() -> u64 { 0u64 }
+
+// NULL (pruned non-GB202/CC bindata g_bindata_spdmGetBinArchiveIndividualL2Certificate_GR1XX.c)
+@c_fn("spdmGetBinArchiveIndividualL2Certificate_GR1XX", signal_safe: true)
+pub fn stub_spdmGetBinArchiveIndividualL2Certificate_GR1XX() -> u64 { 0u64 }
+
+// NULL (pruned non-GB202/CC bindata g_bindata_spdmGetBinArchiveIndividualL3Certificate_GB100.c)
+@c_fn("spdmGetBinArchiveIndividualL3Certificate_GB100", signal_safe: true)
+pub fn stub_spdmGetBinArchiveIndividualL3Certificate_GB100() -> u64 { 0u64 }
+
+// NULL (pruned non-GB202/CC bindata g_bindata_spdmGetBinArchiveIndividualL3Certificate_GB102.c)
+@c_fn("spdmGetBinArchiveIndividualL3Certificate_GB102", signal_safe: true)
+pub fn stub_spdmGetBinArchiveIndividualL3Certificate_GB102() -> u64 { 0u64 }
+
+// NULL (pruned non-GB202/CC bindata g_bindata_spdmGetBinArchiveIndividualL3Certificate_GB110.c)
+@c_fn("spdmGetBinArchiveIndividualL3Certificate_GB110", signal_safe: true)
+pub fn stub_spdmGetBinArchiveIndividualL3Certificate_GB110() -> u64 { 0u64 }
+
+// NULL (pruned non-GB202/CC bindata g_bindata_spdmGetBinArchiveIndividualL3Certificate_GB112.c)
+@c_fn("spdmGetBinArchiveIndividualL3Certificate_GB112", signal_safe: true)
+pub fn stub_spdmGetBinArchiveIndividualL3Certificate_GB112() -> u64 { 0u64 }
+
+// NULL (pruned non-GB202/CC bindata g_bindata_spdmGetBinArchiveIndividualL3Certificate_GB202.c)
+@c_fn("spdmGetBinArchiveIndividualL3Certificate_GB202", signal_safe: true)
+pub fn stub_spdmGetBinArchiveIndividualL3Certificate_GB202() -> u64 { 0u64 }
+
+// NULL (pruned non-GB202/CC bindata g_bindata_spdmGetBinArchiveIndividualL3Certificate_GB203.c)
+@c_fn("spdmGetBinArchiveIndividualL3Certificate_GB203", signal_safe: true)
+pub fn stub_spdmGetBinArchiveIndividualL3Certificate_GB203() -> u64 { 0u64 }
+
+// NULL (pruned non-GB202/CC bindata g_bindata_spdmGetBinArchiveIndividualL3Certificate_GB205.c)
+@c_fn("spdmGetBinArchiveIndividualL3Certificate_GB205", signal_safe: true)
+pub fn stub_spdmGetBinArchiveIndividualL3Certificate_GB205() -> u64 { 0u64 }
+
+// NULL (pruned non-GB202/CC bindata g_bindata_spdmGetBinArchiveIndividualL3Certificate_GB206.c)
+@c_fn("spdmGetBinArchiveIndividualL3Certificate_GB206", signal_safe: true)
+pub fn stub_spdmGetBinArchiveIndividualL3Certificate_GB206() -> u64 { 0u64 }
+
+// NULL (pruned non-GB202/CC bindata g_bindata_spdmGetBinArchiveIndividualL3Certificate_GB207.c)
+@c_fn("spdmGetBinArchiveIndividualL3Certificate_GB207", signal_safe: true)
+pub fn stub_spdmGetBinArchiveIndividualL3Certificate_GB207() -> u64 { 0u64 }
+
+// NULL (pruned non-GB202/CC bindata g_bindata_spdmGetBinArchiveIndividualL3Certificate_GH100.c)
+@c_fn("spdmGetBinArchiveIndividualL3Certificate_GH100", signal_safe: true)
+pub fn stub_spdmGetBinArchiveIndividualL3Certificate_GH100() -> u64 { 0u64 }
+
+// NULL (pruned non-GB202/CC bindata g_bindata_spdmGetBinArchiveIndividualL3Certificate_GR100.c)
+@c_fn("spdmGetBinArchiveIndividualL3Certificate_GR100", signal_safe: true)
+pub fn stub_spdmGetBinArchiveIndividualL3Certificate_GR100() -> u64 { 0u64 }
+
+// NULL (pruned non-GB202/CC bindata g_bindata_spdmGetBinArchiveIndividualL3Certificate_GR102.c)
+@c_fn("spdmGetBinArchiveIndividualL3Certificate_GR102", signal_safe: true)
+pub fn stub_spdmGetBinArchiveIndividualL3Certificate_GR102() -> u64 { 0u64 }
+
+// NULL (pruned non-GB202/CC bindata g_bindata_spdmGetBinArchiveL1Certificate_IMPL.c)
+@c_fn("spdmGetBinArchiveL1Certificate_IMPL", signal_safe: true)
+pub fn stub_spdmGetBinArchiveL1Certificate_IMPL() -> u64 { 0u64 }
+
+pub fn main() -> u8 {
+    let _s0 = stub_RmInitScalability()
+    let _s1 = stub_RmPowerManagementTegra()
+    let _s2 = stub_kgspGetBinArchiveBooterLoadUcode_AD102()
+    let _s3 = stub_kgspGetBinArchiveBooterLoadUcode_GA100()
+    let _s4 = stub_kgspGetBinArchiveBooterLoadUcode_GA102()
+    let _s5 = stub_kgspGetBinArchiveBooterLoadUcode_TU102()
+    let _s6 = stub_kgspGetBinArchiveBooterLoadUcode_TU116()
+    let _s7 = stub_kgspGetBinArchiveBooterUnloadUcode_AD102()
+    let _s8 = stub_kgspGetBinArchiveBooterUnloadUcode_GA100()
+    let _s9 = stub_kgspGetBinArchiveBooterUnloadUcode_GA102()
+    let _s10 = stub_kgspGetBinArchiveBooterUnloadUcode_TU102()
+    let _s11 = stub_kgspGetBinArchiveBooterUnloadUcode_TU116()
+    let _s12 = stub_kgspGetBinArchiveConcatenatedFMCDesc_GB100()
+    let _s13 = stub_kgspGetBinArchiveConcatenatedFMCDesc_GH100()
+    let _s14 = stub_kgspGetBinArchiveConcatenatedFMCDesc_GR100()
+    let _s15 = stub_kgspGetBinArchiveConcatenatedFMC_GB100()
+    let _s16 = stub_kgspGetBinArchiveConcatenatedFMC_GH100()
+    let _s17 = stub_kgspGetBinArchiveConcatenatedFMC_GR100()
+    let _s18 = stub_kgspGetBinArchiveGspRmBoot_AD102()
+    let _s19 = stub_kgspGetBinArchiveGspRmBoot_GA100()
+    let _s20 = stub_kgspGetBinArchiveGspRmBoot_GA102()
+    let _s21 = stub_kgspGetBinArchiveGspRmBoot_GB100()
+    let _s22 = stub_kgspGetBinArchiveGspRmBoot_GB10B()
+    let _s23 = stub_kgspGetBinArchiveGspRmBoot_GB20B()
+    let _s24 = stub_kgspGetBinArchiveGspRmBoot_GH100()
+    let _s25 = stub_kgspGetBinArchiveGspRmBoot_GR100()
+    let _s26 = stub_kgspGetBinArchiveGspRmBoot_TU102()
+    let _s27 = stub_kgspGetBinArchiveGspRmCcFmcGfwProdSigned_GB100()
+    let _s28 = stub_kgspGetBinArchiveGspRmCcFmcGfwProdSigned_GB202()
+    let _s29 = stub_kgspGetBinArchiveGspRmCcFmcGfwProdSigned_GH100()
+    let _s30 = stub_kgspGetBinArchiveGspRmCcFmcGfwProdSigned_GR100()
+    let _s31 = stub_kgspGetBinArchiveGspRmFmcGfwDebugSigned_GB100()
+    let _s32 = stub_kgspGetBinArchiveGspRmFmcGfwDebugSigned_GB10B()
+    let _s33 = stub_kgspGetBinArchiveGspRmFmcGfwDebugSigned_GB20B()
+    let _s34 = stub_kgspGetBinArchiveGspRmFmcGfwDebugSigned_GH100()
+    let _s35 = stub_kgspGetBinArchiveGspRmFmcGfwDebugSigned_GR100()
+    let _s36 = stub_kgspGetBinArchiveGspRmFmcGfwProdSigned_GB100()
+    let _s37 = stub_kgspGetBinArchiveGspRmFmcGfwProdSigned_GB10B()
+    let _s38 = stub_kgspGetBinArchiveGspRmFmcGfwProdSigned_GB20B()
+    let _s39 = stub_kgspGetBinArchiveGspRmFmcGfwProdSigned_GH100()
+    let _s40 = stub_kgspGetBinArchiveGspRmFmcGfwProdSigned_GR100()
+    let _s41 = stub_ksec2GetBinArchiveBlUcode_TU102()
+    let _s42 = stub_ksec2GetBinArchiveSecurescrubUcode_AD10X()
+    let _s43 = stub_libspdm_check_context()
+    let _s44 = stub_libspdm_decode_secured_message()
+    let _s45 = stub_libspdm_deinit_context()
+    let _s46 = stub_libspdm_der_to_pem()
+    let _s47 = stub_libspdm_encode_secured_message()
+    let _s48 = stub_libspdm_get_certificate()
+    let _s49 = stub_libspdm_get_connection_version()
+    let _s50 = stub_libspdm_get_context_size()
+    let _s51 = stub_libspdm_get_data()
+    let _s52 = stub_libspdm_get_hash_size()
+    let _s53 = stub_libspdm_get_measurement_ex()
+    let _s54 = stub_libspdm_get_msg_log_size()
+    let _s55 = stub_libspdm_get_secured_message_context_via_session_id()
+    let _s56 = stub_libspdm_get_sizeof_required_scratch_buffer()
+    let _s57 = stub_libspdm_init_connection()
+    let _s58 = stub_libspdm_init_context()
+    let _s59 = stub_libspdm_init_msg_log()
+    let _s60 = stub_libspdm_key_update()
+    let _s61 = stub_libspdm_pem_to_der()
+    let _s62 = stub_libspdm_register_device_buffer_func()
+    let _s63 = stub_libspdm_register_device_io_func()
+    let _s64 = stub_libspdm_register_transport_layer_func()
+    let _s65 = stub_libspdm_register_verify_spdm_cert_chain_func()
+    let _s66 = stub_libspdm_reset_context()
+    let _s67 = stub_libspdm_reset_msg_log()
+    let _s68 = stub_libspdm_secured_message_clear_export_master_secret()
+    let _s69 = stub_libspdm_secured_message_export_master_secret()
+    let _s70 = stub_libspdm_send_receive_data()
+    let _s71 = stub_libspdm_set_data()
+    let _s72 = stub_libspdm_set_msg_log_mode()
+    let _s73 = stub_libspdm_set_scratch_buffer()
+    let _s74 = stub_libspdm_start_session()
+    let _s75 = stub_nvspdm_check_and_clear_libspdm_assert()
+    let _s76 = stub_spdmGetBinArchiveFspL1Certificate_IMPL()
+    let _s77 = stub_spdmGetBinArchiveIndividualL2Certificate_GB100()
+    let _s78 = stub_spdmGetBinArchiveIndividualL2Certificate_GB20X()
+    let _s79 = stub_spdmGetBinArchiveIndividualL2Certificate_GH100()
+    let _s80 = stub_spdmGetBinArchiveIndividualL2Certificate_GR1XX()
+    let _s81 = stub_spdmGetBinArchiveIndividualL3Certificate_GB100()
+    let _s82 = stub_spdmGetBinArchiveIndividualL3Certificate_GB102()
+    let _s83 = stub_spdmGetBinArchiveIndividualL3Certificate_GB110()
+    let _s84 = stub_spdmGetBinArchiveIndividualL3Certificate_GB112()
+    let _s85 = stub_spdmGetBinArchiveIndividualL3Certificate_GB202()
+    let _s86 = stub_spdmGetBinArchiveIndividualL3Certificate_GB203()
+    let _s87 = stub_spdmGetBinArchiveIndividualL3Certificate_GB205()
+    let _s88 = stub_spdmGetBinArchiveIndividualL3Certificate_GB206()
+    let _s89 = stub_spdmGetBinArchiveIndividualL3Certificate_GB207()
+    let _s90 = stub_spdmGetBinArchiveIndividualL3Certificate_GH100()
+    let _s91 = stub_spdmGetBinArchiveIndividualL3Certificate_GR100()
+    let _s92 = stub_spdmGetBinArchiveIndividualL3Certificate_GR102()
+    let _s93 = stub_spdmGetBinArchiveL1Certificate_IMPL()
+    0u8
+}

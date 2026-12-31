@@ -36,6 +36,7 @@
 #include "nv-reg.h"
 #include "nv-msi.h"
 #include "forge_nv_os_core_iface.h"
+#include "forge_vram_fifo_bridge.h"
 
 /* Blood-native Ring-0 telemetry counters (80-byte @repr(C) NvOsStats). */
 struct forge_nv_os_stats g_forge_nv_stats;
@@ -3016,6 +3017,21 @@ unlock:
                 arg_copy != NULL && arg_size >= 12U)
             {
                 memcpy(&rm_ctrl_cmd, (const u8 *)arg_copy + 8, sizeof(rm_ctrl_cmd));
+                if (rm_ctrl_cmd == 0x20800308U)
+                    forge_vram_fifo_hook_trigger_fifo();
+            }
+            else if ((u32)arg_cmd == FORGE_NV_ESC_RM_ALLOC &&
+                     arg_copy != NULL && arg_size >= 16U)
+            {
+                u32 rm_hclass = 0U;
+                /* NVOS21_PARAMETERS and NVOS64_PARAMETERS both hold hClass at offset 12. */
+                memcpy(&rm_hclass, (const u8 *)arg_copy + 12, sizeof(rm_hclass));
+                forge_vram_fifo_hook_rm_alloc(rm_hclass);
+            }
+            else if ((u32)arg_cmd == FORGE_NV_ESC_RM_FREE)
+            {
+                /* NVOS00_PARAMETERS carries no hClass; wired for future handle tracking. */
+                forge_vram_fifo_hook_rm_free(0U);
             }
             (void)forge_nv_os_ioctl_classify((u32)arg_cmd, rm_ctrl_cmd,
                                              &g_forge_nv_stats);

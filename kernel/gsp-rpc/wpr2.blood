@@ -4,18 +4,42 @@ namespace forge_nv_gsp_rpc
 pub const GB202_FB_SIZE_MIB: u64 = 32607u64
 pub const GB202_FB_SIZE_BYTES: u64 = 34190917632u64
 
-// wire-ref: open-gpu-kernel-modules gsp_fw_wpr_meta.h / dev_fb.h
-// (not present in local /usr/src/nvidia-620.70.10 DKMS tree, which ships nv-kernel.o_binary).
-// guess: 128 KiB hardware WPR2 granularity and 1 MiB carveout/heap alignment on GB202.
+// Exact 620.70.10 open-gpu-kernel-modules constants:
+//   gsp_init_args.h:31          WPR_ALIGNMENT = RM_PAGE_SIZE_128K (0x20000)
+//   kern_bus_gb100.c:37         NV_WPR_BLOCK_GRANULARITY = 0x20000
+//   kernel_gsp_tu102.c:627,633  bootBinOffset 4 KiB, gspFwOffset 64 KiB
+//   gh100/dev_gc6_island_addendum.h:27 FRTS size = 0x100 * 4 KiB = 1 MiB
+//   gsp_fw_heap.h:33-34,130-131 LIBOS3 baremetal heap override bounds 37..265 MiB
+pub const WPR2_ALIGN_4K: u64 = 4096u64
+pub const WPR2_ALIGN_64K: u64 = 65536u64
 pub const WPR2_ALIGN_128K: u64 = 131072u64
 pub const WPR2_ALIGN_1M: u64 = 1048576u64
 
-// guess: default reserves for single-GPU workstation layout; verify against 620.70.10
-// open-gpu-kernel-modules before live silicon boot.
-// Note: local /lib/firmware/nvidia/620.70.10/gsp_ga10x.bin is ~18 MiB.
+pub const WPR2_DEFAULT_FRTS_SIZE: u64 = 1048576u64
 pub const WPR2_DEFAULT_BOOT_SIZE: u64 = 524288u64
-pub const WPR2_DEFAULT_HEAP_SIZE: u64 = 134217728u64
+pub const WPR2_DEFAULT_HEAP_SIZE: u64 = 187695104u64 // 179 MiB: 7+18+3+96+55 MiB (kernel_gsp.c:8644-8658)
 pub const WPR2_DEFAULT_TOP_RESERVE: u64 = 1048576u64
+
+pub const GSP_FW_HEAP_OS_LIBOS3_BAREMETAL: u64 = 7340032u64
+pub const GSP_FW_HEAP_BASE_RM_GH100: u64 = 18874368u64
+pub const GSP_FW_HEAP_SIZE_PER_GB: u64 = 98304u64
+pub const GSP_FW_HEAP_CLIENT_ALLOC_SIZE: u64 = 100663296u64
+pub const GSP_FW_HEAP_UCODE_RECLAIM_GA10X: u64 = 57671680u64
+pub const GSP_FW_HEAP_BAREMETAL_MIN_MB: u64 = 37u64
+pub const GSP_FW_HEAP_BAREMETAL_MAX_MB: u64 = 265u64
+
+// gsp_fw_wpr_meta.h:212-214 (struct GspFwWprMeta is exactly 256 bytes)
+pub const GSP_FW_WPR_META_MAGIC: u64 = 0xDC3AAE21371A60B3u64
+pub const GSP_FW_WPR_META_REVISION: u64 = 1u64
+pub const GSP_FW_WPR_META_VERIFIED: u64 = 0xA0A0A0A0A0A0A0A0u64
+pub const GSP_FW_WPR_META_BYTES: u64 = 256u64
+
+// gb100/dev_hubmmu_base.h:91-96 & gb100/hwproject.h:36
+pub const GSP_HUBMMU0_PRI_BASE: u32 = 0x00880000u32
+pub const GSP_HUBMMU_WPR2_ADDR_LO_OFF: u32 = 0x0000A824u32
+pub const GSP_HUBMMU_WPR2_ADDR_HI_OFF: u32 = 0x0000A828u32
+pub const GSP_WPR2_ADDR_SHIFT: u64 = 12u64
+pub const GSP_WPR2_VAL_SHIFT: u32 = 4u32
 
 pub const WPR2_OK: i32 = 0i32
 pub const WPR2_ERR_ZERO_SIZE: i32 = -1i32
@@ -23,6 +47,7 @@ pub const WPR2_ERR_FB_TOO_SMALL: i32 = -2i32
 pub const WPR2_ERR_OVERFLOW: i32 = -3i32
 pub const WPR2_ERR_UNALIGNED: i32 = -4i32
 pub const WPR2_ERR_LAYOUT_ORDER: i32 = -5i32
+pub const WPR2_ERR_BAD_META: i32 = -6i32
 
 @repr(C)
 @derive(Copy, Eq)
@@ -94,10 +119,11 @@ pub fn checked_align_up(val: u64, align: u64) -> (bool, u64) {
     (true, added & (0xFFFFFFFFFFFFFFFFu64 - mask))
 }
 
-// Compute a top-down, non-overlapping, overflow-safe WPR2 carveout inside FB:
-//   [heap (1 MiB aligned)] [boot (128 KiB aligned)] [elf (128 KiB aligned)] -> wpr_end <= fb_size - top_reserve
-// wire-ref: open-gpu-kernel-modules gsp_fw_wpr_meta.h (not present locally).
-// guess: exact section ordering on GB202 620.70.10 must be verified against open source before live boot.
+// Compute a top-down, non-overlapping, overflow-safe WPR2 carveout inside FB.
+// Matches 620.70.10 kernel_gsp_gh100.c:334-342 & kernel_gsp_tu102.c:620-669 ordering:
+//   [heap (1 MiB aligned)] [elf (64 KiB+ aligned)] [boot (4 KiB+ aligned)] [frts] -> wpr_end
+// Here each region is padded to at least WPR2_ALIGN_128K (WPR_ALIGNMENT) so every bound
+// satisfies both the hardware 128 KiB WPR2 granularity and software 64 KiB / 4 KiB minimums.
 pub fn wpr2_compute(
     fb_size: u64,
     elf_raw_size: u64,
@@ -128,15 +154,15 @@ pub fn wpr2_compute(
     }
     let wpr_end = align_down_pow2(raw_top, WPR2_ALIGN_1M)
 
-    let (ok_ea, elf_addr_raw) = checked_sub_u64(wpr_end, elf_sz)
-    if !ok_ea { return (WPR2_ERR_FB_TOO_SMALL, empty) }
-    let elf_addr = align_down_pow2(elf_addr_raw, WPR2_ALIGN_128K)
-
-    let (ok_ba, boot_addr_raw) = checked_sub_u64(elf_addr, boot_sz)
+    let (ok_ba, boot_addr_raw) = checked_sub_u64(wpr_end, boot_sz)
     if !ok_ba { return (WPR2_ERR_FB_TOO_SMALL, empty) }
     let boot_addr = align_down_pow2(boot_addr_raw, WPR2_ALIGN_128K)
 
-    let (ok_ha, heap_addr_raw) = checked_sub_u64(boot_addr, heap_sz)
+    let (ok_ea, elf_addr_raw) = checked_sub_u64(boot_addr, elf_sz)
+    if !ok_ea { return (WPR2_ERR_FB_TOO_SMALL, empty) }
+    let elf_addr = align_down_pow2(elf_addr_raw, WPR2_ALIGN_128K)
+
+    let (ok_ha, heap_addr_raw) = checked_sub_u64(elf_addr, heap_sz)
     if !ok_ha { return (WPR2_ERR_FB_TOO_SMALL, empty) }
     let heap_addr = align_down_pow2(heap_addr_raw, WPR2_ALIGN_1M)
 
@@ -164,10 +190,10 @@ pub fn wpr2_validate(layout: GspWpr2Layout) -> i32 {
     }
     if !is_aligned(layout.heap_addr, WPR2_ALIGN_1M)
         || !is_aligned(layout.heap_size, WPR2_ALIGN_1M)
-        || !is_aligned(layout.boot_addr, WPR2_ALIGN_128K)
-        || !is_aligned(layout.boot_size, WPR2_ALIGN_128K)
         || !is_aligned(layout.elf_addr, WPR2_ALIGN_128K)
         || !is_aligned(layout.elf_size, WPR2_ALIGN_128K)
+        || !is_aligned(layout.boot_addr, WPR2_ALIGN_128K)
+        || !is_aligned(layout.boot_size, WPR2_ALIGN_128K)
         || !is_aligned(layout.wpr_end, WPR2_ALIGN_1M)
     {
         return WPR2_ERR_UNALIGNED
@@ -175,12 +201,12 @@ pub fn wpr2_validate(layout: GspWpr2Layout) -> i32 {
 
     let (ok_h, heap_end) = checked_add_u64(layout.heap_addr, layout.heap_size)
     if !ok_h { return WPR2_ERR_OVERFLOW }
-    let (ok_b, boot_end) = checked_add_u64(layout.boot_addr, layout.boot_size)
-    if !ok_b { return WPR2_ERR_OVERFLOW }
     let (ok_e, elf_end) = checked_add_u64(layout.elf_addr, layout.elf_size)
     if !ok_e { return WPR2_ERR_OVERFLOW }
+    let (ok_b, boot_end) = checked_add_u64(layout.boot_addr, layout.boot_size)
+    if !ok_b { return WPR2_ERR_OVERFLOW }
 
-    if heap_end > layout.boot_addr || boot_end > layout.elf_addr || elf_end > layout.wpr_end {
+    if heap_end > layout.elf_addr || elf_end > layout.boot_addr || boot_end > layout.wpr_end {
         return WPR2_ERR_LAYOUT_ORDER
     }
     if layout.wpr_end > layout.fb_size {
@@ -189,15 +215,29 @@ pub fn wpr2_validate(layout: GspWpr2Layout) -> i32 {
     WPR2_OK
 }
 
-// guess: WPR2_ADDR_LO/HI register encoding shifts physical address by 12 (4 KiB field in bits [31:4]
-// on Ampere/Ada/Blackwell); verify against GB202 dev_fb.h before live silicon programming.
+pub fn wpr2_verify_meta_fields(magic: u64, revision: u64, verified: u64) -> i32 {
+    if magic != GSP_FW_WPR_META_MAGIC {
+        return WPR2_ERR_BAD_META
+    }
+    if revision != GSP_FW_WPR_META_REVISION {
+        return WPR2_ERR_BAD_META
+    }
+    if verified != GSP_FW_WPR_META_VERIFIED {
+        return WPR2_ERR_BAD_META
+    }
+    WPR2_OK
+}
+
+// Verified 620.70.10 encoding (kern_bus_gb100.c:263-269 & gb100/dev_hubmmu_base.h:91-96):
+//   ADDR_LO_VAL [31:4] = start >> 12
+//   ADDR_HI_VAL [31:4] = (end - NV_WPR_BLOCK_GRANULARITY) >> 12
 priv fn wpr2_lo_reg(heap_addr: u64) -> u32 {
-    let shifted = (heap_addr >> 12u64) & 0x0FFFFFFFu64
-    (shifted.to_u32()) << 4u32
+    let shifted = (heap_addr >> GSP_WPR2_ADDR_SHIFT) & 0x0FFFFFFFu64
+    (shifted.to_u32()) << GSP_WPR2_VAL_SHIFT
 }
 
 priv fn wpr2_hi_reg(wpr_end: u64) -> u32 {
     let inclusive_end = if wpr_end >= WPR2_ALIGN_128K { wpr_end - WPR2_ALIGN_128K } else { 0u64 }
-    let shifted = (inclusive_end >> 12u64) & 0x0FFFFFFFu64
-    (shifted.to_u32()) << 4u32
+    let shifted = (inclusive_end >> GSP_WPR2_ADDR_SHIFT) & 0x0FFFFFFFu64
+    (shifted.to_u32()) << GSP_WPR2_VAL_SHIFT
 }

@@ -7,11 +7,13 @@ test "parse_manifest picks user and const shards and skips std/rt/entry" {
 0002-rt.ll 789 ghi
 0003-glue_shard_0.ll 11 jkl
 0004-shard_0.ll 222 mno
-0005-shard_std_0.ll 333 pqr
+0005-shard_1.ll 223 mnp
+0006-shard_std_0.ll 333 pqr
 """
     let parsed = parse_manifest(m)?
-    assert parsed.user_shards.len() == 1
+    assert parsed.user_shards.len() == 2
     assert parsed.user_shards[0] == "0004-shard_0.ll"
+    assert parsed.user_shards[1] == "0005-shard_1.ll"
     assert parsed.const_shards.len() == 1
     assert parsed.const_shards[0] == "0000-const_shard_0.ll"
 }
@@ -27,9 +29,13 @@ target triple = "x86_64-unknown-linux-gnu"
 @.fn_abc = external hidden constant i8
 $$.site_.fn_abc_0 = comdat any
 @.site_.fn_abc_0 = linkonce hidden constant { i32, i32 } zeroinitializer
+@__blood_arena_cap = external hidden constant i64, align 8
+@__blood_buf_empty = external hidden global [8 x i8], align 64
+declare hidden void @__blood_arena_restore(i64) noinline nounwind
+declare hidden void @__blood_export_enter(ptr, ptr, i64) nounwind
 declare hidden void @__blood_trap_integer_overflow(ptr) cold noreturn noinline nounwind
 declare noalias ptr @malloc(i64) nounwind nonlazybind
-declare i32 @forge_nv_mmio_r32(i64)
+declare i32 @forge_nv_mmio_r32(i64) nonlazybind
 define hidden fastcc noundef i8 @blood$$pkg.main$$123() align 64 #0 {
   call void @_exit(i32 0)
   unreachable
@@ -37,11 +43,12 @@ define hidden fastcc noundef i8 @blood$$pkg.main$$123() align 64 #0 {
 define hidden ccc i32 @forge_nv_core_test(i64 %a) align 64 #0 {
   %p = load i32, ptr @qconst_val_used, align 4
   %v = call i32 @forge_nv_mmio_r32(i64 %a)
-  call void @__blood_trap_integer_overflow(ptr @.site_.fn_abc_0)
+  tail call void @__blood_trap_integer_overflow(ptr @.site_.fn_abc_0)
   ret i32 %v
 }
 attributes #0 = { nounwind "probe-stack"="inline-asm" }
 attributes #1 = { cold noreturn nounwind }
+attributes #3 = { nounwind "target-cpu"="x86-64-v3" }
 !llvm.module.flags = !{!90300}
 """
     let consts = """
@@ -57,7 +64,13 @@ attributes #1 = { cold noreturn nounwind }
     assert !res.ir.contains(".main$")
     assert !res.ir.contains("@malloc")
     assert !res.ir.contains("@.fn_abc")
+    assert !res.ir.contains("nonlazybind")
+    assert !res.ir.contains("@__blood_arena_")
+    assert !res.ir.contains("@__blood_export_")
+    assert !res.ir.contains("@__blood_buf_empty")
     assert !res.ir.contains("probe-stack")
+    assert !res.ir.contains("attributes #3")
+    assert !res.ir.contains("tail call void @forge_nv_kernel_trap")
     assert res.ir.contains("@forge_nv_kernel_trap(i32 2)")
     assert res.ir.contains("call void @llvm.trap() #2")
     assert res.ir.contains("declare void @forge_nv_kernel_trap(i32) #1")
@@ -69,8 +82,49 @@ attributes #1 = { cold noreturn nounwind }
     assert res.ir.contains("align 16 #0")
 }
 
+test "lower_ir_bundle localizes and deduplicates blood std helpers and metadata across shards" {
+    let s0 = """
+!0 = !{!"branch_weights", i32 1, i32 10000}
+define hidden fastcc i64 @blood$$std.ffi.Ptr.raw$$abc(i64 %x) align 64 #0 {
+  ret i64 %x
+}
+define dso_local fastcc i64 @blood$$std.ffi.Ptr.off$$def(i64 %x) nonlazybind #0 {
+  ret i64 %x
+}
+"""
+    let s1 = """
+!0 = !{!"branch_weights", i32 1, i32 10000}
+define linkonce_odr fastcc i64 @blood$$std.ffi.Ptr.raw$$abc(i64 %x) align 32 #0 {
+  ret i64 %x
+}
+define hidden ccc i64 @forge_nv_core_helper(i64 %x) align 16 #0 {
+  %r = call fastcc i64 @blood$$std.ffi.Ptr.raw$$abc(i64 %x)
+  ret i64 %r
+}
+"""
+    let res = lower_ir_bundle([s0.clone(), s1], [])?
+    assert res.user_shards == 2
+    assert res.fns_dropped == 1
+    assert res.ir.contains("define internal fastcc i64 @blood$$std.ffi.Ptr.raw$$abc(")
+    assert res.ir.contains("define internal fastcc i64 @blood$$std.ffi.Ptr.off$$def(")
+    assert !res.ir.contains("define hidden fastcc i64 @blood$$std.")
+    assert !res.ir.contains("define dso_local fastcc i64 @blood$$std.")
+    assert !res.ir.contains("define linkonce_odr fastcc i64 @blood$$std.")
+    assert !res.ir.contains("nonlazybind")
+
+    // Conflicting metadata ID across shards must fail closed
+    let bad_s1 = """
+!0 = !{!"branch_weights", i32 99, i32 1}
+define hidden ccc void @forge_nv_other() #0 {
+  ret void
+}
+"""
+    let conflict = try lower_ir_bundle([s0, bad_s1], [])
+    assert conflict.is_err()
+}
+
 test "lower_ir_bundle rejects forbidden tokens fail-closed" {
-    let cases: [str; 7] = [
+    let cases: [str; 9] = [
         "  %x = call i32 @_setjmp(ptr %p)",
         "  @tls = thread_local global i32 0",
         "  %m = call ptr @malloc(i64 8)",
@@ -78,6 +132,8 @@ test "lower_ir_bundle rejects forbidden tokens fail-closed" {
         "  %f = fadd float %a, %b",
         "  %v = add <4 x i32> %a, %b",
         "  %t = call i32 @__blood_rt_foo()",
+        "  call void @foo() nonlazybind",
+        "  call void @__blood_arena_restore(i64 0)",
     ]
     for c in cases {
         let ir = "define hidden ccc void @ok() #0 {\n$c\n  ret void\n}\n"
@@ -86,7 +142,7 @@ test "lower_ir_bundle rejects forbidden tokens fail-closed" {
     }
 }
 
-test "verify_kernel_object rejects FP, red-zone, TLS reloc, bad undef and accepts clean kernel code" {
+test "verify_kernel_object rejects FP, red-zone, TLS, reloc 42, indirect thunk, bad undef and accepts clean kernel code" {
     let clean_dis = """
 Disassembly of section .text:
 0000000000000000 <forge_nv_core_x>:
@@ -94,14 +150,21 @@ Disassembly of section .text:
    4:\t89 f8\tmov    %edi,%eax
    6:\te9 00 00 00 00\tjmp    b <forge_nv_core_x+0xb>
 """
-    let clean_rel = "000000000007 000000000002 R_X86_64_PLT32 0000000000000000 __x86_return_thunk - 4"
-    let clean_nm = "                 U __x86_return_thunk\n                 U __x86_indirect_thunk_rax\n                 U forge_nv_mmio_r32\n                 U memcpy\n"
+    let clean_rel = "000000000007 000000000002 R_X86_64_PLT32 0000000000000000 __x86_return_thunk - 42"
+    let clean_nm = "                 U __x86_return_thunk\n                 U forge_nv_mmio_r32\n                 U memcpy\n"
     let s = verify_kernel_object(clean_dis, clean_rel, clean_nm)?
-    assert s.undef_count == 4
+    assert s.undef_count == 3
     assert s.insn_lines == 3
 
     assert (try check_objdump("   0:\t0f 28 c1\tmovaps %xmm1,%xmm0\n")).is_err()
+    assert (try check_objdump("   0:\t0f ae 00\tfxsave (%rax)\n")).is_err()
     assert (try check_objdump("   0:\t48 89 44 24 f8\tmov %rax,-0x8(%rsp)\n")).is_err()
+    assert (try check_objdump("   0:\t48 8d 4c 04 f0\tlea -0x10(%rsp,%rax,1),%rcx\n")).is_err()
     assert (try check_readelf_relocs("0001 R_X86_64_TPOFF32 0 foo")).is_err()
+    assert (try check_readelf_relocs("000000000007 000000000002 R_X86_64_REX_GOTPCRELX 0000000000000000 foo - 4")).is_err()
+    assert (try check_readelf_relocs("000000000007 000000000002 R_X86_64_GOTPCREL 0000000000000000 foo - 4")).is_err()
+    assert (try check_readelf_relocs("000000000007 000000000002 42 0000000000000000 foo - 4")).is_err()
+    assert (try check_nm_undef("                 U __x86_indirect_thunk_rax\n")).is_err()
+    assert (try check_nm_undef("                 U __x86_indirect_thunk_r11\n")).is_err()
     assert (try check_nm_undef("                 U malloc\n")).is_err()
 }

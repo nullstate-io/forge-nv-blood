@@ -1,15 +1,49 @@
 /// Pure-Blood zero-copy Vulkan swapchain -> OPAQUE_FD DMA/VRAM + semaphore export bridge.
-/// Wires directly into forge-nvenc over AF_UNIX SOCK_SEQPACKET + SCM_RIGHTS.
+/// Protocol v2: zero-copy atomic 1-slot mailbox in a 4096-byte memfd + eventfd wakeup.
+/// Control socket AF_UNIX SOCK_SEQPACKET + SCM_RIGHTS carries init FDs once per swapchain.
 /// Disabled fast path: single cached u32 check (<5 ns).
 namespace vk_forge_present
 
-// ── Wire protocol shared byte-for-byte with forge-nvenc ─────────────────────────
-pub const FORGE_IPC_INIT_MAGIC: u32 = 0x4652_4753u32
-pub const FORGE_IPC_FRAME_MAGIC: u32 = 0x4652_4746u32
-pub const FORGE_IPC_VERSION: u32 = 1u32
+// ── Protocol v2 constants shared byte-for-byte with userspace/PROTOCOL-V2.md ────
+pub const FORGE_IPC_V2_MAGIC: u32 = 0x3250_4746u32   // "FGP2" LE
+pub const FORGE_IPC_V2_VERSION: u32 = 2u32
+pub const FORGE_INIT_HDR_V2_SIZE: u64 = 64u64
+pub const FORGE_MAILBOX_BYTES: u64 = 4096u64
+pub const FORGE_MAILBOX_SLOT_INVALID: u32 = 0xFFFF_FFFFu32
+pub const FORGE_MB_FLAG_SHUTDOWN: u32 = 1u32
+pub const FORGE_MB_FLAG_HDR_ACTIVE: u32 = 2u32
+
+pub const FORGE_HDR_ACTIVE: u32 = 1u32
+pub const FORGE_HDR_PQ: u32 = 2u32
+pub const FORGE_HDR_HLG: u32 = 4u32
+pub const FORGE_HDR_LINEAR: u32 = 8u32
+
+pub const VK_COLOR_SPACE_EXTENDED_SRGB_LINEAR_EXT: i32 = 1000104002i32
+pub const VK_COLOR_SPACE_HDR10_ST2084_EXT: i32 = 1000104008i32
+pub const VK_COLOR_SPACE_HDR10_HLG_EXT: i32 = 1000104009i32
+
+// Shared 4096-byte memfd mailbox offsets (PROTOCOL-V2.md section 3)
+pub const MB_OFF_VERSION: u64 = 0u64
+pub const MB_OFF_FLAGS: u64 = 4u64
+pub const MB_OFF_ENCODING_SLOT: u64 = 8u64
+pub const MB_OFF_PENDING_SLOT: u64 = 12u64
+pub const MB_OFF_PENDING_SEQ: u64 = 16u64
+pub const MB_OFF_PENDING_PRESENT_NS: u64 = 24u64
+pub const MB_OFF_FRAMES_PUBLISHED: u64 = 32u64
+pub const MB_OFF_FRAMES_OVERWRITTEN: u64 = 40u64
+pub const MB_OFF_FRAMES_SKIPPED_PACE: u64 = 48u64
+pub const MB_OFF_FRAMES_SKIPPED_BUSY: u64 = 56u64
+pub const MB_OFF_FORCE_IDR_REQ: u64 = 64u64
+pub const MB_OFF_TARGET_FPS_DYN: u64 = 68u64
+pub const MB_OFF_CONSUMER_ALIVE_NS: u64 = 72u64
+pub const MB_OFF_RESERVED: u64 = 80u64
+
 pub const CAPTURE_SLOTS: u32 = 3u32
 pub const CAPTURE_SLOTS_U64: u64 = 3u64
+pub const CAPTURE_INIT_NFDS: i32 = 8i32
+pub const CAPTURE_INIT_NFDS_U64: u64 = 8u64
 pub const MAX_SC_IMAGES: u64 = 8u64
+priv const PEER_CHECK_INTERVAL: u32 = 30u32
 
 // ── Vulkan 1.3/1.4 constants for zero-copy export ───────────────────────────────
 priv const VK_TIMEOUT: i32 = 2i32
@@ -93,7 +127,7 @@ priv const CD_DEV_WAIT_IDLE: u64 = 248u64
 
 priv const OFF_CAP_SC: u64 = 0x3000u64
 priv const CAP_SC_CAP: u64 = 4u64
-priv const CAP_SC_STRIDE: u64 = 288u64
+priv const CAP_SC_STRIDE: u64 = 352u64
 // offsets inside CAP_SC slot:
 priv const CS_HANDLE: u64 = 0u64
 priv const CS_DEV: u64 = 8u64
@@ -118,17 +152,43 @@ priv const CS_PRES_SEM: u64 = 168u64    // 3 * 8 = 24
 priv const CS_FENCE: u64 = 192u64       // 3 * 8 = 24
 priv const CS_CB: u64 = 216u64          // 3 * 8 = 24
 priv const CS_SC_IMGS: u64 = 240u64     // 6 * 8 = 48 (up to 6 swapchain images)
+priv const CS_MEMFD_FD: u64 = 288u64    // i32
+priv const CS_EVENT_FD: u64 = 292u64    // i32
+priv const CS_MB_PTR: u64 = 296u64      // u64 (mmap base of 4096-byte mailbox)
+priv const CS_LAST_PACED_NS: u64 = 304u64
+priv const CS_LAST_SLOT: u64 = 312u64   // u32
+priv const CS_TARGET_FPS: u64 = 316u64  // u32
+priv const CS_HDR_FLAGS: u64 = 320u64   // u32
+priv const CS_PEER_CHECK_CNT: u64 = 324u64 // u32
+priv const CS_SKIPPED_PACE: u64 = 328u64
+priv const CS_SKIPPED_BUSY: u64 = 336u64
+priv const CS_OVERWRITTEN: u64 = 344u64
 priv const MAX_STORED_SC_IMGS: u64 = 6u64
 
 priv extern service CapIpc {
     fn capture_enabled() -> u32 = "forge_present_capture_enabled"
+    fn set_capture_enabled(on: u32) = "forge_present_set_capture_enabled"
+    fn min_width() -> u32 = "forge_present_min_width"
+    fn target_fps() -> u32 = "forge_present_target_fps"
+    fn set_target_fps(fps: u32) = "forge_present_set_target_fps"
     fn ipc_connect() -> i32 = "forge_present_ipc_connect"
     fn ipc_send_init(fd: i32, @ptr hdr: [u8], len: u64, @ptr fds: [i32], nfds: i32) -> i32 = "forge_present_ipc_send_init"
-    fn ipc_send_frame(fd: i32, @ptr msg: [u8], len: u64) -> i32 = "forge_present_ipc_send_frame"
     fn ipc_wait_ready(fd: i32) -> i32 = "forge_present_ipc_wait_ready"
+    fn ipc_peer_alive(fd: i32) -> i32 = "forge_present_ipc_peer_alive"
+    fn memfd_create(size: u64) -> i32 = "forge_present_memfd_create"
+    fn mmap_rw(fd: i32, size: u64) -> u64 = "forge_present_mmap_rw"
+    fn munmap(addr: u64, size: u64) = "forge_present_munmap"
+    fn eventfd_create() -> i32 = "forge_present_eventfd_create"
+    fn eventfd_signal(fd: i32) -> i32 = "forge_present_eventfd_signal"
+    fn atomic_load_u32_acq(addr: u64) -> u32 = "forge_present_atomic_load_u32_acq"
+    fn atomic_store_u32_rel(addr: u64, val: u32) = "forge_present_atomic_store_u32_rel"
+    fn atomic_xchg_u32_acqrel(addr: u64, val: u32) -> u32 = "forge_present_atomic_xchg_u32_acqrel"
+    fn atomic_or_u32_rel(addr: u64, mask: u32) = "forge_present_atomic_or_u32_rel"
+    fn atomic_load_u64_acq(addr: u64) -> u64 = "forge_present_atomic_load_u64_acq"
+    fn atomic_store_u64_rel(addr: u64, val: u64) = "forge_present_atomic_store_u64_rel"
+    fn atomic_fetch_add_u64_rel(addr: u64, delta: u64) -> u64 = "forge_present_atomic_fetch_add_u64_rel"
     fn close_fd(fd: i32) = "forge_present_close_fd"
     fn dbg(stage: i32, rc: i32) = "forge_present_dbg"
-    fn min_width() -> u32 = "forge_present_min_width"
     fn ptr_u8(@ptr mut p: [u8]) -> u64 = "forge_present_ptr"
     fn ptr_u32(@ptr mut p: [u32]) -> u64 = "forge_present_ptr"
     fn ptr_u64(@ptr mut p: [u64]) -> u64 = "forge_present_ptr"
@@ -182,40 +242,120 @@ priv fn put_u64_le(mut buf: [u8], off: u64, v: u64) {
     }
 }
 
-pub fn encode_stream_init_msg(
-    mut out: [u8],
-    width: u32, height: u32, pitch: u32,
-    vk_format: u32, color_space: u32, slot_count: u32,
-    mem_size: u64, mem_offset: u64, dedicated: u32,
-) {
-    let i: u64 = 0u64
-    while i < 64u64 { out[i] = 0u8; i = i + 1u64 }
-    put_u32_le(mut out, 0u64, FORGE_IPC_INIT_MAGIC)
-    put_u32_le(mut out, 4u64, FORGE_IPC_VERSION)
-    put_u32_le(mut out, 8u64, width)
-    put_u32_le(mut out, 12u64, height)
-    put_u32_le(mut out, 16u64, pitch)
-    put_u32_le(mut out, 20u64, vk_format)
-    put_u32_le(mut out, 24u64, color_space)
-    put_u32_le(mut out, 28u64, slot_count)
-    put_u64_le(mut out, 32u64, mem_size)
-    put_u64_le(mut out, 40u64, mem_offset)
-    put_u32_le(mut out, 48u64, dedicated)
+pub fn compute_hdr_flags(color_space: i32) -> u32 {
+    if color_space == VK_COLOR_SPACE_HDR10_ST2084_EXT {
+        return FORGE_HDR_ACTIVE | FORGE_HDR_PQ
+    }
+    if color_space == VK_COLOR_SPACE_HDR10_HLG_EXT {
+        return FORGE_HDR_ACTIVE | FORGE_HDR_HLG
+    }
+    if color_space == VK_COLOR_SPACE_EXTENDED_SRGB_LINEAR_EXT {
+        return FORGE_HDR_ACTIVE | FORGE_HDR_LINEAR
+    }
+    0u32
 }
 
-pub fn encode_frame_msg(
+/// Encode 64-byte ForgeInitHeaderV2 matching userspace/PROTOCOL-V2.md byte-for-byte.
+pub fn encode_stream_init_v2(
     mut out: [u8],
-    slot_idx: u32, frame_seq: u64, present_ns: u64, copy_submit_ns: u64,
-    timeline_val: u64, width: u32, height: u32,
+    width: u32, height: u32, vk_format: u32, row_pitch: u32,
+    alloc_size: u64, slot_count: u32, target_fps: u32,
+    hdr_flags: u32, color_space: u32, mem_offset: u64, dedicated: u32,
 ) {
-    put_u32_le(mut out, 0u64, FORGE_IPC_FRAME_MAGIC)
-    put_u32_le(mut out, 4u64, slot_idx)
-    put_u64_le(mut out, 8u64, frame_seq)
-    put_u64_le(mut out, 16u64, present_ns)
-    put_u64_le(mut out, 24u64, copy_submit_ns)
-    put_u64_le(mut out, 32u64, timeline_val)
-    put_u32_le(mut out, 40u64, width)
-    put_u32_le(mut out, 44u64, height)
+    let i: u64 = 0u64
+    while i < FORGE_INIT_HDR_V2_SIZE { out[i] = 0u8; i = i + 1u64 }
+    put_u32_le(mut out, 0u64, FORGE_IPC_V2_MAGIC)
+    put_u32_le(mut out, 4u64, FORGE_IPC_V2_VERSION)
+    put_u32_le(mut out, 8u64, width)
+    put_u32_le(mut out, 12u64, height)
+    put_u32_le(mut out, 16u64, vk_format)
+    put_u32_le(mut out, 20u64, row_pitch)
+    put_u64_le(mut out, 24u64, alloc_size)
+    put_u32_le(mut out, 32u64, slot_count)
+    put_u32_le(mut out, 36u64, target_fps)
+    put_u32_le(mut out, 40u64, hdr_flags)
+    put_u32_le(mut out, 44u64, color_space)
+    put_u64_le(mut out, 48u64, mem_offset)
+    put_u32_le(mut out, 56u64, dedicated)
+    put_u32_le(mut out, 60u64, 0u32)
+}
+
+/// Initialize the 4096-byte shared memfd mailbox before sending init message.
+pub fn mailbox_init_page(mb_ptr: u64, hdr_flags: u32) needs { std.Unsafe, CapIpc } {
+    zero_bytes(mb_ptr, FORGE_MAILBOX_BYTES)
+    let flags: u32 = if (hdr_flags & FORGE_HDR_ACTIVE) != 0u32 { FORGE_MB_FLAG_HDR_ACTIVE } else { 0u32 }
+    CapIpc.atomic_store_u32_rel(mb_ptr + MB_OFF_VERSION, FORGE_IPC_V2_VERSION)
+    CapIpc.atomic_store_u32_rel(mb_ptr + MB_OFF_FLAGS, flags)
+    CapIpc.atomic_store_u32_rel(mb_ptr + MB_OFF_ENCODING_SLOT, FORGE_MAILBOX_SLOT_INVALID)
+    CapIpc.atomic_store_u32_rel(mb_ptr + MB_OFF_PENDING_SLOT, FORGE_MAILBOX_SLOT_INVALID)
+    CapIpc.atomic_store_u64_rel(mb_ptr + MB_OFF_PENDING_SEQ, 0u64)
+    CapIpc.atomic_store_u64_rel(mb_ptr + MB_OFF_PENDING_PRESENT_NS, 0u64)
+    CapIpc.atomic_store_u64_rel(mb_ptr + MB_OFF_FRAMES_PUBLISHED, 0u64)
+    CapIpc.atomic_store_u64_rel(mb_ptr + MB_OFF_FRAMES_OVERWRITTEN, 0u64)
+    CapIpc.atomic_store_u64_rel(mb_ptr + MB_OFF_FRAMES_SKIPPED_PACE, 0u64)
+    CapIpc.atomic_store_u64_rel(mb_ptr + MB_OFF_FRAMES_SKIPPED_BUSY, 0u64)
+    CapIpc.atomic_store_u32_rel(mb_ptr + MB_OFF_FORCE_IDR_REQ, 0u32)
+    CapIpc.atomic_store_u32_rel(mb_ptr + MB_OFF_TARGET_FPS_DYN, 0u32)
+    CapIpc.atomic_store_u64_rel(mb_ptr + MB_OFF_CONSUMER_ALIVE_NS, 0u64)
+}
+
+/// Pure busy-guard slot picker: never collides with `encoding_slot` or `pending_slot`.
+/// `fence_signaled_mask` bit i == 1 means slot i GPU fence is signaled and reusable.
+pub fn mailbox_pick_slot(
+    slot_count: u32,
+    start_slot: u32,
+    encoding_slot: u32,
+    pending_slot: u32,
+    fence_signaled_mask: u32,
+) -> u32 {
+    if slot_count == 0u32 {
+        return FORGE_MAILBOX_SLOT_INVALID
+    }
+    let i: u32 = 0u32
+    while i < slot_count {
+        let cand: u32 = (start_slot + i) % slot_count
+        if cand != encoding_slot && cand != pending_slot {
+            if (fence_signaled_mask & (1u32 << cand)) != 0u32 {
+                return cand
+            }
+        }
+        i = i + 1u32
+    }
+    FORGE_MAILBOX_SLOT_INVALID
+}
+
+/// Phase-accumulated FORGE_PRESENT_MAX_FPS pacer. `target_fps == 0` disables pacing.
+/// Returns `(allow_capture, next_last_paced_ns)`.
+pub fn mailbox_pace_allow(last_paced_ns: u64, present_ns: u64, target_fps: u32) -> (bool, u64) {
+    if target_fps == 0u32 {
+        return (true, present_ns)
+    }
+    let interval_ns: u64 = 1_000_000_000u64 / target_fps.to_u64()
+    if last_paced_ns == 0u64 || present_ns < last_paced_ns {
+        return (true, present_ns)
+    }
+    let elapsed: u64 = present_ns - last_paced_ns
+    if elapsed < interval_ns {
+        return (false, last_paced_ns)
+    }
+    if elapsed >= (interval_ns * 2u64) {
+        return (true, present_ns)
+    }
+    (true, last_paced_ns + interval_ns)
+}
+
+/// Publish a newly copied slot into the 1-slot atomic mailbox.
+/// Returns `true` if an unconsumed `pending_slot` was overwritten (proving zero FIFO backlog).
+pub fn mailbox_publish_slot(mb_ptr: u64, slot: u32, seq: u64, present_ns: u64) -> bool needs { std.Unsafe, CapIpc } {
+    CapIpc.atomic_store_u64_rel(mb_ptr + MB_OFF_PENDING_PRESENT_NS, present_ns)
+    CapIpc.atomic_store_u64_rel(mb_ptr + MB_OFF_PENDING_SEQ, seq)
+    let prev: u32 = CapIpc.atomic_xchg_u32_acqrel(mb_ptr + MB_OFF_PENDING_SLOT, slot)
+    let overwrote: bool = prev != FORGE_MAILBOX_SLOT_INVALID
+    if overwrote {
+        let _ = CapIpc.atomic_fetch_add_u64_rel(mb_ptr + MB_OFF_FRAMES_OVERWRITTEN, 1u64)
+    }
+    let _ = CapIpc.atomic_fetch_add_u64_rel(mb_ptr + MB_OFF_FRAMES_PUBLISHED, 1u64)
+    overwrote
 }
 
 
@@ -277,6 +417,8 @@ priv fn cap_sc_alloc(base: u64, sc: u64) -> u64 needs { std.Unsafe } {
             zero_bytes(s, CAP_SC_STRIDE)
             wr_u64(s + CS_HANDLE, sc)
             wr_i32(s + CS_IPC_FD, -1i32)
+            wr_i32(s + CS_MEMFD_FD, -1i32)
+            wr_i32(s + CS_EVENT_FD, -1i32)
             return s
         }
         i = i + 1u64
@@ -486,6 +628,25 @@ pub fn cap_prepare_swapchain_ci(device: u64, p_ci: u64, mut ci_copy: [u8; 104]) 
 }
 
 priv fn teardown_sc_slot_unlocked(ds: u64, scs: u64, dev: u64) needs { std.Unsafe, CapIpc, VkCap } {
+    let mb_ptr: u64 = rd_u64(scs + CS_MB_PTR)
+    if mb_ptr != 0u64 {
+        CapIpc.atomic_or_u32_rel(mb_ptr + MB_OFF_FLAGS, FORGE_MB_FLAG_SHUTDOWN)
+    }
+    let event_fd: i32 = rd_i32(scs + CS_EVENT_FD)
+    if event_fd >= 0i32 {
+        let _ = CapIpc.eventfd_signal(event_fd)
+        CapIpc.close_fd(event_fd)
+        wr_i32(scs + CS_EVENT_FD, -1i32)
+    }
+    if mb_ptr != 0u64 {
+        CapIpc.munmap(mb_ptr, FORGE_MAILBOX_BYTES)
+        wr_u64(scs + CS_MB_PTR, 0u64)
+    }
+    let memfd_fd: i32 = rd_i32(scs + CS_MEMFD_FD)
+    if memfd_fd >= 0i32 {
+        CapIpc.close_fd(memfd_fd)
+        wr_i32(scs + CS_MEMFD_FD, -1i32)
+    }
     let ipc_fd: i32 = rd_i32(scs + CS_IPC_FD)
     if ipc_fd >= 0i32 {
         CapIpc.close_fd(ipc_fd)
@@ -615,7 +776,25 @@ pub fn cap_on_swapchain_created(device: u64, swapchain: u64, width: u32, height:
     let exp_sems: [u64; 3] = [0u64; 3]
     let pres_sems: [u64; 3] = [0u64; 3]
     let fences: [u64; 3] = [0u64; 3]
-    let fds: [i32; 6] = [-1i32; 6]
+    let memfd_fd: i32 = CapIpc.memfd_create(FORGE_MAILBOX_BYTES)
+    let mb_ptr: u64 = if memfd_fd >= 0i32 { CapIpc.mmap_rw(memfd_fd, FORGE_MAILBOX_BYTES) } else { 0u64 }
+    let eventfd_fd: i32 = CapIpc.eventfd_create()
+    if memfd_fd < 0i32 || mb_ptr == 0u64 || eventfd_fd < 0i32 {
+        CapIpc.dbg(11i32, if memfd_fd < 0i32 { -1i32 } else if mb_ptr == 0u64 { -2i32 } else { -3i32 })
+        if mb_ptr != 0u64 { CapIpc.munmap(mb_ptr, FORGE_MAILBOX_BYTES) }
+        if memfd_fd >= 0i32 { CapIpc.close_fd(memfd_fd) }
+        if eventfd_fd >= 0i32 { CapIpc.close_fd(eventfd_fd) }
+        VkCap.destroy_pool(rd_u64(ds_copy_addr + CD_DESTROY_POOL), device, pool_out[0], 0u64)
+        CapIpc.close_fd(ipc_fd)
+        return ()
+    }
+    let hdr_flags: u32 = compute_hdr_flags(colorspace)
+    let target_fps: u32 = CapIpc.target_fps()
+    mailbox_init_page(mb_ptr, hdr_flags)
+
+    let fds: [i32; 8] = [-1i32; 8]
+    fds[0] = memfd_fd
+    fds[1] = eventfd_fd
     let pitch: u32 = 0u32
     let mem_size: u64 = 0u64
     let mem_off: u64 = 0u64
@@ -696,7 +875,7 @@ pub fn cap_on_swapchain_created(device: u64, swapchain: u64, width: u32, height:
         let fd_out: [i32; 1] = [-1i32]
         let mfd_rc = VkCap.get_mem_fd(f_mfd, device, CapIpc.ptr_u8(mut mgi), CapIpc.ptr_i32(mut fd_out))
         if mfd_rc != VK_SUCCESS || fd_out[0] < 0i32 { CapIpc.dbg(5i32, mfd_rc); ok = false; break () }
-        fds[s] = fd_out[0]
+        fds[2u64 + s] = fd_out[0]
 
         // Exportable binary semaphore
         let esci: [u8; 24] = [0u8; 24]
@@ -716,7 +895,7 @@ pub fn cap_on_swapchain_created(device: u64, swapchain: u64, width: u32, height:
         let sfd_out: [i32; 1] = [-1i32]
         let sfd_rc = VkCap.get_sem_fd(f_sfd, device, CapIpc.ptr_u8(mut sgi), CapIpc.ptr_i32(mut sfd_out))
         if sfd_rc != VK_SUCCESS || sfd_out[0] < 0i32 { CapIpc.dbg(6i32, sfd_rc); ok = false; break () }
-        fds[CAPTURE_SLOTS_U64 + s] = sfd_out[0]
+        fds[2u64 + CAPTURE_SLOTS_U64 + s] = sfd_out[0]
 
         // Internal present wait semaphore & signaled fence
         let sci_p: [u8; 24] = [0u8; 24]
@@ -737,23 +916,28 @@ pub fn cap_on_swapchain_created(device: u64, swapchain: u64, width: u32, height:
 
     if ok {
         let init_hdr: [u8; 64] = [0u8; 64]
-        encode_stream_init_msg(
-            mut init_hdr, width, height, pitch, format.to_u32(), colorspace.to_u32(),
-            CAPTURE_SLOTS, mem_size, mem_off, 1u32,
+        encode_stream_init_v2(
+            mut init_hdr, width, height, format.to_u32(), pitch,
+            mem_size, CAPTURE_SLOTS, target_fps, hdr_flags,
+            colorspace.to_u32(), mem_off, 1u32,
         )
-        let sent: i32 = CapIpc.ipc_send_init(ipc_fd, init_hdr, 64u64, fds, 6i32)
+        let sent: i32 = CapIpc.ipc_send_init(ipc_fd, init_hdr, FORGE_INIT_HDR_V2_SIZE, fds, CAPTURE_INIT_NFDS)
         CapIpc.dbg(7i32, sent)
         if sent != 64i32 { ok = false }
         else if CapIpc.ipc_wait_ready(ipc_fd) != 0i32 { ok = false }
     }
-    // Always close our local copies of exported FDs (kernel keeps references in socket buffer).
-    let fi: u64 = 0u64
-    while fi < 6u64 {
+    // Close local copies of exported image/sem FDs (kernel keeps refs in socket buffer).
+    // Keep memfd_fd (mapped) and eventfd_fd (per-frame wakeup) until swapchain teardown.
+    let fi: u64 = 2u64
+    while fi < CAPTURE_INIT_NFDS_U64 {
         if fds[fi] >= 0i32 { CapIpc.close_fd(fds[fi]) }
         fi = fi + 1u64
     }
 
     if !ok {
+        CapIpc.munmap(mb_ptr, FORGE_MAILBOX_BYTES)
+        if memfd_fd >= 0i32 { CapIpc.close_fd(memfd_fd) }
+        if eventfd_fd >= 0i32 { CapIpc.close_fd(eventfd_fd) }
         let f_df = rd_u64(ds_copy_addr + CD_DESTROY_FENCE)
         let f_ds = rd_u64(ds_copy_addr + CD_DESTROY_SEM)
         let f_di = rd_u64(ds_copy_addr + CD_DESTROY_IMG)
@@ -802,6 +986,14 @@ pub fn cap_on_swapchain_created(device: u64, swapchain: u64, width: u32, height:
             wr_u64(scs + CS_SC_IMGS + j * 8u64, sc_imgs[j])
             j = j + 1u64
         }
+        wr_i32(scs + CS_MEMFD_FD, memfd_fd)
+        wr_i32(scs + CS_EVENT_FD, eventfd_fd)
+        wr_u64(scs + CS_MB_PTR, mb_ptr)
+        wr_u64(scs + CS_LAST_PACED_NS, 0u64)
+        wr_u32(scs + CS_LAST_SLOT, CAPTURE_SLOTS - 1u32)
+        wr_u32(scs + CS_TARGET_FPS, target_fps)
+        wr_u32(scs + CS_HDR_FLAGS, hdr_flags)
+        wr_u32(scs + CS_PEER_CHECK_CNT, 0u32)
     }
     Anchor.unlock()
 }
@@ -844,8 +1036,9 @@ priv fn fill_barrier(mut buf: [u8; 72], src_acc: u32, dst_acc: u32, old_lay: i32
     wr_u32(p + 64u64, 1u32) // layerCount
 }
 
-/// Intercepts `vkQueuePresentKHR` when capture is active.
-/// Non-blocking: if the slot fence is still busy, skips capture and presents untouched.
+/// Intercepts `vkQueuePresentKHR` when capture is active (Protocol v2 atomic 1-slot mailbox).
+/// Disabled path is a single cached u32 check (~1-2 ns).
+/// Non-blocking: skips pacing window or all-busy slots and presents untouched.
 /// Returns `true` if `next_present` was already called with rewritten wait semaphore.
 pub fn cap_try_capture_and_present(
     queue: u64,
@@ -868,16 +1061,21 @@ pub fn cap_try_capture_and_present(
 
     let dev: u64 = 0u64
     let ipc_fd: i32 = -1i32
+    let event_fd: i32 = -1i32
+    let mb_ptr: u64 = 0u64
     let w: u32 = 0u32
     let h: u32 = 0u32
     let seq: u64 = 0u64
-    let slot: u64 = 0u64
+    let last_slot: u32 = CAPTURE_SLOTS - 1u32
+    let last_paced_ns: u64 = 0u64
+    let target_fps: u32 = 0u32
+    let peer_cnt: u32 = 0u32
     let src_img: u64 = 0u64
-    let dst_img: u64 = 0u64
-    let exp_sem: u64 = 0u64
-    let pres_sem: u64 = 0u64
-    let fence: u64 = 0u64
-    let cb: u64 = 0u64
+    let dst_imgs: [u64; 3] = [0u64; 3]
+    let exp_sems: [u64; 3] = [0u64; 3]
+    let pres_sems: [u64; 3] = [0u64; 3]
+    let fences: [u64; 3] = [0u64; 3]
+    let cbs: [u64; 3] = [0u64; 3]
     let f_wf: u64 = 0u64
     let f_rf: u64 = 0u64
     let f_rcb: u64 = 0u64
@@ -893,19 +1091,28 @@ pub fn cap_try_capture_and_present(
     let scs = cap_sc_slot(base, sc_handle)
     if ds != 0u64 && scs != 0u64 {
         ipc_fd = rd_i32(scs + CS_IPC_FD)
+        event_fd = rd_i32(scs + CS_EVENT_FD)
+        mb_ptr = rd_u64(scs + CS_MB_PTR)
         let cnt = rd_u32(scs + CS_SC_IMG_CNT)
-        if ipc_fd >= 0i32 && img_idx < cnt && img_idx.to_u64() < MAX_STORED_SC_IMGS {
+        if ipc_fd >= 0i32 && event_fd >= 0i32 && mb_ptr != 0u64 && img_idx < cnt && img_idx.to_u64() < MAX_STORED_SC_IMGS {
             dev = rd_u64(scs + CS_DEV)
             w = rd_u32(scs + CS_WIDTH)
             h = rd_u32(scs + CS_HEIGHT)
             seq = rd_u64(scs + CS_FRAME_SEQ)
-            slot = seq % CAPTURE_SLOTS_U64
+            last_slot = rd_u32(scs + CS_LAST_SLOT)
+            last_paced_ns = rd_u64(scs + CS_LAST_PACED_NS)
+            target_fps = rd_u32(scs + CS_TARGET_FPS)
+            peer_cnt = rd_u32(scs + CS_PEER_CHECK_CNT)
             src_img = rd_u64(scs + CS_SC_IMGS + img_idx.to_u64() * 8u64)
-            dst_img = rd_u64(scs + CS_EXP_IMG + slot * 8u64)
-            exp_sem = rd_u64(scs + CS_EXP_SEM + slot * 8u64)
-            pres_sem = rd_u64(scs + CS_PRES_SEM + slot * 8u64)
-            fence = rd_u64(scs + CS_FENCE + slot * 8u64)
-            cb = rd_u64(scs + CS_CB + slot * 8u64)
+            let s: u64 = 0u64
+            while s < CAPTURE_SLOTS_U64 {
+                dst_imgs[s] = rd_u64(scs + CS_EXP_IMG + s * 8u64)
+                exp_sems[s] = rd_u64(scs + CS_EXP_SEM + s * 8u64)
+                pres_sems[s] = rd_u64(scs + CS_PRES_SEM + s * 8u64)
+                fences[s] = rd_u64(scs + CS_FENCE + s * 8u64)
+                cbs[s] = rd_u64(scs + CS_CB + s * 8u64)
+                s = s + 1u64
+            }
             f_wf = rd_u64(ds + CD_WAIT_FENCES)
             f_rf = rd_u64(ds + CD_RESET_FENCES)
             f_rcb = rd_u64(ds + CD_RESET_CB)
@@ -918,19 +1125,77 @@ pub fn cap_try_capture_and_present(
     }
     Anchor.unlock()
 
-    if dev == 0u64 || src_img == 0u64 || dst_img == 0u64 || ipc_fd < 0i32 {
+    if dev == 0u64 || src_img == 0u64 || mb_ptr == 0u64 || event_fd < 0i32 || ipc_fd < 0i32 {
         return (false, VK_SUCCESS)
     }
 
-    // Zero-timeout fence check: NEVER stall the game!
-    let f_arr: [u64; 1] = [fence]
-    if VkCap.wait_fences(f_wf, dev, 1u32, CapIpc.ptr_u64(mut f_arr), 1u32, 0u64) == VK_TIMEOUT {
+    // Periodic non-blocking hangup check so capture tears down cleanly if consumer exits.
+    if (peer_cnt % PEER_CHECK_INTERVAL) == 0u32 && CapIpc.ipc_peer_alive(ipc_fd) == 0i32 {
         Anchor.lock()
-        let scs2 = cap_sc_slot(Anchor.base(), sc_handle)
-        if scs2 != 0u64 { wr_u64(scs2 + CS_SKIPPED, rd_u64(scs2 + CS_SKIPPED) + 1u64) }
+        let base_td = Anchor.base()
+        let ds_td = cap_dev_slot(base_td, key)
+        let scs_td = cap_sc_slot(base_td, sc_handle)
+        if scs_td != 0u64 {
+            teardown_sc_slot_unlocked(ds_td, scs_td, dev)
+        }
         Anchor.unlock()
         return (false, VK_SUCCESS)
     }
+
+    // FORGE_PRESENT_MAX_FPS pacing (consumer may override via mailbox target_fps_dyn).
+    let dyn_fps: u32 = CapIpc.atomic_load_u32_acq(mb_ptr + MB_OFF_TARGET_FPS_DYN)
+    let eff_fps: u32 = if dyn_fps > 0u32 { dyn_fps } else { target_fps }
+    let (pace_ok, next_paced_ns) = mailbox_pace_allow(last_paced_ns, present_ns, eff_fps)
+    if !pace_ok {
+        let _ = CapIpc.atomic_fetch_add_u64_rel(mb_ptr + MB_OFF_FRAMES_SKIPPED_PACE, 1u64)
+        Anchor.lock()
+        let scs_p = cap_sc_slot(Anchor.base(), sc_handle)
+        if scs_p != 0u64 {
+            wr_u64(scs_p + CS_SKIPPED_PACE, rd_u64(scs_p + CS_SKIPPED_PACE) + 1u64)
+            wr_u32(scs_p + CS_PEER_CHECK_CNT, peer_cnt + 1u32)
+        }
+        Anchor.unlock()
+        return (false, VK_SUCCESS)
+    }
+
+    // Busy-guard triple-slot selection (strict read order: pending_slot BEFORE encoding_slot).
+    let prev_pending: u32 = CapIpc.atomic_load_u32_acq(mb_ptr + MB_OFF_PENDING_SLOT)
+    let enc_slot: u32 = CapIpc.atomic_load_u32_acq(mb_ptr + MB_OFF_ENCODING_SLOT)
+    let start_slot: u32 = (last_slot + 1u32) % CAPTURE_SLOTS
+    let chosen: u32 = FORGE_MAILBOX_SLOT_INVALID
+    let si_probe: u32 = 0u32
+    while si_probe < CAPTURE_SLOTS {
+        let cand: u32 = (start_slot + si_probe) % CAPTURE_SLOTS
+        if cand != prev_pending && cand != enc_slot {
+            let f_probe: [u64; 1] = [fences[cand.to_u64()]]
+            if VkCap.wait_fences(f_wf, dev, 1u32, CapIpc.ptr_u64(mut f_probe), 1u32, 0u64) == VK_SUCCESS {
+                chosen = cand
+                break ()
+            }
+        }
+        si_probe = si_probe + 1u32
+    }
+
+    if chosen == FORGE_MAILBOX_SLOT_INVALID {
+        let _ = CapIpc.atomic_fetch_add_u64_rel(mb_ptr + MB_OFF_FRAMES_SKIPPED_BUSY, 1u64)
+        Anchor.lock()
+        let scs_b = cap_sc_slot(Anchor.base(), sc_handle)
+        if scs_b != 0u64 {
+            wr_u64(scs_b + CS_SKIPPED, rd_u64(scs_b + CS_SKIPPED) + 1u64)
+            wr_u64(scs_b + CS_SKIPPED_BUSY, rd_u64(scs_b + CS_SKIPPED_BUSY) + 1u64)
+            wr_u32(scs_b + CS_PEER_CHECK_CNT, peer_cnt + 1u32)
+        }
+        Anchor.unlock()
+        return (false, VK_SUCCESS)
+    }
+
+    let c_u64: u64 = chosen.to_u64()
+    let dst_img: u64 = dst_imgs[c_u64]
+    let exp_sem: u64 = exp_sems[c_u64]
+    let pres_sem: u64 = pres_sems[c_u64]
+    let fence: u64 = fences[c_u64]
+    let cb: u64 = cbs[c_u64]
+    let f_arr: [u64; 1] = [fence]
 
     let _ = VkCap.reset_fences(f_rf, dev, 1u32, CapIpc.ptr_u64(mut f_arr))
     let _ = VkCap.reset_cb(f_rcb, cb, 0u32)
@@ -1001,9 +1266,8 @@ pub fn cap_try_capture_and_present(
     if sub_rc != VK_SUCCESS {
         return (false, VK_SUCCESS)
     }
-    let copy_ns: u64 = Anchor.clock_ns()
 
-    // Forward present waiting only on our internal present_sem[slot]
+    // Forward present waiting only on our internal present_sem[chosen].
     let pi_copy: [u8; 64] = [0u8; 64]
     let pip: u64 = CapIpc.ptr_u8(mut pi_copy)
     k = 0u64
@@ -1016,23 +1280,22 @@ pub fn cap_try_capture_and_present(
     wr_u64(pip + 24u64, CapIpc.ptr_u64(mut pres_wait))
     let pres_rc: i32 = VkDispatch.queue_present(next_present, queue, pip)
 
-    // Notify forge-nvenc non-blocking
-    let msg: [u8; 48] = [0u8; 48]
-    encode_frame_msg(mut msg, slot.to_u32(), seq, present_ns, copy_ns, seq + 1u64, w, h)
-    let sr: i32 = CapIpc.ipc_send_frame(ipc_fd, msg, 48u64)
+    // Zero-copy Protocol v2 mailbox publish + non-blocking eventfd wakeup.
+    let next_seq: u64 = seq + 1u64
+    let overwrote: bool = mailbox_publish_slot(mb_ptr, chosen, next_seq, present_ns)
+    let _ = CapIpc.eventfd_signal(event_fd)
 
     Anchor.lock()
     let scs3 = cap_sc_slot(Anchor.base(), sc_handle)
     if scs3 != 0u64 {
-        wr_u64(scs3 + CS_FRAME_SEQ, seq + 1u64)
-        if sr < 0i32 {
-            // Peer closed (e.g. hit --max-frames): drop capture cleanly, keep game alive.
-            CapIpc.close_fd(rd_i32(scs3 + CS_IPC_FD))
-            wr_i32(scs3 + CS_IPC_FD, -1i32)
-            wr_u32(scs3 + CS_ACTIVE, 0u32)
-        } else {
-            wr_u64(scs3 + CS_CAPTURED, rd_u64(scs3 + CS_CAPTURED) + 1u64)
+        wr_u64(scs3 + CS_FRAME_SEQ, next_seq)
+        wr_u32(scs3 + CS_LAST_SLOT, chosen)
+        wr_u64(scs3 + CS_LAST_PACED_NS, next_paced_ns)
+        wr_u64(scs3 + CS_CAPTURED, rd_u64(scs3 + CS_CAPTURED) + 1u64)
+        if overwrote {
+            wr_u64(scs3 + CS_OVERWRITTEN, rd_u64(scs3 + CS_OVERWRITTEN) + 1u64)
         }
+        wr_u32(scs3 + CS_PEER_CHECK_CNT, peer_cnt + 1u32)
     }
     Anchor.unlock()
     (true, pres_rc)

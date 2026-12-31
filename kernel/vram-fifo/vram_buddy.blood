@@ -427,3 +427,229 @@ priv fn vram_stats(b: VramBuddy) -> VramStats {
         max_free_order: max_ord,
     }
 }
+
+// --- Deterministic zero-alloc integrity verifier for VramBuddy ---
+// Returns 1 if all buddy invariants hold:
+//   - granule/byte totals match and fit in 31 bits
+//   - every free-list chain is acyclic, within bounds, aligned, and state==FREE
+//   - allocated block count matches alloc_count, aligned, within [0, total)
+//   - free_granules + alloc_granules == total_granules
+//   - zero pairwise overlap across all active (FREE or ALLOC) blocks
+@budget(max_heap_allocs: 0)
+pub fn vram_buddy_check_integrity(b: VramBuddy) -> u32 {
+    if b.total_bytes != (b.total_granules.to_u64() << VRAM_GRANULE_SHIFT) {
+        return 0u32
+    }
+    if b.total_granules == 0u32 || b.total_granules > 0x7FFF_FFFFu32 {
+        return 0u32
+    }
+
+    let fl_blocks: u32 = 0u32
+    let fl_granules: u64 = 0u64
+    let o: u32 = 0u32
+    while o < VRAM_NUM_ORDERS {
+        let cur = b.free_heads[o.to_u64()]
+        let list_count: u32 = 0u32
+        let span = order_granules(o)
+        while cur != VRAM_NONE {
+            if cur >= VRAM_MAX_BLOCKS || list_count >= VRAM_MAX_BLOCKS {
+                return 0u32
+            }
+            let m = b.block_meta[cur.to_u64()]
+            if meta_state(m) != VRAM_BLK_FREE || meta_order(m) != o {
+                return 0u32
+            }
+            let base = b.block_base[cur.to_u64()]
+            if (base & (span - 1u32)) != 0u32 {
+                return 0u32
+            }
+            if base.to_u64() + span.to_u64() > b.total_granules.to_u64() {
+                return 0u32
+            }
+            fl_granules = fl_granules + span.to_u64()
+            list_count = list_count + 1u32
+            cur = meta_next(m)
+        }
+        if list_count != b.free_counts[o.to_u64()] {
+            return 0u32
+        }
+        fl_blocks = fl_blocks + list_count
+        o = o + 1u32
+    }
+    if fl_blocks != b.free_block_count || fl_granules != b.free_granules.to_u64() {
+        return 0u32
+    }
+
+    let seen_free: u32 = 0u32
+    let seen_alloc: u32 = 0u32
+    let alloc_granules: u64 = 0u64
+    let i: u32 = 0u32
+    while i < VRAM_MAX_BLOCKS {
+        let mi = b.block_meta[i.to_u64()]
+        let sti = meta_state(mi)
+        if sti == VRAM_BLK_FREE {
+            seen_free = seen_free + 1u32
+        } else if sti == VRAM_BLK_ALLOC {
+            let ordi = meta_order(mi)
+            if ordi > VRAM_MAX_ORDER { return 0u32 }
+            let spani = order_granules(ordi)
+            let basei = b.block_base[i.to_u64()]
+            if (basei & (spani - 1u32)) != 0u32 { return 0u32 }
+            if basei.to_u64() + spani.to_u64() > b.total_granules.to_u64() { return 0u32 }
+            alloc_granules = alloc_granules + spani.to_u64()
+            seen_alloc = seen_alloc + 1u32
+        } else if sti != VRAM_BLK_UNUSED {
+            return 0u32
+        }
+
+        if sti == VRAM_BLK_FREE || sti == VRAM_BLK_ALLOC {
+            let bi = b.block_base[i.to_u64()].to_u64()
+            let ei = bi + order_granules(meta_order(mi)).to_u64()
+            let j: u32 = i + 1u32
+            while j < VRAM_MAX_BLOCKS {
+                let mj = b.block_meta[j.to_u64()]
+                let stj = meta_state(mj)
+                if stj == VRAM_BLK_FREE || stj == VRAM_BLK_ALLOC {
+                    let bj = b.block_base[j.to_u64()].to_u64()
+                    let ej = bj + order_granules(meta_order(mj)).to_u64()
+                    if bi < ej && bj < ei {
+                        return 0u32
+                    }
+                }
+                j = j + 1u32
+            }
+        }
+        i = i + 1u32
+    }
+    if seen_free != b.free_block_count || seen_alloc != b.alloc_count {
+        return 0u32
+    }
+    if fl_granules + alloc_granules != b.total_granules.to_u64() {
+        return 0u32
+    }
+    1u32
+}
+
+// --- Stage 2B Ring-0 telemetry stats (@repr(C), 56 bytes, align 8) ---
+@repr(C)
+@derive(Copy, Eq)
+pub struct VramFifoStats {
+    pub vram_alloc_calls: u64,
+    pub vram_free_calls: u64,
+    pub vram_bytes_tracked: u64,
+    pub tsg_active: u32,
+    pub ch_active: u32,
+    pub ch_peak: u32,
+    pub buddy_integrity_ok: u32,
+    pub trigger_fifo_calls: u64,
+    pub gp_invalid_rejected: u64,
+}
+
+pub const STATS_OK: i32 = 0i32
+pub const STATS_ERR_EOVERFLOW: i32 = -75i32
+pub const U64_MAX_VAL: u64 = 0xFFFF_FFFF_FFFF_FFFFu64
+pub const U32_MAX_VAL: u32 = 0xFFFF_FFFFu32
+pub const I32_MAX_U32: u32 = 0x7FFF_FFFFu32
+
+@budget(max_heap_allocs: 0)
+priv fn stats_new() -> VramFifoStats {
+    VramFifoStats {
+        vram_alloc_calls: 0u64,
+        vram_free_calls: 0u64,
+        vram_bytes_tracked: 0u64,
+        tsg_active: 0u32,
+        ch_active: 0u32,
+        ch_peak: 0u32,
+        buddy_integrity_ok: 0u32,
+        trigger_fifo_calls: 0u64,
+        gp_invalid_rejected: 0u64,
+    }
+}
+
+@budget(max_heap_allocs: 0)
+pub fn stats_record_alloc(mut s: VramFifoStats, bytes: u64) -> i32 {
+    if s.vram_alloc_calls < U64_MAX_VAL {
+        s.vram_alloc_calls = s.vram_alloc_calls + 1u64
+    }
+    if bytes > U64_MAX_VAL - s.vram_bytes_tracked {
+        s.vram_bytes_tracked = U64_MAX_VAL
+        return STATS_ERR_EOVERFLOW
+    }
+    s.vram_bytes_tracked = s.vram_bytes_tracked + bytes
+    STATS_OK
+}
+
+@budget(max_heap_allocs: 0)
+pub fn stats_record_free(mut s: VramFifoStats, bytes: u64) -> i32 {
+    if s.vram_free_calls < U64_MAX_VAL {
+        s.vram_free_calls = s.vram_free_calls + 1u64
+    }
+    if bytes <= s.vram_bytes_tracked {
+        s.vram_bytes_tracked = s.vram_bytes_tracked - bytes
+    } else {
+        s.vram_bytes_tracked = 0u64
+    }
+    STATS_OK
+}
+
+@budget(max_heap_allocs: 0)
+pub fn stats_record_channel(mut s: VramFifoStats, is_open: u32) -> i32 {
+    if is_open != 0u32 {
+        if s.ch_active < I32_MAX_U32 {
+            s.ch_active = s.ch_active + 1u32
+        }
+        if s.ch_active > s.ch_peak {
+            s.ch_peak = s.ch_active
+        }
+    } else if s.ch_active > 0u32 {
+        s.ch_active = s.ch_active - 1u32
+    }
+    let ret = if s.ch_active > I32_MAX_U32 { I32_MAX_U32 } else { s.ch_active }
+    ret.to_i32()
+}
+
+@budget(max_heap_allocs: 0)
+pub fn stats_record_tsg(mut s: VramFifoStats, is_open: u32) -> i32 {
+    if is_open != 0u32 {
+        if s.tsg_active < I32_MAX_U32 {
+            s.tsg_active = s.tsg_active + 1u32
+        }
+    } else if s.tsg_active > 0u32 {
+        s.tsg_active = s.tsg_active - 1u32
+    }
+    let ret = if s.tsg_active > I32_MAX_U32 { I32_MAX_U32 } else { s.tsg_active }
+    ret.to_i32()
+}
+
+@budget(max_heap_allocs: 0)
+pub fn stats_record_trigger(mut s: VramFifoStats) -> i32 {
+    if s.trigger_fifo_calls < U64_MAX_VAL {
+        s.trigger_fifo_calls = s.trigger_fifo_calls + 1u64
+    }
+    STATS_OK
+}
+
+@budget(max_heap_allocs: 0)
+pub fn stats_validate_gp_entry(lo: u32, hi: u32, mut s: VramFifoStats) -> i32 {
+    let rc = fifo_validate_gp_entry_raw(lo, hi)
+    if rc != FIFO_OK && s.gp_invalid_rejected < U64_MAX_VAL {
+        s.gp_invalid_rejected = s.gp_invalid_rejected + 1u64
+    }
+    rc
+}
+
+@budget(max_heap_allocs: 0)
+pub fn stats_snapshot(src: VramFifoStats, mut dst: VramFifoStats) -> i32 {
+    dst = VramFifoStats {
+        vram_alloc_calls: src.vram_alloc_calls,
+        vram_free_calls: src.vram_free_calls,
+        vram_bytes_tracked: src.vram_bytes_tracked,
+        tsg_active: src.tsg_active,
+        ch_active: src.ch_active,
+        ch_peak: src.ch_peak,
+        buddy_integrity_ok: src.buddy_integrity_ok,
+        trigger_fifo_calls: src.trigger_fifo_calls,
+        gp_invalid_rejected: src.gp_invalid_rejected,
+    }
+    STATS_OK
+}

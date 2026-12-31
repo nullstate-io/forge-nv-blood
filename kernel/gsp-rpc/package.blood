@@ -1,6 +1,6 @@
 Package {
     name: "forge_nv_gsp_rpc"
-    version: "0.1.0"
+    version: "0.2.0"
     src: "."
     entry: "forge_nv_gsp_rpc.main"
     caps: []
@@ -10,5 +10,11 @@ Package {
         "forge_nv_gsp_checksum",
         "forge_nv_gsp_boot_step",
         "forge_nv_gsp_cmdq_push_hdr",
+        "forge_gsp_rpc_record_tx",
+        "forge_gsp_rpc_record_rx",
+        "forge_gsp_rpc_validate_mctp",
+        "forge_gsp_rpc_check_fsp_status",
+        "forge_gsp_rpc_verify_wpr2_meta",
+        "forge_gsp_rpc_snapshot_stats",
     ] }
 }

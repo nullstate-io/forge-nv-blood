@@ -88,6 +88,7 @@ pub fn next_state(state: Gb202State, event: u32) -> Gb202State {
     }
     if event == EV_RESET_REQ {
         return match state {
+            .Init => .Init,
             .Fault { .. } => .Reset { reason: .Watchdog },
             .GspBoot => .Reset { reason: .GspHang },
             _ => .Reset { reason: .UserRequest },

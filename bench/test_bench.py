@@ -181,6 +181,29 @@ class TestBenchHarness(unittest.TestCase):
         self.assertEqual(parsed["rm_ctrl"]["1234, 545265410"], 7)
         self.assertEqual(parsed["drm_cnt"]["Xorg, 160"], 99)
 
+    def test_aggregate_measured_handles_error_and_zero_min(self):
+        err_only = [{"error": "no frametime samples"}]
+        self.assertEqual(bench.aggregate_measured(err_only), {"error": "no measured runs"})
+        zero_min = [{
+            "avg_fps": 100.0,
+            "low_1pct_fps": 80.0,
+            "low_01pct_fps": 60.0,
+            "frametime_ms": {"min": 0.0, "median": 10.0, "p99": 12.0, "p999": 14.0},
+        }]
+        agg = bench.aggregate_measured([{"error": "no frametime samples"}, *zero_min])
+        self.assertEqual(agg["n_measured"], 1)
+        self.assertEqual(agg["max_fps_est"], {})
+
+    def test_report_orders_tuned_stock_after_stock(self):
+        with tempfile.TemporaryDirectory() as td:
+            runs = Path(td)
+            for lbl in ("final", "stage2a", "tuned-stock", "stock"):
+                d = runs / lbl
+                d.mkdir()
+                (d / "aggregate.json").write_text(json.dumps({"profiles": {}}))
+            aggs = report.load_aggregates(runs)
+            self.assertEqual(list(aggs.keys()), ["stock", "tuned-stock", "stage2a", "final"])
+
 
 if __name__ == "__main__":
     unittest.main()

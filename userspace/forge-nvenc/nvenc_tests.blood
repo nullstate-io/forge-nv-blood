@@ -60,7 +60,7 @@ test "apply_to_nvenc_config patches exact HEVC and AV1 10-bit HDR ABI offsets an
     let hs = hevc_buf.slice_mut(0, forge_nvenc.SZ_CONFIG)
     forge_nvenc.apply_to_nvenc_config(mut hs, forge_nvenc.preset_4k60_hdr(.Hevc))
     assert forge_nvenc.get_u32(hevc_buf.view_of(), forge_nvenc.OFF_CFG_VERSION) == forge_nvenc.CONFIG_VER
-    assert forge_nvenc.get_i32(hevc_buf.view_of(), forge_nvenc.OFF_CFG_FRAME_INTERVAL_P) == 1i32
+    assert forge_nvenc.get_u32(hevc_buf.view_of(), forge_nvenc.OFF_CFG_FRAME_INTERVAL_P).to_i32() == 1i32
     assert forge_nvenc.get_u32(hevc_buf.view_of(), forge_nvenc.OFF_CFG_RC_PARAMS + forge_nvenc.OFF_RC_MODE) == forge_nvenc.RC_CBR
     let h_flags = forge_nvenc.get_u32(hevc_buf.view_of(), forge_nvenc.OFF_CFG_CODEC_CONFIG + forge_nvenc.OFF_HEVC_FLAGS)
     assert (h_flags & forge_nvenc.HEVC_FLAG_ENABLE_IR) != 0u32
@@ -142,4 +142,56 @@ test "build_ivf_header writes DKIF/AV01 container bytes" {
     assert h[12] == 0u8 && h[13] == 15u8 // 3840 = 0x0f00
     let fh = forge_nvenc.build_ivf_frame_header(4096u32, 7u64)
     assert fh[0] == 0u8 && fh[1] == 16u8 && fh[4] == 7u8
+}
+
+test "parse_stream_init_v2 validates PROTOCOL-V2 FGP2 header and rejects invalid fields" {
+    let buf: Vec<u8> = Vec.filled(forge_nvenc.SZ_FORGE_INIT_V2, 0u8)
+    let s = buf.slice_mut(0, forge_nvenc.SZ_FORGE_INIT_V2)
+    forge_nvenc.put_u32(mut s, 0, forge_nvenc.FORGE_IPC_INIT_V2_MAGIC)
+    forge_nvenc.put_u32(mut s, 4, forge_nvenc.FORGE_IPC_V2_VERSION)
+    forge_nvenc.put_u32(mut s, 8, 3840u32)
+    forge_nvenc.put_u32(mut s, 12, 2160u32)
+    forge_nvenc.put_u32(mut s, 16, 64u32)
+    forge_nvenc.put_u32(mut s, 20, 15360u32)
+    forge_nvenc.put_u64(mut s, 24, 33177600u64)
+    forge_nvenc.put_u32(mut s, 32, 3u32)
+    forge_nvenc.put_u32(mut s, 36, 240u32)
+    forge_nvenc.put_u32(mut s, 40, forge_nvenc.FORGE_HDR_ACTIVE | forge_nvenc.FORGE_HDR_PQ)
+    forge_nvenc.put_u32(mut s, 44, 1000104008u32)
+    forge_nvenc.put_u64(mut s, 48, 0u64)
+    forge_nvenc.put_u32(mut s, 56, 1u32)
+    let parsed = forge_nvenc.parse_stream_init_v2(s)
+    assert match parsed {
+        .Some(v) => v.width == 3840u32 && v.height == 2160u32 && v.row_pitch == 15360u32
+            && v.slot_count == 3u32 && v.target_fps == 240u32
+            && v.hdr_flags == (forge_nvenc.FORGE_HDR_ACTIVE | forge_nvenc.FORGE_HDR_PQ)
+            && v.alloc_size == 33177600u64 && v.dedicated == 1u32,
+        .None => false,
+    }
+    // Reject bad magic
+    forge_nvenc.put_u32(mut s, 0, 0xbad0_0000u32)
+    assert match forge_nvenc.parse_stream_init_v2(s) { .None => true, .Some(_) => false }
+    forge_nvenc.put_u32(mut s, 0, forge_nvenc.FORGE_IPC_INIT_V2_MAGIC)
+    // Reject bad slot_count (>4)
+    forge_nvenc.put_u32(mut s, 32, 5u32)
+    assert match forge_nvenc.parse_stream_init_v2(s) { .None => true, .Some(_) => false }
+}
+
+test "PROTOCOL-V2 mailbox offsets match specification byte-for-byte" {
+    assert forge_nvenc.FORGE_IPC_INIT_V2_MAGIC == 0x3250_4746u32
+    assert forge_nvenc.FORGE_MAILBOX_BYTES == 4096u64
+    assert forge_nvenc.FORGE_MAILBOX_SLOT_INVALID == 0xFFFF_FFFFu32
+    assert forge_nvenc.MB_OFF_VERSION == 0u64
+    assert forge_nvenc.MB_OFF_FLAGS == 4u64
+    assert forge_nvenc.MB_OFF_ENCODING_SLOT == 8u64
+    assert forge_nvenc.MB_OFF_PENDING_SLOT == 12u64
+    assert forge_nvenc.MB_OFF_PENDING_SEQ == 16u64
+    assert forge_nvenc.MB_OFF_PENDING_PRESENT_NS == 24u64
+    assert forge_nvenc.MB_OFF_FRAMES_PUBLISHED == 32u64
+    assert forge_nvenc.MB_OFF_FRAMES_OVERWRITTEN == 40u64
+    assert forge_nvenc.MB_OFF_FRAMES_SKIPPED_PACE == 48u64
+    assert forge_nvenc.MB_OFF_FRAMES_SKIPPED_BUSY == 56u64
+    assert forge_nvenc.MB_OFF_FORCE_IDR_REQ == 64u64
+    assert forge_nvenc.MB_OFF_TARGET_FPS_DYN == 68u64
+    assert forge_nvenc.MB_OFF_CONSUMER_ALIVE_NS == 72u64
 }

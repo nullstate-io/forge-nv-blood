@@ -240,15 +240,189 @@ test "vkQueuePresentKHR hot path is zero-alloc and records stats safely without 
     assert stats.one_pct_low_ns >= stats.p50_ns
 }
 
-test "encode_stream_init_msg and encode_frame_msg match forge-nvenc wire format" {
-    let ibuf: [u8; 64] = [0u8; 64]
-    encode_stream_init_msg(mut ibuf, 3840u32, 2160u32, 15360u32, 44u32, 0u32, 3u32, 33177600u64, 0u64, 1u32)
-    assert ibuf[0] == 0x53u8 && ibuf[1] == 0x47u8 && ibuf[2] == 0x52u8 && ibuf[3] == 0x46u8
-    assert ibuf[4] == 1u8
-    assert ibuf[8] == 0x00u8 && ibuf[9] == 0x0fu8 // 3840
-    assert ibuf[28] == 3u8
-    let fbuf: [u8; 48] = [0u8; 48]
-    encode_frame_msg(mut fbuf, 2u32, 99u64, 1000u64, 1200u64, 100u64, 3840u32, 2160u32)
-    assert fbuf[0] == 0x46u8 && fbuf[1] == 0x47u8 && fbuf[2] == 0x52u8 && fbuf[3] == 0x46u8
-    assert fbuf[4] == 2u8 && fbuf[8] == 99u8
+@budget(max_heap_allocs: 0)
+priv fn bench_disabled_capture_fast_path() -> (bool, i32) needs { std.Unsafe, Anchor, CapIpc, VkDispatch, VkCap } {
+    cap_try_capture_and_present(0x1234u64, 0x5678u64, 0x9ABCu64, 42_000u64)
+}
+
+test "v2 init header matches PROTOCOL-V2.md byte-for-byte" {
+    let ibuf: [u8; 64] = [0xAAu8; 64]
+    let hdr_flags: u32 = compute_hdr_flags(VK_COLOR_SPACE_HDR10_ST2084_EXT)
+    encode_stream_init_v2(
+        mut ibuf,
+        3840u32, 2160u32, 64u32, 15360u32,
+        33177600u64, 3u32, 120u32, hdr_flags,
+        VK_COLOR_SPACE_HDR10_ST2084_EXT.to_u32(),
+        256u64, 1u32,
+    )
+    // magic "FGP2" (0x32504746 LE)
+    assert ibuf[0] == 0x46u8 && ibuf[1] == 0x47u8 && ibuf[2] == 0x50u8 && ibuf[3] == 0x32u8
+    // version 2
+    assert ibuf[4] == 2u8 && ibuf[5] == 0u8 && ibuf[6] == 0u8 && ibuf[7] == 0u8
+    // width 3840 (0x00000F00)
+    assert ibuf[8] == 0x00u8 && ibuf[9] == 0x0Fu8 && ibuf[10] == 0u8 && ibuf[11] == 0u8
+    // height 2160 (0x00000870)
+    assert ibuf[12] == 0x70u8 && ibuf[13] == 0x08u8 && ibuf[14] == 0u8 && ibuf[15] == 0u8
+    // vk_format 64 (A2B10G10R10)
+    assert ibuf[16] == 64u8 && ibuf[17] == 0u8
+    // row_pitch 15360 (0x00003C00)
+    assert ibuf[20] == 0x00u8 && ibuf[21] == 0x3Cu8
+    // alloc_size 33177600 (0x01FA4000)
+    assert ibuf[24] == 0x00u8 && ibuf[25] == 0x40u8 && ibuf[26] == 0xFAu8 && ibuf[27] == 0x01u8
+    // slot_count 3, target_fps 120, hdr_flags 3 (ACTIVE | PQ)
+    assert ibuf[32] == 3u8
+    assert ibuf[36] == 120u8
+    assert ibuf[40] == (FORGE_HDR_ACTIVE | FORGE_HDR_PQ).to_u8()
+    // color_space 1000104008 (0x3B9C6048)
+    assert ibuf[44] == 0x48u8 && ibuf[45] == 0x60u8 && ibuf[46] == 0x9Cu8 && ibuf[47] == 0x3Bu8
+    // mem_offset 256 (0x100)
+    assert ibuf[48] == 0x00u8 && ibuf[49] == 0x01u8
+    // dedicated 1, reserved 0
+    assert ibuf[56] == 1u8
+    assert ibuf[60] == 0u8 && ibuf[61] == 0u8 && ibuf[62] == 0u8 && ibuf[63] == 0u8
+}
+
+test "v2 hdr flags classify SDR, PQ, HLG, and extended sRGB linear" {
+    assert compute_hdr_flags(0i32) == 0u32
+    assert compute_hdr_flags(VK_COLOR_SPACE_HDR10_ST2084_EXT) == (FORGE_HDR_ACTIVE | FORGE_HDR_PQ)
+    assert compute_hdr_flags(VK_COLOR_SPACE_HDR10_HLG_EXT) == (FORGE_HDR_ACTIVE | FORGE_HDR_HLG)
+    assert compute_hdr_flags(VK_COLOR_SPACE_EXTENDED_SRGB_LINEAR_EXT) == (FORGE_HDR_ACTIVE | FORGE_HDR_LINEAR)
+}
+
+test "v2 mailbox memfd offsets, publish, overwrite counter, and eventfd wakeup" {
+    assert MB_OFF_VERSION == 0u64
+    assert MB_OFF_FLAGS == 4u64
+    assert MB_OFF_ENCODING_SLOT == 8u64
+    assert MB_OFF_PENDING_SLOT == 12u64
+    assert MB_OFF_PENDING_SEQ == 16u64
+    assert MB_OFF_PENDING_PRESENT_NS == 24u64
+    assert MB_OFF_FRAMES_PUBLISHED == 32u64
+    assert MB_OFF_FRAMES_OVERWRITTEN == 40u64
+    assert MB_OFF_FRAMES_SKIPPED_PACE == 48u64
+    assert MB_OFF_FRAMES_SKIPPED_BUSY == 56u64
+    assert MB_OFF_FORCE_IDR_REQ == 64u64
+    assert MB_OFF_TARGET_FPS_DYN == 68u64
+    assert MB_OFF_CONSUMER_ALIVE_NS == 72u64
+    assert MB_OFF_RESERVED == 80u64
+
+    provide { std.Unsafe } {
+        provide { CapIpc } {
+            let mfd: i32 = CapIpc.memfd_create(FORGE_MAILBOX_BYTES)
+            let efd: i32 = CapIpc.eventfd_create()
+            assert mfd >= 0i32
+            assert efd >= 0i32
+            let mb: u64 = CapIpc.mmap_rw(mfd, FORGE_MAILBOX_BYTES)
+            assert mb != 0u64
+
+            mailbox_init_page(mb, FORGE_HDR_ACTIVE | FORGE_HDR_PQ)
+            assert CapIpc.atomic_load_u32_acq(mb + MB_OFF_VERSION) == 2u32
+            assert CapIpc.atomic_load_u32_acq(mb + MB_OFF_FLAGS) == FORGE_MB_FLAG_HDR_ACTIVE
+            assert CapIpc.atomic_load_u32_acq(mb + MB_OFF_ENCODING_SLOT) == FORGE_MAILBOX_SLOT_INVALID
+            assert CapIpc.atomic_load_u32_acq(mb + MB_OFF_PENDING_SLOT) == FORGE_MAILBOX_SLOT_INVALID
+            assert CapIpc.atomic_load_u64_acq(mb + MB_OFF_FRAMES_PUBLISHED) == 0u64
+            assert CapIpc.atomic_load_u64_acq(mb + MB_OFF_FRAMES_OVERWRITTEN) == 0u64
+            assert CapIpc.atomic_load_u32_acq(mb + MB_OFF_FORCE_IDR_REQ) == 0u32
+            assert CapIpc.atomic_load_u32_acq(mb + MB_OFF_TARGET_FPS_DYN) == 0u32
+            assert CapIpc.atomic_load_u64_acq(mb + MB_OFF_CONSUMER_ALIVE_NS) == 0u64
+
+            // First publish fills empty mailbox (no overwrite).
+            let ov1: bool = mailbox_publish_slot(mb, 0u32, 1u64, 1_000_000u64)
+            assert !ov1
+            assert CapIpc.eventfd_signal(efd) == 0i32
+            assert CapIpc.atomic_load_u32_acq(mb + MB_OFF_PENDING_SLOT) == 0u32
+            assert CapIpc.atomic_load_u64_acq(mb + MB_OFF_PENDING_SEQ) == 1u64
+            assert CapIpc.atomic_load_u64_acq(mb + MB_OFF_PENDING_PRESENT_NS) == 1_000_000u64
+            assert CapIpc.atomic_load_u64_acq(mb + MB_OFF_FRAMES_PUBLISHED) == 1u64
+            assert CapIpc.atomic_load_u64_acq(mb + MB_OFF_FRAMES_OVERWRITTEN) == 0u64
+
+            // Second publish before consumer claims overwrites slot 0 -> zero FIFO backlog!
+            let ov2: bool = mailbox_publish_slot(mb, 1u32, 2u64, 2_000_000u64)
+            assert ov2
+            assert CapIpc.atomic_load_u32_acq(mb + MB_OFF_PENDING_SLOT) == 1u32
+            assert CapIpc.atomic_load_u64_acq(mb + MB_OFF_PENDING_SEQ) == 2u64
+            assert CapIpc.atomic_load_u64_acq(mb + MB_OFF_PENDING_PRESENT_NS) == 2_000_000u64
+            assert CapIpc.atomic_load_u64_acq(mb + MB_OFF_FRAMES_PUBLISHED) == 2u64
+            assert CapIpc.atomic_load_u64_acq(mb + MB_OFF_FRAMES_OVERWRITTEN) == 1u64
+
+            // Consumer claims slot 1 (encoding_slot=1, pending_slot=INVALID).
+            CapIpc.atomic_store_u32_rel(mb + MB_OFF_ENCODING_SLOT, 1u32)
+            let _ = CapIpc.atomic_xchg_u32_acqrel(mb + MB_OFF_PENDING_SLOT, FORGE_MAILBOX_SLOT_INVALID)
+            let ov3: bool = mailbox_publish_slot(mb, 2u32, 3u64, 3_000_000u64)
+            assert !ov3
+            assert CapIpc.atomic_load_u64_acq(mb + MB_OFF_FRAMES_PUBLISHED) == 3u64
+            assert CapIpc.atomic_load_u64_acq(mb + MB_OFF_FRAMES_OVERWRITTEN) == 1u64
+
+            // Shutdown flag OR preserves HDR active bit.
+            CapIpc.atomic_or_u32_rel(mb + MB_OFF_FLAGS, FORGE_MB_FLAG_SHUTDOWN)
+            assert CapIpc.atomic_load_u32_acq(mb + MB_OFF_FLAGS) == (FORGE_MB_FLAG_SHUTDOWN | FORGE_MB_FLAG_HDR_ACTIVE)
+            assert CapIpc.eventfd_signal(efd) == 0i32
+
+            CapIpc.munmap(mb, FORGE_MAILBOX_BYTES)
+            CapIpc.close_fd(efd)
+            CapIpc.close_fd(mfd)
+        }
+    }
+}
+
+test "v2 busy-guard slot picker never collides with encoding or pending slot" {
+    let inv: u32 = FORGE_MAILBOX_SLOT_INVALID
+    // Idle mailbox, all fences signaled: picks start_slot in round-robin order.
+    assert mailbox_pick_slot(3u32, 0u32, inv, inv, 0b111u32) == 0u32
+    assert mailbox_pick_slot(3u32, 1u32, inv, inv, 0b111u32) == 1u32
+    assert mailbox_pick_slot(3u32, 2u32, inv, inv, 0b111u32) == 2u32
+
+    // Slot 0 encoding, slot 1 pending -> MUST pick slot 2 regardless of start_slot.
+    assert mailbox_pick_slot(3u32, 0u32, 0u32, 1u32, 0b111u32) == 2u32
+    assert mailbox_pick_slot(3u32, 1u32, 0u32, 1u32, 0b111u32) == 2u32
+    assert mailbox_pick_slot(3u32, 2u32, 0u32, 1u32, 0b111u32) == 2u32
+
+    // Slot 2 encoding, slot 0 pending, slot 1 fence busy -> MUST return INVALID.
+    assert mailbox_pick_slot(3u32, 0u32, 2u32, 0u32, 0b101u32) == inv
+    // Slot 1 encoding, pending empty, slot 2 fence busy -> skips to slot 0.
+    assert mailbox_pick_slot(3u32, 1u32, 1u32, inv, 0b001u32) == 0u32
+    // All fences busy -> INVALID.
+    assert mailbox_pick_slot(3u32, 0u32, inv, inv, 0b000u32) == inv
+}
+
+test "v2 FORGE_PRESENT_MAX_FPS pacer enforces interval and phase accumulation" {
+    // Uncapped (0) always allows.
+    let (u1, _) = mailbox_pace_allow(10_000_000u64, 10_000_001u64, 0u32)
+    assert u1
+
+    // 120 fps => 8_333_333 ns interval. Simulate 144 fps (6_944_444 ns per frame).
+    let (a0, p0) = mailbox_pace_allow(0u64, 100_000_000u64, 120u32)
+    assert a0 && p0 == 100_000_000u64
+
+    // +6.94 ms < 8.33 ms -> skipped, phase unchanged.
+    let (a1, p1) = mailbox_pace_allow(p0, 106_944_444u64, 120u32)
+    assert !a1 && p1 == 100_000_000u64
+
+    // +13.89 ms >= 8.33 ms -> allowed, phase advances by 1 interval (108_333_333).
+    let (a2, p2) = mailbox_pace_allow(p1, 113_888_888u64, 120u32)
+    assert a2 && p2 == 108_333_333u64
+
+    // +20.83 ms -> 12.50 ms past p2 -> allowed, phase advances to 116_666_666.
+    let (a3, p3) = mailbox_pace_allow(p2, 120_833_332u64, 120u32)
+    assert a3 && p3 == 116_666_666u64
+
+    // Long idle gap (>= 2 intervals) resets phase to present_ns (no burst catch-up).
+    let (a4, p4) = mailbox_pace_allow(p3, 500_000_000u64, 120u32)
+    assert a4 && p4 == 500_000_000u64
+}
+
+test "v2 disabled fast path returns immediately with zero heap allocs" {
+    provide { std.Unsafe } {
+        provide { CapIpc } {
+            CapIpc.set_capture_enabled(0u32)
+            assert CapIpc.capture_enabled() == 0u32
+            provide { Anchor } {
+                provide { VkDispatch } {
+                    provide { VkCap } {
+                        let (captured, rc) = bench_disabled_capture_fast_path()
+                        assert !captured && rc == VK_SUCCESS
+                    }
+                }
+            }
+        }
+    }
 }

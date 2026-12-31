@@ -38,6 +38,60 @@
 #include "nv-chardev-numbers.h"
 #include "nv-gpu-info.h"
 #include "nv-modeset-interface.h"
+#include "forge_nv_modeset_core.h"
+
+/* NVKMS ioctl command IDs (from OGKM nvkms-api.h enum NvKmsIoctlCommand). */
+#define FORGE_NVKMS_CMD_VALIDATE_MODE      8U
+#define FORGE_NVKMS_CMD_SET_MODE           9U
+#define FORGE_NVKMS_CMD_FLIP              14U
+#define FORGE_NVKMS_CMD_SET_DPY_ATTRIBUTE 21U
+
+/* Blood modeset-core state (single-head HDMI-0 ASUS PA32UCDM). */
+static DEFINE_SPINLOCK(g_ms_core_lock);
+static struct forge_ms_state g_ms_core = {
+	.colorspace  = FORGE_MS_COLORSPACE_YCBCR422,
+	.color_range = FORGE_MS_COLOR_RANGE_LIMITED,
+	.bpc         = 10U,
+	.vrr_min_mhz = 48000U,
+	.vrr_max_mhz = FORGE_MS_PA32UCDM_NATIVE_MHZ,
+};
+
+static const struct forge_ms_mode_timing g_pa32ucdm_timing = {
+	.hactive       = FORGE_MS_PA32UCDM_WIDTH,
+	.vactive       = FORGE_MS_PA32UCDM_HEIGHT,
+	.htotal        = 4000U,
+	.vtotal        = 2222U,
+	.pixel_clk_khz = 2133156U,
+	.refresh_mhz   = FORGE_MS_PA32UCDM_NATIVE_MHZ,
+	.colorspace    = FORGE_MS_COLORSPACE_YCBCR422,
+	.color_range   = FORGE_MS_COLOR_RANGE_LIMITED,
+	.bpc           = 10U,
+	.frl_lanes     = 4U,
+	.frl_rate_gbps = 12U,
+	.dsc_enable    = 1U,
+};
+
+static const struct forge_ms_dsc_pps g_pa32ucdm_dsc = {
+	.dsc_enable   = 1U,
+	.bpc          = 10U,
+	.bpp_x16      = 128U,
+	.slice_width  = 960U,
+	.slice_height = 108U,
+	.slice_count  = 4U,
+	.chunk_size   = 960U,
+	._pad         = 0U,
+};
+
+static const struct forge_ms_hdr_vrr_cfg g_default_hdr_vrr = {
+	.vrr_enable      = 0U,
+	.vrr_min_mhz     = 48000U,
+	.vrr_max_mhz     = FORGE_MS_PA32UCDM_NATIVE_MHZ,
+	.hdr_enable      = 0U,
+	.eotf            = 0U,
+	.max_cll         = 0U,
+	.max_fall        = 0U,
+	.min_luma_x10000 = 0U,
+};
 #include <linux/stdarg.h>
 #define _NV_STDARG_H_
 #include "nvidia-modeset-os-interface.h"
@@ -192,7 +246,9 @@ static int forge_q_thread(void *data)
 {
 	struct forge_kthread_q *q = data;
 
-	if (forge_pin_ccd1(current) == 0)
+	bool pinned = (forge_pin_ccd1(current) == 0);
+
+	if (pinned)
 		atomic_inc(&g_ccd1_kthreads_pinned);
 
 	for (;;) {
@@ -220,6 +276,8 @@ static int forge_q_thread(void *data)
 		if (item && item->fn)
 			item->fn(item->arg);
 	}
+	if (pinned)
+		atomic_dec(&g_ccd1_kthreads_pinned);
 	return 0;
 }
 
@@ -453,6 +511,8 @@ void nvkms_inc_ref(struct nvkms_ref_ptr *rp)
 {
 	unsigned long flags;
 
+	if (!rp)
+		return;
 	if (rp->slot_idx < FORGE_NV_MS_REF_SLAB_CAP) {
 		spin_lock_irqsave(&g_ref_slab_lock, flags);
 		forge_nv_ms_ref_slab_inc(&g_ref_slab, rp->slot_idx);
@@ -467,6 +527,8 @@ void *nvkms_dec_ref(struct nvkms_ref_ptr *rp)
 	unsigned long flags;
 	void *ptr;
 
+	if (!rp)
+		return NULL;
 	if (rp->slot_idx < FORGE_NV_MS_REF_SLAB_CAP) {
 		u64 out_ptr = 0;
 		s32 last;
@@ -481,7 +543,9 @@ void *nvkms_dec_ref(struct nvkms_ref_ptr *rp)
 		spin_unlock_irqrestore(&g_ref_slab_lock, flags);
 		return ptr;
 	}
+	spin_lock_irqsave(&g_ref_slab_lock, flags);
 	ptr = rp->ptr;
+	spin_unlock_irqrestore(&g_ref_slab_lock, flags);
 	kref_put(&rp->fallback_ref, ref_ptr_fallback_free);
 	return ptr;
 }
@@ -492,13 +556,9 @@ void nvkms_free_ref_ptr(struct nvkms_ref_ptr *rp)
 
 	if (!rp)
 		return;
-	if (rp->slot_idx < FORGE_NV_MS_REF_SLAB_CAP) {
-		spin_lock_irqsave(&g_ref_slab_lock, flags);
-		rp->ptr = NULL;
-		spin_unlock_irqrestore(&g_ref_slab_lock, flags);
-	} else {
-		rp->ptr = NULL;
-	}
+	spin_lock_irqsave(&g_ref_slab_lock, flags);
+	rp->ptr = NULL;
+	spin_unlock_irqrestore(&g_ref_slab_lock, flags);
 	nvkms_dec_ref(rp);
 }
 
@@ -510,6 +570,7 @@ struct nvkms_timer_t {
 	NvBool complete;
 	NvBool is_ref_ptr;
 	NvBool timer_created;
+	NvBool reaping;
 	nvkms_timer_proc_t *proc;
 	void *data_ptr;
 	NvU32 data_u32;
@@ -524,12 +585,20 @@ static void nvkms_timer_work(void *arg)
 	struct nvkms_timer_t *t = arg;
 	unsigned long flags;
 	void *data_ptr;
+	NvBool do_run;
+	NvBool do_free;
+	NvBool created;
 
 	spin_lock_irqsave(&g_timers_lock, flags);
+	if (t->reaping) {
+		spin_unlock_irqrestore(&g_timers_lock, flags);
+		return;
+	}
 	list_del_init(&t->timers_list);
+	created = t->timer_created;
 	spin_unlock_irqrestore(&g_timers_lock, flags);
 
-	if (t->timer_created)
+	if (created)
 		timer_delete_sync(&t->kernel_timer);
 
 	pm_read_lock();
@@ -537,19 +606,34 @@ static void nvkms_timer_work(void *arg)
 
 	if (t->is_ref_ptr) {
 		data_ptr = nvkms_dec_ref(t->data_ptr);
-		if (!data_ptr)
+		if (!data_ptr) {
+			spin_lock_irqsave(&g_timers_lock, flags);
 			t->cancel = NV_TRUE;
+			spin_unlock_irqrestore(&g_timers_lock, flags);
+		}
 	} else {
 		data_ptr = t->data_ptr;
 	}
-	if (!t->cancel) {
+
+	spin_lock_irqsave(&g_timers_lock, flags);
+	do_run = !t->cancel;
+	spin_unlock_irqrestore(&g_timers_lock, flags);
+
+	if (do_run)
 		t->proc(data_ptr, t->data_u32);
+
+	spin_lock_irqsave(&g_timers_lock, flags);
+	if (do_run)
 		t->complete = NV_TRUE;
+	do_free = t->is_ref_ptr || t->cancel;
+	spin_unlock_irqrestore(&g_timers_lock, flags);
+
+	if (do_free) {
+		if (t->is_ref_ptr)
+			kfree(t);
+		else
+			nvkms_free(t, sizeof(*t));
 	}
-	if (t->is_ref_ptr)
-		kfree(t);
-	else if (t->cancel)
-		nvkms_free(t, sizeof(*t));
 
 	up(&nvkms_lock);
 	pm_read_unlock();
@@ -598,7 +682,11 @@ NvBool nvkms_alloc_timer_with_ref_ptr(nvkms_timer_proc_t *proc,
 				      struct nvkms_ref_ptr *ref_ptr,
 				      NvU32 data_u32, NvU64 usec)
 {
-	struct nvkms_timer_t *t = kmalloc(sizeof(*t), GFP_ATOMIC);
+	struct nvkms_timer_t *t;
+
+	if (!ref_ptr)
+		return NV_FALSE;
+	t = kmalloc(sizeof(*t), GFP_ATOMIC);
 	if (t) {
 		nvkms_inc_ref(ref_ptr);
 		nvkms_init_timer(t, proc, ref_ptr, data_u32, NV_TRUE, usec);
@@ -609,13 +697,18 @@ NvBool nvkms_alloc_timer_with_ref_ptr(nvkms_timer_proc_t *proc,
 void nvkms_free_timer(nvkms_timer_handle_t *handle)
 {
 	struct nvkms_timer_t *t = handle;
+	unsigned long flags;
+	NvBool done;
 
 	if (!t)
 		return;
-	if (t->complete)
-		nvkms_free(t, sizeof(*t));
-	else
+	spin_lock_irqsave(&g_timers_lock, flags);
+	done = t->complete;
+	if (!done)
 		t->cancel = NV_TRUE;
+	spin_unlock_irqrestore(&g_timers_lock, flags);
+	if (done)
+		nvkms_free(t, sizeof(*t));
 }
 
 /* RM interface. */
@@ -812,6 +905,50 @@ static int nvkms_ioctl_common(struct nvkms_per_open *p, NvU32 cmd, NvU64 addr,
 	}
 	ok = p->data ? nvKmsIoctl(p->data, cmd, addr, size) : NV_FALSE;
 	up(&nvkms_lock);
+	if (ok) {
+		unsigned long ms_flags;
+		u32 clamped_mhz = 0U;
+
+		spin_lock_irqsave(&g_ms_core_lock, ms_flags);
+		switch (cmd) {
+		case FORGE_NVKMS_CMD_VALIDATE_MODE:
+			forge_ms_core_validate_mode(&g_ms_core, &g_pa32ucdm_timing, &g_pa32ucdm_dsc);
+			break;
+		case FORGE_NVKMS_CMD_SET_MODE:
+			forge_ms_core_record_commit(&g_ms_core,
+						    g_ms_core.hactive ? g_ms_core.hactive : FORGE_MS_PA32UCDM_WIDTH,
+						    g_ms_core.vactive ? g_ms_core.vactive : FORGE_MS_PA32UCDM_HEIGHT,
+						    g_ms_core.refresh_mhz ? g_ms_core.refresh_mhz : FORGE_MS_PA32UCDM_NATIVE_MHZ,
+						    g_ms_core.colorspace,
+						    g_ms_core.color_range,
+						    0U);
+			break;
+		case FORGE_NVKMS_CMD_FLIP:
+			forge_ms_core_record_flip(&g_ms_core, 0U,
+						  g_ms_core.vrr_enabled,
+						  g_ms_core.hdr_enabled);
+			break;
+		case FORGE_NVKMS_CMD_SET_DPY_ATTRIBUTE: {
+			struct forge_ms_hdr_vrr_cfg cur_cfg = {
+				.vrr_enable      = g_ms_core.vrr_enabled,
+				.vrr_min_mhz     = g_ms_core.vrr_min_mhz ? g_ms_core.vrr_min_mhz : 48000U,
+				.vrr_max_mhz     = g_ms_core.vrr_max_mhz ? g_ms_core.vrr_max_mhz : FORGE_MS_PA32UCDM_NATIVE_MHZ,
+				.hdr_enable      = g_ms_core.hdr_enabled,
+				.eotf            = g_ms_core.hdr_eotf,
+				.max_cll         = g_ms_core.max_cll,
+				.max_fall        = g_ms_core.max_fall,
+				.min_luma_x10000 = 0U,
+			};
+			forge_ms_core_set_hdr_vrr(&g_ms_core, &cur_cfg,
+						  g_ms_core.refresh_mhz ? g_ms_core.refresh_mhz : FORGE_MS_PA32UCDM_NATIVE_MHZ,
+						  &clamped_mhz);
+			break;
+		}
+		default:
+			break;
+		}
+		spin_unlock_irqrestore(&g_ms_core_lock, ms_flags);
+	}
 	return ok ? 0 : -EPERM;
 }
 
@@ -874,7 +1011,8 @@ static int nvkms_release(struct inode *inode, struct file *filp)
 		pm_read_unlock();
 	} else {
 		forge_q_item_init(&p->deferred_close_item, nvkms_close_unlocked, p);
-		forge_q_schedule(&nvkms_deferred_close_kthread_q, &p->deferred_close_item);
+		if (!forge_q_schedule(&nvkms_deferred_close_kthread_q, &p->deferred_close_item))
+			nvkms_close_unlocked(p);
 	}
 	return 0;
 }
@@ -958,6 +1096,39 @@ static int forge_modeset_proc_show(struct seq_file *m, void *v)
 	seq_printf(m, "ref_slab_used: %u\n", slab_used);
 	seq_printf(m, "ref_slab_peak: %u\n", slab_peak);
 	seq_printf(m, "power_state_tag: %d\n", atomic_read(&g_power_state_tag));
+	{
+		struct forge_ms_snapshot snap;
+		unsigned long ms_flags;
+
+		spin_lock_irqsave(&g_ms_core_lock, ms_flags);
+		forge_ms_core_snapshot(&g_ms_core, &snap);
+		spin_unlock_irqrestore(&g_ms_core_lock, ms_flags);
+
+		seq_printf(m, "ms_state: %u\n", snap.state);
+		seq_printf(m, "ms_prev_state: %u\n", snap.prev_state);
+		seq_printf(m, "ms_mode: %ux%u@%u\n", snap.hactive, snap.vactive, snap.refresh_mhz);
+		seq_printf(m, "ms_colorspace: %u\n", snap.colorspace);
+		seq_printf(m, "ms_color_range: %u\n", snap.color_range);
+		seq_printf(m, "ms_bpc: %u\n", snap.bpc);
+		seq_printf(m, "ms_dsc_active: %u\n", snap.dsc_active);
+		seq_printf(m, "ms_vrr_enabled: %u\n", snap.vrr_enabled);
+		seq_printf(m, "ms_vrr_clamped_mhz: %u\n", snap.clamped_refresh_mhz);
+		seq_printf(m, "ms_vrr_clamps: %llu\n", snap.vrr_clamps);
+		seq_printf(m, "ms_hdr_enabled: %u\n", snap.hdr_enabled);
+		seq_printf(m, "ms_hdr_eotf: %u\n", snap.hdr_eotf);
+		seq_printf(m, "ms_hdr_max_cll: %u\n", snap.max_cll);
+		seq_printf(m, "ms_hdr_max_fall: %u\n", snap.max_fall);
+		seq_printf(m, "ms_hdr_rejects: %llu\n", snap.hdr_rejects);
+		seq_printf(m, "ms_atomic_commits: %llu\n", snap.atomic_commits);
+		seq_printf(m, "ms_tearing_flips: %llu\n", snap.tearing_flips);
+		seq_printf(m, "ms_sync_flips: %llu\n", snap.sync_flips);
+		seq_printf(m, "ms_mode_rejects: %llu\n", snap.mode_rejects);
+		seq_printf(m, "ms_dsc_rejects: %llu\n", snap.dsc_rejects);
+		seq_printf(m, "ms_state_transitions: %llu\n", snap.state_transitions);
+		seq_printf(m, "ms_fault_count: %llu\n", snap.fault_count);
+		seq_printf(m, "ms_suspend_count: %llu\n", snap.suspend_count);
+		seq_printf(m, "ms_last_error: %u\n", snap.last_error);
+	}
 	return 0;
 }
 
@@ -1041,6 +1212,16 @@ static int __init forge_nvkms_init(void)
 	if (ret)
 		goto err_load;
 
+	{
+		unsigned long ms_flags;
+		u32 clamped_mhz = 0U;
+
+		spin_lock_irqsave(&g_ms_core_lock, ms_flags);
+		forge_ms_core_validate_mode(&g_ms_core, &g_pa32ucdm_timing, &g_pa32ucdm_dsc);
+		forge_ms_core_set_hdr_vrr(&g_ms_core, &g_default_hdr_vrr,
+					  FORGE_MS_PA32UCDM_NATIVE_MHZ, &clamped_mhz);
+		spin_unlock_irqrestore(&g_ms_core_lock, ms_flags);
+	}
 	g_proc_modeset = proc_create("driver/forge-nv-modeset", 0444, NULL, &forge_modeset_proc_ops);
 	return 0;
 
@@ -1060,36 +1241,46 @@ err_q0:
 static void __exit forge_nvkms_exit(void)
 {
 	struct nvkms_timer_t *t, *tmp;
+	LIST_HEAD(reap_list);
 	unsigned long flags;
 
 	if (g_proc_modeset)
 		proc_remove(g_proc_modeset);
-	
+
 	nvkms_power_step(FORGE_NV_MS_EV_UNLOAD);
 
 	down(&nvkms_lock);
 	nvKmsModuleUnload();
 	up(&nvkms_lock);
 
-restart:
+	forge_q_stop(&nvkms_deferred_close_kthread_q);
+
+	/* Claim remaining timers under lock, then cancel sync outside lock. */
 	spin_lock_irqsave(&g_timers_lock, flags);
 	list_for_each_entry_safe(t, tmp, &g_timers_list, timers_list) {
-		if (t->timer_created && timer_delete_sync(&t->kernel_timer) == 1) {
-			list_del_init(&t->timers_list);
-			spin_unlock_irqrestore(&g_timers_lock, flags);
-			if (t->is_ref_ptr) {
-				nvkms_dec_ref(t->data_ptr);
-				kfree(t);
-			} else {
-				nvkms_free(t, sizeof(*t));
-			}
-			goto restart;
-		}
+		t->cancel = NV_TRUE;
+		t->reaping = NV_TRUE;
+		list_move_tail(&t->timers_list, &reap_list);
 	}
 	spin_unlock_irqrestore(&g_timers_lock, flags);
 
-	forge_q_stop(&nvkms_deferred_close_kthread_q);
+	list_for_each_entry(t, &reap_list, timers_list) {
+		if (t->timer_created)
+			timer_delete_sync(&t->kernel_timer);
+	}
+
+	/* Wait for any already-queued timer work to exit before freeing. */
 	forge_q_stop(&nvkms_kthread_q);
+
+	list_for_each_entry_safe(t, tmp, &reap_list, timers_list) {
+		list_del_init(&t->timers_list);
+		if (t->is_ref_ptr) {
+			nvkms_dec_ref(t->data_ptr);
+			kfree(t);
+		} else {
+			nvkms_free(t, sizeof(*t));
+		}
+	}
 	cdev_del(&nvkms_device_cdev);
 	unregister_chrdev_region(NVKMS_RDEV, 1);
 	g_rm_ops.set_callbacks(NULL);

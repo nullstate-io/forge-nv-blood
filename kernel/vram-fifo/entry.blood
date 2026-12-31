@@ -1,7 +1,7 @@
 namespace forge_nv_vram_fifo
 
-// Ring-0 C ABI entry points for Stage 2B VRAM, 5-level GMMU, and FIFO/TSG engine.
-// Every @c_fn is signal_safe, zero-heap, non-failing, and rooted in VramFifoSym.
+// Ring-0 C ABI entry points for Stage 2B VRAM, 5-level GB202 GMMU v3, and FIFO/TSG engine.
+// Every @c_fn is signal_safe, @budget(max_heap_allocs: 0), non-failing, and rooted in VramFifoSym.
 
 @c_fn("forge_nv_vram_init", signal_safe: true)
 pub fn c_vram_init(mut alloc: VramBuddy, base_addr: u64, total_bytes: u64) -> i32 {
@@ -18,14 +18,19 @@ pub fn c_vram_free(mut alloc: VramBuddy, addr: u64) -> i32 {
     vram_free(mut alloc, addr)
 }
 
+@c_fn("forge_nv_vram_check_integrity", signal_safe: true)
+pub fn c_vram_check_integrity(alloc: VramBuddy) -> u32 {
+    vram_buddy_check_integrity(alloc)
+}
+
 @c_fn("forge_nv_mmu_split_va", signal_safe: true)
 pub fn c_mmu_split_va(va: u64, mode_tag: u32, page_kind_tag: u32, mut out: VaSplit) -> i32 {
     mmu_split_va(va, mode_tag, page_kind_tag, mut out)
 }
 
 @c_fn("forge_nv_mmu_pack_pte", signal_safe: true)
-pub fn c_mmu_pack_pte(phys_addr: u64, page_kind_tag: u32, flags: u32, mut out: GmmuPte) -> i32 {
-    mmu_pack_pte_flags(phys_addr, page_kind_tag, flags, mut out)
+pub fn c_mmu_pack_pte(phys_addr: u64, hw_kind: u32, flags: u32, mut out: GmmuPte) -> i32 {
+    mmu_pack_pte_flags(phys_addr, hw_kind, flags, mut out)
 }
 
 @c_fn("forge_nv_fifo_alloc_channel", signal_safe: true)
@@ -39,8 +44,48 @@ pub fn c_fifo_transition(mut table: ChannelTable, channel_id: u32, event: u32) -
 }
 
 @c_fn("forge_nv_fifo_gp_entry", signal_safe: true)
-pub fn c_fifo_gp_entry(get_put: u64, length: u32, priv_flag: u32, opcode: u32, mut out: GpEntry) -> i32 {
-    fifo_pack_gp_entry(get_put, length, priv_flag, opcode, mut out)
+pub fn c_fifo_gp_entry(get_put: u64, length: u32, flags: u32, opcode: u32, mut out: GpEntry) -> i32 {
+    fifo_pack_gp_entry(get_put, length, flags, opcode, mut out)
+}
+
+@c_fn("forge_nv_fifo_doorbell_token", signal_safe: true)
+pub fn c_fifo_doorbell_token(runlist_id: u32, channel_id: u32) -> u32 {
+    encode_doorbell_token(runlist_id, channel_id)
+}
+
+@c_fn("forge_vram_fifo_record_alloc", signal_safe: true)
+pub fn c_record_alloc(mut stats: VramFifoStats, bytes: u64) -> i32 {
+    stats_record_alloc(mut stats, bytes)
+}
+
+@c_fn("forge_vram_fifo_record_free", signal_safe: true)
+pub fn c_record_free(mut stats: VramFifoStats, bytes: u64) -> i32 {
+    stats_record_free(mut stats, bytes)
+}
+
+@c_fn("forge_vram_fifo_record_channel", signal_safe: true)
+pub fn c_record_channel(mut stats: VramFifoStats, is_open: u32) -> i32 {
+    stats_record_channel(mut stats, is_open)
+}
+
+@c_fn("forge_vram_fifo_record_tsg", signal_safe: true)
+pub fn c_record_tsg(mut stats: VramFifoStats, is_open: u32) -> i32 {
+    stats_record_tsg(mut stats, is_open)
+}
+
+@c_fn("forge_vram_fifo_record_trigger", signal_safe: true)
+pub fn c_record_trigger(mut stats: VramFifoStats) -> i32 {
+    stats_record_trigger(mut stats)
+}
+
+@c_fn("forge_vram_fifo_validate_gp_entry", signal_safe: true)
+pub fn c_validate_gp_entry(lo: u32, hi: u32, mut stats: VramFifoStats) -> i32 {
+    stats_validate_gp_entry(lo, hi, mut stats)
+}
+
+@c_fn("forge_vram_fifo_snapshot_stats", signal_safe: true)
+pub fn c_snapshot_stats(src: VramFifoStats, mut dst: VramFifoStats) -> i32 {
+    stats_snapshot(src, mut dst)
 }
 
 priv shareable extern service VramFifoSym {
@@ -50,6 +95,8 @@ priv shareable extern service VramFifoSym {
     fn vram_alloc() -> std.ffi.CFn<fn(mut VramBuddy, u32, mut u64) -> i32>
     @c_symbol("forge_nv_vram_free")
     fn vram_free() -> std.ffi.CFn<fn(mut VramBuddy, u64) -> i32>
+    @c_symbol("forge_nv_vram_check_integrity")
+    fn vram_check_integrity() -> std.ffi.CFn<fn(VramBuddy) -> u32>
     @c_symbol("forge_nv_mmu_split_va")
     fn mmu_split_va() -> std.ffi.CFn<fn(u64, u32, u32, mut VaSplit) -> i32>
     @c_symbol("forge_nv_mmu_pack_pte")
@@ -60,6 +107,22 @@ priv shareable extern service VramFifoSym {
     fn fifo_transition() -> std.ffi.CFn<fn(mut ChannelTable, u32, u32) -> i32>
     @c_symbol("forge_nv_fifo_gp_entry")
     fn fifo_gp_entry() -> std.ffi.CFn<fn(u64, u32, u32, u32, mut GpEntry) -> i32>
+    @c_symbol("forge_nv_fifo_doorbell_token")
+    fn fifo_doorbell_token() -> std.ffi.CFn<fn(u32, u32) -> u32>
+    @c_symbol("forge_vram_fifo_record_alloc")
+    fn record_alloc() -> std.ffi.CFn<fn(mut VramFifoStats, u64) -> i32>
+    @c_symbol("forge_vram_fifo_record_free")
+    fn record_free() -> std.ffi.CFn<fn(mut VramFifoStats, u64) -> i32>
+    @c_symbol("forge_vram_fifo_record_channel")
+    fn record_channel() -> std.ffi.CFn<fn(mut VramFifoStats, u32) -> i32>
+    @c_symbol("forge_vram_fifo_record_tsg")
+    fn record_tsg() -> std.ffi.CFn<fn(mut VramFifoStats, u32) -> i32>
+    @c_symbol("forge_vram_fifo_record_trigger")
+    fn record_trigger() -> std.ffi.CFn<fn(mut VramFifoStats) -> i32>
+    @c_symbol("forge_vram_fifo_validate_gp_entry")
+    fn validate_gp_entry() -> std.ffi.CFn<fn(u32, u32, mut VramFifoStats) -> i32>
+    @c_symbol("forge_vram_fifo_snapshot_stats")
+    fn snapshot_stats() -> std.ffi.CFn<fn(VramFifoStats, mut VramFifoStats) -> i32>
 }
 
 pub fn main() -> u8 {
@@ -67,11 +130,20 @@ pub fn main() -> u8 {
         let _f0 = VramFifoSym.vram_init()
         let _f1 = VramFifoSym.vram_alloc()
         let _f2 = VramFifoSym.vram_free()
-        let _f3 = VramFifoSym.mmu_split_va()
-        let _f4 = VramFifoSym.mmu_pack_pte()
-        let _f5 = VramFifoSym.fifo_alloc_channel()
-        let _f6 = VramFifoSym.fifo_transition()
-        let _f7 = VramFifoSym.fifo_gp_entry()
+        let _f3 = VramFifoSym.vram_check_integrity()
+        let _f4 = VramFifoSym.mmu_split_va()
+        let _f5 = VramFifoSym.mmu_pack_pte()
+        let _f6 = VramFifoSym.fifo_alloc_channel()
+        let _f7 = VramFifoSym.fifo_transition()
+        let _f8 = VramFifoSym.fifo_gp_entry()
+        let _f9 = VramFifoSym.fifo_doorbell_token()
+        let _f10 = VramFifoSym.record_alloc()
+        let _f11 = VramFifoSym.record_free()
+        let _f12 = VramFifoSym.record_channel()
+        let _f13 = VramFifoSym.record_tsg()
+        let _f14 = VramFifoSym.record_trigger()
+        let _f15 = VramFifoSym.validate_gp_entry()
+        let _f16 = VramFifoSym.snapshot_stats()
         if VRAM_GB202_TOTAL_MIB == 32607u64 && CHANNEL_CAP == 256u32 && TSG_CAP == 64u32 {
             0u8
         } else {

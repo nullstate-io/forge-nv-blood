@@ -1,36 +1,116 @@
 namespace forge_nv_gsp_rpc
 
-// wire-ref: open-gpu-kernel-modules msgq.h (MESSAGE_QUEUE_ELEMENT) & gsp_rpc.h (rpc_message_header_v).
-// Neither header is present in local /usr/src/nvidia-620.70.10 DKMS tree (ships nv-kernel.o_binary).
-// guess: flat clean-room MsgqElementHeader, logical opcode IDs, and XOR-fold salt are Stage 2B
-// abstractions that must be mapped to exact 620.70.10 NV_VGPU_MSG_FUNCTION_* wire values before live silicon.
+// Exact 620.70.10 open-gpu-kernel-modules wire constants:
+//   src/nvidia/inc/kernel/gpu/gsp/message_queue_priv.h:47-132
+//   src/nvidia/arch/nvalloc/common/inc/mctp_format.h:40-121
+//   src/nvidia/arch/nvalloc/common/inc/nvdm_format.h:43-63
+//   src/nvidia/inc/kernel/vgpu/rpc_headers.h:35-46
+//   src/nvidia/inc/kernel/vgpu/rpc_global_enums.h:20-302
+//   src/nvidia/generated/g_rpc-message-header.h:41-52
+//
+// Integrity note: 620.70.10 msgq.c / message_queue_cpu.c contain no legacy XOR
+// checksum on plaintext GSP_MSG_QUEUE_ELEMENT frames. Wire integrity uses:
+//   - mctpMagic (MCTP_MAGIC / MCTP_MAGIC_SEEN stale-read guard)
+//   - mctpHeader version == 0x1
+//   - nvdmHeader type == 0x7E (VENDOR_PCI), vendor == 0x10DE (NV), nvdmType
+//   - optional 16-byte AEAD authTagBuffer when Confidential Compute is enabled
+// For internal Forge ring tests, gsp_rpc_checksum_hdr computes a deterministic
+// FNV-1a-style 32-bit digest over MsgqElementHeader fields (test/self-check only).
 
+// MCTP framing magic values (message_queue_priv.h:92-93)
+pub const MCTP_MAGIC: u32 = 0x4D435450u32
+pub const MCTP_MAGIC_SEEN: u32 = 0x5345454Eu32
+
+// MCTP header fields (mctp_format.h:40-61)
+pub const MCTP_HEADER_VERSION_1: u32 = 0x1u32
+pub const MCTP_MSG_TYPE_VENDOR_PCI: u32 = 0x7Eu32
+pub const MCTP_MSG_TYPE_VENDOR_IANA: u32 = 0x7Fu32
+pub const MCTP_VENDOR_ID_NV: u32 = 0x10DEu32
+pub const MCTP_VENDOR_ID_IANA_NV: u32 = 0x1647u32
+
+// NVDM message types (nvdm_format.h:48-63)
+pub const NVDM_TYPE_FSP_RESPONSE: u32 = 0x15u32
+pub const NVDM_TYPE_CAPS_QUERY: u32 = 0x16u32
+pub const NVDM_TYPE_CLOCK_BOOST: u32 = 0x20u32
+pub const NVDM_TYPE_FSP_GSP_COMM: u32 = 0x21u32
+pub const NVDM_TYPE_FSP_GSP_RM_METHOD_OF_COMMS: u32 = 0x23u32
+pub const NVDM_TYPE_RM_RPC: u32 = 0x25u32
+pub const NVDM_TYPE_GMCAPI: u32 = 0x26u32
+
+// GSP_MSG_QUEUE_ELEMENT header sizes (message_queue_priv.h:47-132, non-HWASAN)
+//   Plaintext:  16 B MCTP + 8 B NVDM (nvdmPayloadSize + reserved) = 24 B
+//   Encrypted:  16 B MCTP + 16 B AEAD authTagBuffer + 8 B NVDM = 40 B
+pub const GSP_MSGQ_MCTP_FRAMING_BYTES: u32 = 16u32
+pub const GSP_MSGQ_CC_TAG_BYTES: u32 = 16u32
+pub const GSP_MSGQ_NVDM_HDR_BYTES: u32 = 8u32
+pub const GSP_MSGQ_HDR_PLAIN_BYTES: u32 = 24u32
+pub const GSP_MSGQ_ENC_OFFSET_BYTES: u32 = 32u32
+pub const GSP_MSGQ_HDR_CC_BYTES: u32 = 40u32
+
+// Queue sizes & TX timeout (message_queue_cpu.c:71-88,554)
+pub const GSP_DEFAULT_CMDQ_BYTES: u32 = 0x40000u32
+pub const GSP_DEFAULT_STATQ_BYTES: u32 = 0x80000u32
+pub const GSP_MSGQ_ELEM_MIN_BYTES: u32 = 4096u32
+pub const GSP_MSGQ_ELEM_MAX_BYTES: u32 = 65536u32
+pub const GSP_MSGQ_TX_TIMEOUT_US: u32 = 1000000u32
+
+// rpc_message_header_v03_00 constants (rpc_headers.h:35-39, g_rpc-message-header.h:41-52)
+pub const NV_VGPU_MSG_HDR_VERSION_MAJOR: u32 = 3u32
+pub const NV_VGPU_MSG_HDR_VERSION_MINOR: u32 = 0u32
+pub const NV_VGPU_MSG_HDR_VERSION: u32 = 0x03000000u32
+pub const NV_VGPU_MSG_SIGNATURE_VALID: u32 = 0x43505256u32
+pub const NV_VGPU_MSG_SIGNATURE_VALID_MCTP: u32 = 0x4D435450u32
+pub const NV_VGPU_MSG_HDR_BYTES: u32 = 32u32
+
+// Clean-room internal ring constants
 pub const GSP_RPC_AUTH_MAGIC: u64 = 0x4753505243503031u64
-pub const GSP_RPC_CHECKSUM_SALT: u32 = 0x9E3779B1u32
+pub const GSP_RPC_FNV_OFFSET: u32 = 0x811C9DC5u32
+pub const GSP_RPC_FNV_PRIME: u32 = 0x01000193u32
 pub const GSP_RING_CAP: u32 = 16u32
 pub const GSP_RING_MASK: u32 = 15u32
 pub const GSP_MSG_HDR_BYTES: u32 = 40u32
 pub const GSP_MSG_SLOT_BYTES: u32 = 48u32
 
-pub const GSP_OP_RM_ALLOC: u32 = 1u32
-pub const GSP_OP_RM_FREE: u32 = 2u32
-pub const GSP_OP_RM_CONTROL: u32 = 3u32
-pub const GSP_OP_GET_STATIC_INFO: u32 = 4u32
-pub const GSP_OP_GSP_INIT_DONE: u32 = 5u32
-pub const GSP_OP_EVENT_NOTIFICATION: u32 = 6u32
-pub const GSP_OP_SET_SYSTEM_INFO: u32 = 7u32
-pub const GSP_OP_SET_REGISTRY: u32 = 8u32
-pub const GSP_OP_DUMP_LOG: u32 = 9u32
+// Exact 620.70.10 NV_VGPU_MSG_FUNCTION_* & NV_VGPU_MSG_EVENT_* opcodes (rpc_global_enums.h)
+pub const GSP_OP_NOP: u32 = 0u32
+pub const GSP_OP_SET_GUEST_SYSTEM_INFO: u32 = 1u32
+pub const GSP_OP_ALLOC_ROOT: u32 = 2u32
+pub const GSP_OP_RM_FREE: u32 = 10u32
+pub const GSP_OP_NUM_FUNCTIONS: u32 = 233u32
+pub const GSP_OP_ALLOC_EVENT: u32 = 23u32
+pub const GSP_OP_GET_STATIC_INFO: u32 = 51u32
+pub const GSP_OP_GET_GSP_STATIC_INFO: u32 = 65u32
+pub const GSP_OP_SET_SYSTEM_INFO: u32 = 72u32
+pub const GSP_OP_SET_REGISTRY: u32 = 73u32
+pub const GSP_OP_RM_CONTROL: u32 = 76u32
+pub const GSP_OP_GET_STATIC_INFO2: u32 = 77u32
+pub const GSP_OP_DUMP_LOG: u32 = 78u32
+pub const GSP_OP_RM_ALLOC: u32 = 103u32
+pub const GSP_OP_RM_API_CONTROL: u32 = 204u32
+
+pub const GSP_OP_EVENT_FIRST: u32 = 0x1000u32
+pub const GSP_OP_GSP_INIT_DONE: u32 = 0x1001u32
+pub const GSP_OP_EVENT_NOTIFICATION: u32 = 0x1003u32
+pub const GSP_OP_OS_ERROR_LOG: u32 = 0x1006u32
+pub const GSP_OP_EVENT_NUM_EVENTS: u32 = 0x102Eu32
+
+pub const GSP_FMC_BOOT_PARAMS_MAGIC: u32 = 0x20434D46u32
+pub const GSP_PGSP_QUEUE_HEAD_BASE: u32 = 0x00110C00u32
+pub const GSP_PGSP_QUEUE_TAIL_BASE: u32 = 0x00110C04u32
+pub const GSP_PGSP_MSGQ_HEAD_BASE: u32 = 0x00110C80u32
+pub const GSP_PGSP_MSGQ_TAIL_BASE: u32 = 0x00110C84u32
 
 pub const GSP_RPC_FLAG_NONE: u32 = 0u32
 pub const GSP_RPC_FLAG_EVENT: u32 = 1u32
 pub const GSP_RPC_FLAG_EXPECT_REPLY: u32 = 2u32
 
 pub const GSP_RPC_OK: i32 = 0i32
+pub const GSP_RPC_MCTP_STALE: i32 = 1i32
 pub const GSP_RPC_ERR_FULL: i32 = -20i32
 pub const GSP_RPC_ERR_EMPTY: i32 = -21i32
 pub const GSP_RPC_ERR_BAD_CHECKSUM: i32 = -22i32
 pub const GSP_RPC_ERR_BAD_HEADER: i32 = -23i32
+pub const GSP_RPC_ERR_BAD_MCTP: i32 = -24i32
 
 @derive(Copy, Eq)
 pub enum GspRpcOpcode {
@@ -38,8 +118,10 @@ pub enum GspRpcOpcode {
     RmFree,
     RmControl,
     GetStaticInfo,
+    GetGspStaticInfo,
     GspInitDone,
     EventNotification,
+    OsErrorLog,
     SetSystemInfo,
     SetRegistry,
     DumpLog,
@@ -52,8 +134,10 @@ pub fn gsp_opcode_encode(op: GspRpcOpcode) -> u32 {
         .RmFree => GSP_OP_RM_FREE,
         .RmControl => GSP_OP_RM_CONTROL,
         .GetStaticInfo => GSP_OP_GET_STATIC_INFO,
+        .GetGspStaticInfo => GSP_OP_GET_GSP_STATIC_INFO,
         .GspInitDone => GSP_OP_GSP_INIT_DONE,
         .EventNotification => GSP_OP_EVENT_NOTIFICATION,
+        .OsErrorLog => GSP_OP_OS_ERROR_LOG,
         .SetSystemInfo => GSP_OP_SET_SYSTEM_INFO,
         .SetRegistry => GSP_OP_SET_REGISTRY,
         .DumpLog => GSP_OP_DUMP_LOG,
@@ -66,12 +150,186 @@ pub fn gsp_opcode_decode(raw: u32) -> GspRpcOpcode {
     else if raw == GSP_OP_RM_FREE { .RmFree }
     else if raw == GSP_OP_RM_CONTROL { .RmControl }
     else if raw == GSP_OP_GET_STATIC_INFO { .GetStaticInfo }
+    else if raw == GSP_OP_GET_GSP_STATIC_INFO { .GetGspStaticInfo }
     else if raw == GSP_OP_GSP_INIT_DONE { .GspInitDone }
     else if raw == GSP_OP_EVENT_NOTIFICATION { .EventNotification }
+    else if raw == GSP_OP_OS_ERROR_LOG { .OsErrorLog }
     else if raw == GSP_OP_SET_SYSTEM_INFO { .SetSystemInfo }
     else if raw == GSP_OP_SET_REGISTRY { .SetRegistry }
     else if raw == GSP_OP_DUMP_LOG { .DumpLog }
     else { .Unknown { raw } }
+}
+
+// Construct 620.70.10 MCTP transport header DWORD (mctp_format.h:82-98)
+priv fn mctp_create_transport_header(som: u32, eom: u32, seid: u32, deid: u32, seq: u32) -> u32 {
+    (MCTP_HEADER_VERSION_1 & 0xFu32)
+        | ((deid & 0xFFu32) << 8u32)
+        | ((seid & 0xFFu32) << 16u32)
+        | ((seq & 0x3u32) << 28u32)
+        | ((eom & 0x1u32) << 30u32)
+        | ((som & 0x1u32) << 31u32)
+}
+
+// Construct 620.70.10 NVDM over MCTP header DWORD (mctp_format.h:112-121)
+priv fn mctp_create_nvdm_header(nvdm_type: u32) -> u32 {
+    (MCTP_MSG_TYPE_VENDOR_PCI & 0x7Fu32)
+        | ((MCTP_VENDOR_ID_NV & 0xFFFFu32) << 8u32)
+        | ((nvdm_type & 0xFFu32) << 24u32)
+}
+
+// Validate 620.70.10 GSP_MSG_QUEUE_ELEMENT MCTP/NVDM header fields (message_queue_cpu.c:706-750).
+// Returns:
+//   GSP_RPC_OK (0)           valid fresh MCTP/NVDM header
+//   GSP_RPC_MCTP_STALE (1)   mctpMagic == MCTP_MAGIC_SEEN (stale entry guard)
+//   GSP_RPC_ERR_BAD_MCTP     invalid magic, version, msg type, vendor ID, or payload size
+pub fn validate_mctp_elem(
+    mctp_magic: u32,
+    mctp_payload_size: u32,
+    mctp_header: u32,
+    nvdm_header: u32,
+    encrypted: u32,
+) -> i32 {
+    if mctp_magic != MCTP_MAGIC && mctp_magic != MCTP_MAGIC_SEEN {
+        return GSP_RPC_ERR_BAD_MCTP
+    }
+    let version = mctp_header & 0xFu32
+    if version != MCTP_HEADER_VERSION_1 {
+        return GSP_RPC_ERR_BAD_MCTP
+    }
+    let msg_type = nvdm_header & 0x7Fu32
+    if msg_type != MCTP_MSG_TYPE_VENDOR_PCI {
+        return GSP_RPC_ERR_BAD_MCTP
+    }
+    let vendor_id = (nvdm_header >> 8u32) & 0xFFFFu32
+    if vendor_id != MCTP_VENDOR_ID_NV {
+        return GSP_RPC_ERR_BAD_MCTP
+    }
+    let min_hdr = if encrypted != 0u32 { GSP_MSGQ_HDR_CC_BYTES } else { GSP_MSGQ_HDR_PLAIN_BYTES }
+    if mctp_payload_size < min_hdr || mctp_payload_size > GSP_MSGQ_ELEM_MAX_BYTES {
+        return GSP_RPC_ERR_BAD_MCTP
+    }
+    if mctp_magic == MCTP_MAGIC_SEEN {
+        return GSP_RPC_MCTP_STALE
+    }
+    GSP_RPC_OK
+}
+
+// Validate 620.70.10 rpc_message_header_v03_00 core fields (rpc_headers.h:35-39).
+priv fn validate_rpc_v3_header(header_version: u32, signature: u32, length: u32) -> bool {
+    let major = (header_version >> 24u32) & 0xFFu32
+    let minor = (header_version >> 16u32) & 0xFFu32
+    if major != NV_VGPU_MSG_HDR_VERSION_MAJOR || minor != NV_VGPU_MSG_HDR_VERSION_MINOR {
+        return false
+    }
+    if signature != NV_VGPU_MSG_SIGNATURE_VALID {
+        return false
+    }
+    length >= NV_VGPU_MSG_HDR_BYTES && length <= GSP_MSGQ_ELEM_MAX_BYTES
+}
+
+// Telemetry struct mirrored in kernel/nv/forge_gsp_rpc_bridge.h and exported at
+// /proc/driver/forge-nv/gsp_rpc. Exact @repr(C) layout: 88 bytes.
+@repr(C)
+@derive(Eq)
+pub struct GspRpcTelemetry {
+    pub fsp_boot_ok: u32,
+    pub wpr2_verified: u32,
+    pub last_tx_fn: u32,
+    pub last_rx_fn: u32,
+    pub tx_cmds: u64,
+    pub rx_msgs: u64,
+    pub bad_mctp: u64,
+    pub bad_csum: u64,
+    pub bytes_tx: u64,
+    pub bytes_rx: u64,
+    pub init_done_seen: u32,
+    pub gsp_state_tag: u32,
+    pub fsp_scratch0: u32,
+    pub fsp_scratch1: u32,
+    pub fsp_scratch2: u32,
+    pub fsp_scratch3: u32,
+}
+
+priv fn gsp_rpc_telemetry_zero() -> GspRpcTelemetry {
+    GspRpcTelemetry {
+        fsp_boot_ok: 0u32,
+        wpr2_verified: 0u32,
+        last_tx_fn: 0u32,
+        last_rx_fn: 0u32,
+        tx_cmds: 0u64,
+        rx_msgs: 0u64,
+        bad_mctp: 0u64,
+        bad_csum: 0u64,
+        bytes_tx: 0u64,
+        bytes_rx: 0u64,
+        init_done_seen: 0u32,
+        gsp_state_tag: GSP_FW_UNLOADED,
+        fsp_scratch0: 0u32,
+        fsp_scratch1: 0u32,
+        fsp_scratch2: 0u32,
+        fsp_scratch3: 0u32,
+    }
+}
+
+@overflow(wrap)
+pub fn rpc_record_tx(mut st: GspRpcTelemetry, fn_id: u32, payload_bytes: u32, mctp_ok: u32) -> i32 {
+    if mctp_ok == 0u32 {
+        st.bad_mctp = st.bad_mctp + 1u64
+        return GSP_RPC_ERR_BAD_MCTP
+    }
+    st.tx_cmds = st.tx_cmds + 1u64
+    st.last_tx_fn = fn_id
+    st.bytes_tx = st.bytes_tx + payload_bytes.to_u64()
+    GSP_RPC_OK
+}
+
+@overflow(wrap)
+pub fn rpc_record_rx(
+    mut st: GspRpcTelemetry,
+    fn_id: u32,
+    payload_bytes: u32,
+    mctp_magic: u32,
+    mctp_header: u32,
+    nvdm_header: u32,
+    csum_ok: u32,
+) -> i32 {
+    let mrc = validate_mctp_elem(mctp_magic, payload_bytes, mctp_header, nvdm_header, 0u32)
+    if mrc != GSP_RPC_OK {
+        st.bad_mctp = st.bad_mctp + 1u64
+        return mrc
+    }
+    if csum_ok == 0u32 {
+        st.bad_csum = st.bad_csum + 1u64
+        return GSP_RPC_ERR_BAD_CHECKSUM
+    }
+    st.rx_msgs = st.rx_msgs + 1u64
+    st.last_rx_fn = fn_id
+    st.bytes_rx = st.bytes_rx + payload_bytes.to_u64()
+    if fn_id == GSP_OP_GSP_INIT_DONE {
+        st.init_done_seen = 1u32
+        st.gsp_state_tag = GSP_FW_INIT_DONE
+    }
+    GSP_RPC_OK
+}
+
+pub fn rpc_snapshot_stats(src: GspRpcTelemetry, mut dst: GspRpcTelemetry) -> i32 {
+    dst.fsp_boot_ok = src.fsp_boot_ok
+    dst.wpr2_verified = src.wpr2_verified
+    dst.last_tx_fn = src.last_tx_fn
+    dst.last_rx_fn = src.last_rx_fn
+    dst.tx_cmds = src.tx_cmds
+    dst.rx_msgs = src.rx_msgs
+    dst.bad_mctp = src.bad_mctp
+    dst.bad_csum = src.bad_csum
+    dst.bytes_tx = src.bytes_tx
+    dst.bytes_rx = src.bytes_rx
+    dst.init_done_seen = src.init_done_seen
+    dst.gsp_state_tag = src.gsp_state_tag
+    dst.fsp_scratch0 = src.fsp_scratch0
+    dst.fsp_scratch1 = src.fsp_scratch1
+    dst.fsp_scratch2 = src.fsp_scratch2
+    dst.fsp_scratch3 = src.fsp_scratch3
+    GSP_RPC_OK
 }
 
 @repr(C)
@@ -102,20 +360,18 @@ pub fn gsp_hdr_empty() -> MsgqElementHeader {
     }
 }
 
-// XOR/fold 32-bit checksum across header fields (excluding checksum itself) and 2 payload words.
-// wire-ref: msgq.h uses a 32-bit XOR/fold checksum; exact word order/salt for 620.70.10 is guess:.
+// Deterministic FNV-1a word digest for internal MsgqElementHeader self-checks.
+// Not a 620.70.10 wire checksum (620.70.10 msgq uses MCTP/NVDM framing + optional AEAD tag).
 @overflow(wrap)
 priv fn fold_mix(acc: u32, word: u32) -> u32 {
-    let x = acc ^ word
-    let r = (x << 7u32) | (x >> 25u32)
-    r + GSP_RPC_CHECKSUM_SALT
+    (acc ^ word) * GSP_RPC_FNV_PRIME
 }
 
 @overflow(wrap)
 pub fn gsp_rpc_checksum_hdr(hdr: MsgqElementHeader, p0: u32, p1: u32) -> u32 {
     let auth_lo = (hdr.auth_tag & 0xFFFFFFFFu64).to_u32()
     let auth_hi = ((hdr.auth_tag >> 32u64) & 0xFFFFFFFFu64).to_u32()
-    let h = GSP_RPC_CHECKSUM_SALT
+    let h = GSP_RPC_FNV_OFFSET
     h = fold_mix(h, auth_lo)
     h = fold_mix(h, auth_hi)
     h = fold_mix(h, hdr.seq_num)
@@ -126,7 +382,7 @@ pub fn gsp_rpc_checksum_hdr(hdr: MsgqElementHeader, p0: u32, p1: u32) -> u32 {
     h = fold_mix(h, hdr.flags)
     h = fold_mix(h, p0)
     h = fold_mix(h, p1)
-    h ^ (h >> 16u32)
+    h
 }
 
 priv fn gsp_rpc_make_header(
@@ -210,7 +466,8 @@ priv fn gsp_ring_is_empty(r: GspSpscRing) -> bool {
 }
 
 pub fn gsp_ring_is_full(r: GspSpscRing) -> bool {
-    gsp_ring_len(r) >= r.capacity
+    let eff_cap = if r.capacity > GSP_RING_CAP { GSP_RING_CAP } else { r.capacity }
+    gsp_ring_len(r) >= eff_cap
 }
 
 @overflow(wrap)
@@ -232,7 +489,8 @@ priv fn gsp_ring_push(mut r: GspSpscRing, op_raw: u32, flags: u32, p0: u32, p1: 
         r.wraps = r.wraps + 1u32
     }
     r.head = next_head
-    r.next_seq = seq + 1u32
+    let nxt_seq = seq + 1u32
+    r.next_seq = if nxt_seq == 0u32 { 1u32 } else { nxt_seq }
     GSP_RPC_OK
 }
 
@@ -273,7 +531,7 @@ pub fn gsp_cmdq_push_hdr(mut r: GspSpscRing, hdr: MsgqElementHeader) -> i32 {
     if gsp_ring_is_full(r) {
         return GSP_RPC_ERR_FULL
     }
-    if hdr.elem_count == 0u32 || hdr.length < GSP_MSG_HDR_BYTES {
+    if hdr.elem_count == 0u32 || hdr.length < GSP_MSG_HDR_BYTES || hdr.length > GSP_MSGQ_ELEM_MAX_BYTES {
         return GSP_RPC_ERR_BAD_HEADER
     }
     let decoded_op = gsp_opcode_decode(hdr.function)
@@ -296,6 +554,9 @@ pub fn gsp_cmdq_push_hdr(mut r: GspSpscRing, hdr: MsgqElementHeader) -> i32 {
         r.wraps = r.wraps + 1u32
     }
     r.head = next_head
-    r.next_seq = hdr.seq_num + 1u32
+    if hdr.seq_num >= r.next_seq {
+        let cand_seq = hdr.seq_num + 1u32
+        r.next_seq = if cand_seq == 0u32 { 1u32 } else { cand_seq }
+    }
     GSP_RPC_OK
 }

@@ -1,11 +1,13 @@
 namespace blood_kbuild
 
-const BLOOD_BIN: str = "/home/ian/.blood/toolchains/v0.0.26/blood"
-const CLANG_BIN: str = "/usr/bin/clang-18"
-const OBJTOOL_BIN: str = "/usr/src/linux-headers-7.0.0-44-generic/tools/objtool/objtool"
-const OBJDUMP_BIN: str = "/usr/bin/objdump"
-const READELF_BIN: str = "/usr/bin/readelf"
-const NM_BIN: str = "/usr/bin/nm"
+const DEFAULT_BLOOD_BIN: str = "/home/ian/.blood/toolchains/v0.0.26/blood"
+const DEFAULT_CLANG_BIN: str = "/usr/bin/clang-18"
+const DEFAULT_OBJTOOL_BIN: str = "/usr/src/linux-headers-7.0.0-44-generic/tools/objtool/objtool"
+const DEFAULT_OBJDUMP_BIN: str = "/usr/bin/objdump"
+const DEFAULT_READELF_BIN: str = "/usr/bin/readelf"
+const DEFAULT_NM_BIN: str = "/usr/bin/nm"
+
+const USAGE: str = "usage: blood-kbuild --target x86_64-unknown-linux-kernel <pkg_dir> -o <out.o> [--keep-ir <dir>]\n\noptions:\n  --target <triple>   must be x86_64-unknown-linux-kernel\n  -o <out.o>          output kernel object path (.o / .o_shipped)\n  --keep-ir <dir>     retain raw and lowered LLVM IR in <dir>\n  -h, --help          show this help and exit\n\nenv overrides:\n  BLOOD_BIN, CLANG_BIN, OBJTOOL_BIN, OBJDUMP_BIN, READELF_BIN, NM_BIN\n"
 
 priv enum CliError {
     BadArgs { msg: str },
@@ -16,6 +18,7 @@ priv struct Config {
     pkg_dir: str,
     out_obj: str,
     keep_ir: Option<str>,
+    show_help: bool,
 }
 
 priv fn parse_args(args: [str]) -> Config fails { CliError } {
@@ -26,7 +29,9 @@ priv fn parse_args(args: [str]) -> Config fails { CliError } {
     let i: u64 = 0
     while i < args.len() {
         let a = args[i]
-        if a == "--target" {
+        if a == "-h" || a == "--help" {
+            return Config { pkg_dir: "", out_obj: "", keep_ir: .None, show_help: true }
+        } else if a == "--target" {
             if i + 1 >= args.len() { fail .BadArgs { msg: "--target requires a value" } }
             target = args[i + 1].clone()
             i += 2
@@ -51,7 +56,7 @@ priv fn parse_args(args: [str]) -> Config fails { CliError } {
     if pkg_dir.is_empty() || out_obj.is_empty() {
         fail .BadArgs { msg: "usage: blood-kbuild --target x86_64-unknown-linux-kernel <pkg_dir> -o <out.o> [--keep-ir <dir>]" }
     }
-    Config { pkg_dir, out_obj, keep_ir }
+    Config { pkg_dir, out_obj, keep_ir, show_help: false }
 }
 
 priv fn run_cmd_in(prog: str, argv: [str], cwd: Option<str>) -> std.sys.Output needs { std.sys.Process } fails { CliError } {
@@ -72,8 +77,6 @@ priv fn run_cmd_in(prog: str, argv: [str], cwd: Option<str>) -> std.sys.Output n
     }
 }
 
-
-
 priv fn run_cmd(prog: str, argv: [str]) -> std.sys.Output needs { std.sys.Process } fails { CliError } {
     run_cmd_in(prog, argv, .None)?
 }
@@ -89,7 +92,30 @@ priv fn write_err(msg: str) needs { std.sys.Stdio } {
     std.sys.Stdio.eprintln("blood-kbuild: $msg")
 }
 
-priv fn run_build(cfg: Config) -> str needs { std.sys.Fs, std.sys.Process } fails { CliError } {
+priv fn resolve_objtool() -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let from_env = std.sys.Env.var("OBJTOOL_BIN") ?? ""
+    if !from_env.is_empty() { return from_env }
+    let uname = try run_cmd("/bin/uname", ["-r"])
+    if uname is .Ok(u) {
+        let krel = u.stdout.trim()
+        if !krel.is_empty() {
+            let candidate = "/usr/src/linux-headers-$krel/tools/objtool/objtool"
+            if std.sys.Fs.exists(candidate) ?? false {
+                return candidate
+            }
+        }
+    }
+    DEFAULT_OBJTOOL_BIN.clone()
+}
+
+priv fn run_build(cfg: Config) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { CliError } {
+    let blood_bin = std.sys.Env.var("BLOOD_BIN") ?? DEFAULT_BLOOD_BIN.clone()
+    let clang_bin = std.sys.Env.var("CLANG_BIN") ?? DEFAULT_CLANG_BIN.clone()
+    let objtool_bin = resolve_objtool()
+    let objdump_bin = std.sys.Env.var("OBJDUMP_BIN") ?? DEFAULT_OBJDUMP_BIN.clone()
+    let readelf_bin = std.sys.Env.var("READELF_BIN") ?? DEFAULT_READELF_BIN.clone()
+    let nm_bin = std.sys.Env.var("NM_BIN") ?? DEFAULT_NM_BIN.clone()
+
     let work_dir = match cfg.keep_ir {
         .Some(d) => d.clone(),
         .None => "${cfg.out_obj}.kbuild-ir",
@@ -100,7 +126,7 @@ priv fn run_build(cfg: Config) -> str needs { std.sys.Fs, std.sys.Process } fail
     let _ = run_cmd("/bin/rm", ["-rf", raw_ir_dir.clone()])?
 
     let abs_raw = if raw_ir_dir.starts_with("/") { raw_ir_dir.clone() } else { "${run_cmd("/bin/pwd", [])?.stdout.trim()}/$raw_ir_dir" }
-    let _ = run_cmd_in(BLOOD_BIN, ["build", "--emit", "ir", ".", "-o", abs_raw], .Some(cfg.pkg_dir.clone()))?
+    let _ = run_cmd_in(blood_bin, ["build", "--emit", "ir", ".", "-o", abs_raw], .Some(cfg.pkg_dir.clone()))?
 
     let mt = read_file_text("$raw_ir_dir/MANIFEST.txt")?
     let manifest = match try parse_manifest(mt) {
@@ -128,7 +154,7 @@ priv fn run_build(cfg: Config) -> str needs { std.sys.Fs, std.sys.Process } fail
         fail .ToolFailed { tool: "write", detail: lowered_path }
     }
 
-    let _ = run_cmd(CLANG_BIN, [
+    let _ = run_cmd(clang_bin, [
         "-x", "ir", lowered_path, "-c", "-O2",
         "--target=x86_64-unknown-linux-gnu",
         "-mcmodel=kernel",
@@ -139,7 +165,7 @@ priv fn run_build(cfg: Config) -> str needs { std.sys.Fs, std.sys.Process } fail
 
     let objtool_copy = "${cfg.out_obj}.objtool-check"
     let _ = run_cmd("/bin/cp", [cfg.out_obj.clone(), objtool_copy.clone()])?
-    let objtool_out = run_cmd(OBJTOOL_BIN, [
+    let objtool_out = run_cmd(objtool_bin, [
         "--hacks=jump_label",
         "--hacks=noinstr",
         "--hacks=skylake",
@@ -159,9 +185,9 @@ priv fn run_build(cfg: Config) -> str needs { std.sys.Fs, std.sys.Process } fail
         fail .ToolFailed { tool: "objtool", detail: "warning output: ${objtool_out.stdout}${objtool_out.stderr}" }
     }
 
-    let dis = run_cmd(OBJDUMP_BIN, ["-d", cfg.out_obj.clone()])?
-    let rel = run_cmd(READELF_BIN, ["-r", cfg.out_obj.clone()])?
-    let nm = run_cmd(NM_BIN, ["-u", cfg.out_obj.clone()])?
+    let dis = run_cmd(objdump_bin, ["-d", cfg.out_obj.clone()])?
+    let rel = run_cmd(readelf_bin, ["-r", cfg.out_obj.clone()])?
+    let nm = run_cmd(nm_bin, ["-u", cfg.out_obj.clone()])?
 
     let verified = match try verify_kernel_object(dis.stdout, rel.stdout, nm.stdout) {
         .Ok(v) => v,
@@ -181,6 +207,7 @@ priv fn show_lower_err(e: LowerError) -> str {
         .ForbiddenToken { token, line } => "forbidden token \"$token\" in: $line",
         .MalformedManifest { line } => "malformed manifest line: $line",
         .MissingConst { name } => "missing const definition: $name",
+        .MetadataConflict { id, prev, next } => "conflicting metadata $id across shards: \"$prev\" vs \"$next\"",
     }
 }
 
@@ -188,7 +215,7 @@ priv fn show_verify_err(e: VerifyError) -> str {
     match e {
         .ForbiddenInsn { line } => "forbidden FP/SIMD instruction: $line",
         .RedZoneAccess { line } => "red-zone stack access: $line",
-        .TlsReloc { line } => "TLS relocation: $line",
+        .TlsReloc { line } => "forbidden TLS/GOT/reloc-42 relocation: $line",
         .ForbiddenUndef { sym } => "undefined symbol not on kernel allowlist: $sym",
         .ObjtoolFailed { detail } => "objtool failed: $detail",
     }
@@ -201,6 +228,10 @@ pub fn main() -> u8 {
             .Ok(c) => c,
             .Err(CliError.BadArgs { msg }) => { write_err(msg); return 2u8 },
             .Err(CliError.ToolFailed { tool, detail }) => { write_err("$tool: $detail"); return 1u8 },
+        }
+        if cfg.show_help {
+            try { std.sys.Stdio.write_out(USAGE)? } catch { std.sys.IoError { .. } => { write_err("failed writing stdout"); return 1u8 } }
+            return 0u8
         }
         match try run_build(cfg) {
             .Ok(msg) => {

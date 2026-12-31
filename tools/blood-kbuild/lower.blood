@@ -5,6 +5,7 @@ pub enum LowerError {
     ForbiddenToken { token: str, line: str },
     MalformedManifest { line: str },
     MissingConst { name: str },
+    MetadataConflict { id: str, prev: str, next: str },
 }
 
 pub struct LowerResult {
@@ -96,18 +97,20 @@ priv fn has_word_type(line: str, kw: str) -> bool {
 }
 
 priv fn is_fp_type_in_ir(line: str) -> bool {
-    // Skip target datalayout / metadata / quoted strings
-    if line.starts_with("target ") || line.starts_with("source_filename") || line.starts_with("!") || line.starts_with("attributes ") {
+    // Skip target datalayout / metadata / comments / quoted strings
+    if line.starts_with("target ") || line.starts_with("source_filename") || line.starts_with("!") || line.starts_with("attributes ") || line.trim().starts_with(";") {
         return false
     }
     has_word_type(line, "double") || has_word_type(line, "float")
 }
 
 priv fn check_forbidden_line(line: str) fails { LowerError } {
-    let banned: [str; 15] = [
+    if line.trim().starts_with(";") { return }
+    let banned: [str; 19] = [
         "_setjmp",
         "threadlocal",
         "thread_local",
+        "nonlazybind",
         "@malloc",
         "@calloc",
         "@free",
@@ -118,6 +121,9 @@ priv fn check_forbidden_line(line: str) fails { LowerError } {
         "@__blood_rt_",
         "@__blood_trap_",
         "@__blood_blame",
+        "@__blood_arena_",
+        "@__blood_export_",
+        "@__blood_buf_empty",
         "probe-stack",
         "@_exit",
     ]
@@ -153,20 +159,28 @@ priv fn rewrite_trap_call(line: str) -> (str, bool) {
     if end >= line.len() { return (line.clone(), false) }
     let sym = line[start..end].clone()
     let code = trap_code_for(sym)
-    let prefix = line[0..start].clone()
-    // Preserve tail attributes if any exist after matching '\)'
+    let raw_prefix = line[0..start].clone()
+    let prefix = raw_prefix.replace("musttail call ", "call ").replace("tail call ", "call ")
     let rp = try line.find_from(")", end)
-    let .Ok(rp_idx) = rp else { return (line.clone(), false) }
+    let .Ok(_rp_idx) = rp else { return (line.clone(), false) }
     ("${prefix}@forge_nv_kernel_trap(i32 $code)\n  call void @llvm.trap() #2", true)
+}
+
+priv fn is_dropped_global(line: str) -> bool {
+    if line.starts_with("@__blood_arena_cap = external ") { return true }
+    if line.starts_with("@__blood_buf_empty = external ") { return true }
+    false
 }
 
 priv fn is_dropped_decl(line: str) -> bool {
     if !line.starts_with("declare ") { return false }
-    let drop_syms: [str; 22] = [
+    let drop_syms: [str; 24] = [
         "@__blood_trap_",
         "@__blood_alloc",
         "@__blood_rt_",
         "@__blood_blame",
+        "@__blood_arena_",
+        "@__blood_export_",
         "@_exit(",
         "@abort(",
         "@exit(",
@@ -196,15 +210,45 @@ priv fn is_dropped_decl(line: str) -> bool {
 
 priv fn is_main_define(line: str) -> bool {
     if !line.starts_with("define ") { return false }
-    line.contains(".main$")
+    line.contains(".main$$")
+}
+
+priv fn localize_std_define(line: str) -> str {
+    if !line.contains("@blood$$std.") { return line.clone() }
+    if line.starts_with("define internal ") { return line.clone() }
+    if line.starts_with("define hidden ") {
+        return line.replace("define hidden ", "define internal ")
+    }
+    if line.starts_with("define dso_local ") {
+        return line.replace("define dso_local ", "define internal ")
+    }
+    if line.starts_with("define linkonce_odr ") {
+        return line.replace("define linkonce_odr ", "define internal ")
+    }
+    if line.starts_with("define weak ") {
+        return line.replace("define weak ", "define internal ")
+    }
+    line.replace("define ", "define internal ")
+}
+
+priv fn extract_define_symbol(line: str) -> str {
+    let found = try line.find("@")
+    let .Ok(start) = found else { return "" }
+    let end = start + 1
+    while end < line.len() && line.byte(end) != 40u8 && line.byte(end) != 32u8 {
+        end += 1
+    }
+    line[start..end].clone()
 }
 
 priv fn normalize_define_align(line: str) -> str {
     if !line.starts_with("define ") { return line.clone() }
-    let out = if line.contains("@blood$$std.") { line.replace("define hidden ", "define internal ") } else { line.clone() }
+    let out = localize_std_define(line)
+    out = out.replace(" nonlazybind", "")
     out = out.replace("align 64 ", "align 16 ")
     out = out.replace("align 32 ", "align 16 ")
     if out.contains(" #1 {") { out = out.replace(" #1 {", " #0 {") }
+    if out.contains(" #2 {") { out = out.replace(" #2 {", " #0 {") }
     if !out.contains(" #0 {") && out.ends_with(" {") {
         out = out.replace(" {", " #0 {")
     }
@@ -247,7 +291,8 @@ pub fn lower_ir_bundle(user_texts: [str], const_texts: [str]) -> LowerResult fai
 
     let seen_types: Set<str> = Set.new()
     let seen_decls: Set<str> = Set.new()
-    let seen_meta: Set<str> = Set.new()
+    let seen_internal_fns: Set<str> = Set.new()
+    let meta_defs: Map<str, str> = Map.new()
     let qconst_refs: Set<str> = Set.new()
 
     let type_lines: Vec<str> = []
@@ -273,13 +318,16 @@ pub fn lower_ir_bundle(user_texts: [str], const_texts: [str]) -> LowerResult fai
             if line.starts_with("source_filename") || line.starts_with("target datalayout") || line.starts_with("target triple") {
                 continue
             }
-            if line.starts_with("!llvm.module.flags") || line.starts_with("!90300 ") || line.starts_with("!90301 ") {
+            if line.starts_with("!llvm.module.flags") || line.starts_with("!llvm.ident") || line.starts_with("!90300 ") || line.starts_with("!90301 ") {
                 continue
             }
-            if line.starts_with("attributes #0 ") || line.starts_with("attributes #1 ") || line.starts_with("attributes #2 ") {
+            if line.starts_with("attributes #") {
                 continue
             }
-            if line.starts_with("@.fn_") || line.starts_with("$.site_") || line.starts_with("@.site_") {
+            if line.starts_with("@.fn_") || line.starts_with("$$.site_") || line.starts_with("@.site_") {
+                continue
+            }
+            if is_dropped_global(line) {
                 continue
             }
             if is_dropped_decl(line) {
@@ -293,8 +341,21 @@ pub fn lower_ir_bundle(user_texts: [str], const_texts: [str]) -> LowerResult fai
                 continue
             }
             if line.starts_with("!") {
-                if seen_meta.insert(line.clone()) {
-                    meta_lines.push(line.clone())
+                let eq = try line.find(" = ")
+                if eq is .Ok(eq_idx) {
+                    let mid = line[0..eq_idx].trim()
+                    match meta_defs.get_view(mid) {
+                        .Some(prev_view) => {
+                            let prev = prev_view.to_owned()
+                            if prev != line {
+                                fail .MetadataConflict { id: mid, prev, next: line.clone() }
+                            }
+                        },
+                        .None => {
+                            meta_defs.insert(mid, line.clone())
+                            meta_lines.push(line.clone())
+                        },
+                    }
                 }
                 continue
             }
@@ -312,6 +373,16 @@ pub fn lower_ir_bundle(user_texts: [str], const_texts: [str]) -> LowerResult fai
                 }
                 continue
             }
+            if line.starts_with("define ") && line.contains("@blood$$std.") {
+                let sym = extract_define_symbol(line)
+                if !sym.is_empty() && !seen_internal_fns.insert(sym) {
+                    fns_dropped += 1
+                    if !line.ends_with("}") {
+                        in_dropped = true
+                    }
+                    continue
+                }
+            }
             let (rewritten, did_trap) = rewrite_trap_call(line)
             if did_trap {
                 traps_rewritten += 1
@@ -326,7 +397,7 @@ pub fn lower_ir_bundle(user_texts: [str], const_texts: [str]) -> LowerResult fai
         }
     }
 
-    // Transitively resolve referenced @qconst_val_* (if any reference another)
+    // Transitively resolve referenced @qconst_val_* without mutating while iterating
     let work: Vec<str> = []
     for name in qconst_refs.items_view() {
         work.push(name.clone())
@@ -343,8 +414,9 @@ pub fn lower_ir_bundle(user_texts: [str], const_texts: [str]) -> LowerResult fai
         let def_line = def_view.to_owned()
         check_forbidden_line(def_line)?
         kept_consts.insert(name)
-        collect_qconst_refs(def_line, mut qconst_refs)
-        for next_name in qconst_refs.items_view() {
+        let next_refs: Set<str> = Set.new()
+        collect_qconst_refs(def_line, mut next_refs)
+        for next_name in next_refs.items_view() {
             if !kept_consts.contains(next_name) {
                 work.push(next_name.clone())
             }

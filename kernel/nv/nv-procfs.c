@@ -33,6 +33,8 @@
 #include "nv-reg.h"
 #include "conftest/patches.h"
 #include "forge_nv_os_core_iface.h"
+#include "forge_gsp_rpc_bridge.h"
+#include "forge_vram_fifo_bridge.h"
 
 #define NV_DEFINE_SINGLE_NVRM_PROCFS_FILE(name) \
     NV_DEFINE_SINGLE_PROCFS_FILE_READ_ONLY(name, nv_system_pm_lock)
@@ -1451,6 +1453,8 @@ int nv_procfs_init(void)
     if (proc_forge_nv)
     {
         proc_create_single("stats", 0444, proc_forge_nv, forge_nv_stats_show);
+        (void)forge_gsp_rpc_proc_init(proc_forge_nv);
+        (void)forge_vram_fifo_proc_init(proc_forge_nv);
     }
 #endif
     return 0;
@@ -1466,6 +1470,8 @@ void nv_procfs_exit(void)
 #if defined(CONFIG_PROC_FS)
     if (proc_forge_nv)
     {
+        forge_vram_fifo_proc_exit();
+        forge_gsp_rpc_proc_exit();
         proc_remove(proc_forge_nv);
         proc_forge_nv = NULL;
     }

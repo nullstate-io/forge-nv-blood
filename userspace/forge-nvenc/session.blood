@@ -70,12 +70,30 @@ pub shareable extern service NvEncDyn {
     fn fwrite_buf(@ptr src: [u8], size: u64, nmemb: u64, fp: u64) -> u64 = "fwrite"
     fn fseek(fp: u64, offset: i64, whence: i32) -> i32 = "fseek"
     fn fclose(fp: u64) -> i32 = "fclose"
+    fn rename_c(@ptr old_p: [u8], @ptr new_p: [u8]) -> i32 = "rename"
     fn ipc_listen(@ptr path: [u8]) -> i32 = "forge_ipc_listen"
     fn ipc_accept(lfd: i32) -> i32 = "forge_ipc_accept"
     fn ipc_recv_fds(fd: i32, @ptr mut buf: [u8], cap: u64, @ptr mut out_fds: [i32], max_fds: i32, @ptr mut out_nfds: [i32]) -> i32 = "forge_ipc_recv_fds"
     fn ipc_close(fd: i32) = "forge_ipc_close"
     fn ipc_unlink(@ptr path: [u8]) -> i32 = "forge_ipc_unlink"
     fn ipc_send_ready(fd: i32) -> i32 = "forge_ipc_send_ready"
+    fn ipc_mmap_mailbox(memfd: i32) -> u64 = "forge_ipc_mmap_mailbox"
+    fn ipc_munmap_mailbox(addr: u64) = "forge_ipc_munmap_mailbox"
+    fn ipc_poll_fd(fd: i32, timeout_ms: i32) -> i32 = "forge_ipc_poll_fd"
+    fn ipc_drain_eventfd(fd: i32) -> u64 = "forge_ipc_drain_eventfd"
+    fn ipc_dlopen_env(env_name: std.ffi.CStr, flags: i32) -> u64 = "forge_ipc_dlopen_env"
+    fn ipc_atomic_load_u32(addr: u64) -> u32 = "forge_ipc_atomic_load_u32"
+    fn ipc_atomic_store_u32(addr: u64, v: u32) = "forge_ipc_atomic_store_u32"
+    fn ipc_atomic_cas_u32(addr: u64, expected: u32, desired: u32) -> i32 = "forge_ipc_atomic_cas_u32"
+    fn ipc_atomic_load_u64(addr: u64) -> u64 = "forge_ipc_atomic_load_u64"
+    fn ipc_atomic_store_u64(addr: u64, v: u64) = "forge_ipc_atomic_store_u64"
+
+    // Optional dlopen(libforge_stream_bridge.so) indirect calls (zero extra link deps)
+    @indirect fn fgs_create(f: u64, @ptr name: [u8], ring_bytes: u64, codec: u32, bit_depth: u32, hdr_active: u32, width: u32, height: u32, fps: u32) -> u64
+    @indirect fn fgs_close(f: u64, h: u64)
+    @indirect fn fgs_write_frame(f: u64, h: u64, data_ptr: u64, len: u32, flags: u32, present_ns: u64, encode_done_ns: u64, pts_us: u64) -> i32
+    @indirect fn fgs_take_idr_req(f: u64, h: u64) -> i32
+    @indirect fn fgs_set_format(f: u64, h: u64, codec: u32, bit_depth: u32, hdr_active: u32, width: u32, height: u32, fps: u32) -> i32
 }
 
 const CLOCK_MONOTONIC: i32 = 1i32

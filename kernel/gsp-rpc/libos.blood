@@ -1,10 +1,26 @@
 namespace forge_nv_gsp_rpc
 
-// wire-ref: open-gpu-kernel-modules libos_init_args.h (not present in local /usr/src/nvidia-620.70.10 DKMS tree).
-// guess: clean-room descriptor layout for Stage 2B state & validation tests; not claimed byte-identical to 620.70.10.
-
+// Exact 620.70.10 open-gpu-kernel-modules constants:
+//   src/common/uproc/os/common/include/libos_init_args.h
+//   src/nvidia/inc/kernel/gpu/gsp/gsp_init_args.h
+//   src/nvidia/inc/libraries/msgq/msgq_priv.h
+//   src/nvidia/inc/kernel/gpu/gsp/message_queue.h
+//   src/nvidia/src/kernel/gpu/gsp/message_queue_cpu.c:71-88
 pub const LIBOS_INIT_ARGS_VERSION: u32 = 1u32
+pub const GSP_ARGUMENTS_MAGIC_VALUE: u32 = 0x20505347u32
+pub const GSP_ARGUMENTS_MAX_BYTES: u32 = 4096u32
+pub const MESSAGE_QUEUE_INIT_FLAG_ENCRYPTION: u64 = 0x01u64
 
+pub const LIBOS_MEMORY_REGION_INIT_ARGUMENTS_MAX: u64 = 4096u64
+pub const LIBOS_MEMORY_REGION_RADIX_PAGE_SIZE: u64 = 4096u64
+pub const LIBOS_MEMORY_REGION_RADIX_PAGE_LOG2: u32 = 12u32
+
+// LibosMemoryRegionKind (libos_init_args.h)
+pub const LIBOS_KIND_NONE: u32 = 0u32
+pub const LIBOS_KIND_CONTIGUOUS: u32 = 1u32
+pub const LIBOS_KIND_RADIX3: u32 = 2u32
+
+// Logical descriptor tags used by Forge boot validation
 pub const LIBOS_MEM_NONE: u32 = 0u32
 pub const LIBOS_MEM_ELF: u32 = 1u32
 pub const LIBOS_MEM_BOOT: u32 = 2u32
@@ -15,8 +31,22 @@ pub const LIBOS_MEM_LOG_INTR: u32 = 6u32
 pub const LIBOS_MEM_CMDQ: u32 = 7u32
 pub const LIBOS_MEM_MSGQ: u32 = 8u32
 
-pub const LIBOS_LOC_SYSMEM: u32 = 0u32
-pub const LIBOS_LOC_FB: u32 = 1u32
+// LibosMemoryRegionLoc (libos_init_args.h)
+pub const LIBOS_LOC_NONE: u32 = 0u32
+pub const LIBOS_LOC_SYSMEM: u32 = 1u32
+pub const LIBOS_LOC_FB: u32 = 2u32
+
+// Queue parameters (message_queue_cpu.c:71-88, msgq_priv.h:32-34, message_queue.h:31-32)
+pub const GSP_DEFAULT_CMDQ_SIZE: u64 = 0x40000u64
+pub const GSP_DEFAULT_STATQ_SIZE: u64 = 0x80000u64
+pub const GSP_QUEUE_ELEM_MIN_BYTES: u64 = 4096u64
+pub const GSP_QUEUE_ELEM_MAX_BYTES: u64 = 65536u64
+pub const GSP_QUEUE_HDR_ALIGN: u32 = 4u32
+pub const GSP_QUEUE_ELEM_ALIGN_SHIFT: u32 = 12u32
+pub const MSGQ_VERSION_MAJOR: u32 = 2u32
+pub const MSGQ_VERSION_MINOR: u32 = 0u32
+pub const RPC_TASK_RM_QUEUE_IDX: u32 = 0u32
+pub const RPC_QUEUE_COUNT: u32 = 1u32
 
 pub const GSP_FW_UNLOADED: u32 = 0u32
 pub const GSP_FW_PARSED: u32 = 1u32
@@ -86,37 +116,59 @@ pub fn gsp_fw_status_next(cur: GspFwStatus, event: u32) -> GspFwStatus {
         return .Unloaded
     }
     if event == GSP_EV_FAULT {
-        return .Fault { code: 0xE001u32 }
+        return .Fault { code: 0xF001u32 }
     }
     match cur {
         .Unloaded => {
-            if event == GSP_EV_PARSE_FW { .FirmwareParsed }
-            else { .Fault { code: 0xE100u32 + event } }
+            if event == GSP_EV_PARSE_FW { .FirmwareParsed } else { .Fault { code: 0xE001u32 } }
         },
         .FirmwareParsed => {
-            if event == GSP_EV_CONFIG_WPR2 { .Wpr2Configured }
-            else { .Fault { code: 0xE200u32 + event } }
+            if event == GSP_EV_CONFIG_WPR2 { .Wpr2Configured } else { .Fault { code: 0xE002u32 } }
         },
         .Wpr2Configured => {
-            if event == GSP_EV_BOOT_FALCON { .FalconBooted }
-            else { .Fault { code: 0xE300u32 + event } }
+            if event == GSP_EV_BOOT_FALCON { .FalconBooted } else { .Fault { code: 0xE003u32 } }
         },
         .FalconBooted => {
-            if event == GSP_EV_INIT_DONE { .InitDone }
-            else { .Fault { code: 0xE400u32 + event } }
+            if event == GSP_EV_INIT_DONE { .InitDone } else { .Fault { code: 0xE004u32 } }
         },
         .InitDone => {
-            if event == GSP_EV_MARK_READY { .Ready }
-            else { .Fault { code: 0xE500u32 + event } }
+            if event == GSP_EV_MARK_READY { .Ready } else { .Fault { code: 0xE005u32 } }
         },
-        .Ready => {
-            .Fault { code: 0xE600u32 + event }
-        },
-        .Fault { code } => {
-            .Fault { code }
-        },
+        .Ready => .Fault { code: 0xE006u32 },
+        .Fault { code } => .Fault { code },
     }
 }
+
+@repr(C)
+@derive(Copy, Eq)
+pub struct LibosMemoryRegionInitArg {
+    pub id8: u64,
+    pub pa: u64,
+    pub size: u64,
+    pub kind: u8,
+    pub loc: u8,
+    pub _pad0: u8,
+    pub _pad1: u8,
+    pub _pad2: u32,
+}
+
+@repr(C)
+@derive(Copy, Eq)
+pub struct MsgqTxHeaderWire {
+    pub version_major: u16,
+    pub version_minor: u16,
+    pub size: u32,
+    pub msg_size: u32,
+    pub msg_count: u32,
+    pub entry_off: u32,
+    pub reserved0: u32,
+    pub reserved1: u32,
+    pub reserved2: u32,
+}
+
+pub const MSGQ_TX_HEADER_BYTES: u32 = 32u32
+pub const MSGQ_MSG_SIZE_MIN: u32 = 16u32
+pub const LIBOS_MEM_REGION_INIT_ARG_BYTES: u32 = 32u32
 
 @repr(C)
 @derive(Copy, Eq)
@@ -131,7 +183,7 @@ pub struct LibosMemoryRegion {
 priv fn libos_region_empty() -> LibosMemoryRegion {
     LibosMemoryRegion {
         kind: LIBOS_MEM_NONE,
-        loc: LIBOS_LOC_SYSMEM,
+        loc: LIBOS_LOC_NONE,
         pa: 0u64,
         size: 0u64,
         va: 0u64,
@@ -189,13 +241,18 @@ priv fn libos_build_init_args(
     if cmdq_pa == 0u64 || msgq_pa == 0u64 || log_base_pa == 0u64 {
         return (LIBOS_ERR_BAD_PA, empty)
     }
-    if ring_bytes < 4096u64 || log_each_bytes < 4096u64 {
+    if ring_bytes < LIBOS_MEMORY_REGION_RADIX_PAGE_SIZE || log_each_bytes < LIBOS_MEMORY_REGION_RADIX_PAGE_SIZE {
         return (LIBOS_ERR_BAD_SIZE, empty)
     }
-    if !is_aligned(cmdq_pa, 4096u64) || !is_aligned(msgq_pa, 4096u64) || !is_aligned(log_base_pa, 4096u64) {
+    if !is_aligned(cmdq_pa, LIBOS_MEMORY_REGION_RADIX_PAGE_SIZE)
+        || !is_aligned(msgq_pa, LIBOS_MEMORY_REGION_RADIX_PAGE_SIZE)
+        || !is_aligned(log_base_pa, LIBOS_MEMORY_REGION_RADIX_PAGE_SIZE)
+    {
         return (LIBOS_ERR_BAD_PA, empty)
     }
-    if !is_aligned(ring_bytes, 4096u64) || !is_aligned(log_each_bytes, 4096u64) {
+    if !is_aligned(ring_bytes, LIBOS_MEMORY_REGION_RADIX_PAGE_SIZE)
+        || !is_aligned(log_each_bytes, LIBOS_MEMORY_REGION_RADIX_PAGE_SIZE)
+    {
         return (LIBOS_ERR_BAD_SIZE, empty)
     }
 
@@ -246,13 +303,16 @@ priv fn libos_validate_init_args(args: GspInitArgs) -> i32 {
     if args.cmdq_pa == 0u64 || args.msgq_pa == 0u64 || args.log_init_pa == 0u64 {
         return LIBOS_ERR_BAD_PA
     }
-    if args.cmdq_size < 4096u64 || args.msgq_size < 4096u64 || args.log_size < 4096u64 {
+    if args.cmdq_size < LIBOS_MEMORY_REGION_RADIX_PAGE_SIZE
+        || args.msgq_size < LIBOS_MEMORY_REGION_RADIX_PAGE_SIZE
+        || args.log_size < LIBOS_MEMORY_REGION_RADIX_PAGE_SIZE
+    {
         return LIBOS_ERR_BAD_SIZE
     }
     let i: u32 = 0u32
     while i < args.num_regions {
         let r = args.regions[i.to_u64()]
-        if r.kind == LIBOS_MEM_NONE || r.pa == 0u64 || r.size == 0u64 {
+        if r.kind == LIBOS_MEM_NONE || r.loc == LIBOS_LOC_NONE || r.pa == 0u64 || r.size == 0u64 {
             return LIBOS_ERR_BAD_REGIONS
         }
         let (ok, _end) = checked_add_u64(r.pa, r.size)

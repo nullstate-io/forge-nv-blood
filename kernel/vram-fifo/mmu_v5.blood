@@ -1,83 +1,139 @@
 namespace forge_nv_vram_fifo
 
-// Clean-room 5-level Blackwell GMMU virtual address splitter and PDE/PTE packers.
-// IMPORTANT: Exact GB202 Blackwell hardware PDE/PTE bit positions and 56-bit
-// level split have NOT been verified against live silicon page tables or
-// open-gpu-kernel-modules headers in this module; every such bit assignment is
-// explicitly tagged `guess:` below.
+// Clean-room 5-level Blackwell (GB202) GMMU v3 virtual address splitter and
+// PDE/DUAL_PDE/PTE packers verified verbatim against open-gpu-kernel-modules
+// 620.70.10:
+//   - src/common/inc/swref/published/blackwell/gb202/dev_mmu.h (PTE kinds)
+//   - nvidia-uvm/hwref/hopper/gh100/dev_mmu.h (NV_MMU_VER3_*, identical to gr100)
+//   - src/nvidia/src/kernel/gpu/mmu/arch/hopper/kern_gmmu_fmt_gh10x.c (57-bit split)
+//   - src/nvidia/src/kernel/gpu/mmu/arch/blackwell/kern_gmmu_fmt_gb10x.c (256G leaf)
 
 pub const MMU_OK: i32 = 0i32
 pub const MMU_ERR_EINVAL: i32 = -22i32
 
-// VA width modes
+// VA width modes (GB202 hardware uses 57-bit 5-level GMMU v3 root).
 pub const VA_MODE_47: u32 = 0u32
-pub const VA_MODE_56: u32 = 1u32
+pub const VA_MODE_57: u32 = 1u32
 
-// Page kind tags
+// Page size tags (kern_gmmu_fmt_gh10x.c + kern_gmmu_fmt_gb10x.c).
 pub const PAGE_KIND_4K: u32 = 0u32
 pub const PAGE_KIND_64K: u32 = 1u32
 pub const PAGE_KIND_2M: u32 = 2u32
 pub const PAGE_KIND_512M: u32 = 3u32
+pub const PAGE_KIND_256G: u32 = 4u32
 
-// Aperture encodings (guess: exact Blackwell aperture bit values)
-pub const APERTURE_INVALID: u32 = 0u32
-pub const APERTURE_VRAM: u32 = 1u32
-pub const APERTURE_SYSMEM_COH: u32 = 2u32
-pub const APERTURE_SYSMEM_NCOH: u32 = 3u32
+// GB202 hardware PTE memory kinds (gb202/dev_mmu.h, NV_MMU_PTE_KIND_*).
+pub const MMU_PTE_KIND_PITCH: u32 = 0x0u32
+pub const MMU_PTE_KIND_Z16: u32 = 0x1u32
+pub const MMU_PTE_KIND_S8: u32 = 0x2u32
+pub const MMU_PTE_KIND_S8Z24: u32 = 0x3u32
+pub const MMU_PTE_KIND_ZF32_X24S8: u32 = 0x4u32
+pub const MMU_PTE_KIND_Z24S8: u32 = 0x5u32
+pub const MMU_PTE_KIND_GENERIC_MEMORY: u32 = 0x6u32
+pub const MMU_PTE_KIND_INVALID: u32 = 0x7u32
+pub const MMU_PTE_KIND_GENERIC_MEMORY_COMPRESSIBLE: u32 = 0x8u32
+pub const MMU_PTE_KIND_GENERIC_MEMORY_COMPRESSIBLE_DISABLE_PLC: u32 = 0x9u32
+pub const MMU_PTE_KIND_S8_COMPRESSIBLE_DISABLE_PLC: u32 = 0xAu32
+pub const MMU_PTE_KIND_Z16_COMPRESSIBLE_DISABLE_PLC: u32 = 0xBu32
+pub const MMU_PTE_KIND_S8Z24_COMPRESSIBLE_DISABLE_PLC: u32 = 0xCu32
+pub const MMU_PTE_KIND_ZF32_X24S8_COMPRESSIBLE_DISABLE_PLC: u32 = 0xDu32
+pub const MMU_PTE_KIND_Z24S8_COMPRESSIBLE_DISABLE_PLC: u32 = 0xEu32
+pub const MMU_PTE_KIND_SMSKED_MESSAGE: u32 = 0xFu32
 
-// Cache policy encodings (guess: Blackwell GMMU cache policy bits)
-pub const CACHE_WB: u32 = 0u32
-pub const CACHE_WC: u32 = 1u32
-pub const CACHE_UC: u32 = 2u32
-pub const CACHE_BYPASS: u32 = 3u32
+// NV_MMU_VER3_PTE_APERTURE encodings (bits 2:1).
+pub const PTE_APERTURE_VRAM: u32 = 0u32
+pub const PTE_APERTURE_PEER: u32 = 1u32
+pub const PTE_APERTURE_SYSMEM_COH: u32 = 2u32
+pub const PTE_APERTURE_SYSMEM_NCOH: u32 = 3u32
 
-// Flag bit layout passed to forge_nv_mmu_pack_pte(phys, page_kind, flags, out):
-//   bit  0     = valid
-//   bits [2:1] = aperture (0..3)
-//   bit  3     = volatile
-//   bit  4     = read_only
-//   bit  5     = privilege
-//   bits [7:6] = cache_policy (0..3)
+// NV_MMU_VER3_PDE_APERTURE / DUAL_PDE_APERTURE_* encodings (bits 2:1 / 66:65).
+pub const PDE_APERTURE_INVALID: u32 = 0u32
+pub const PDE_APERTURE_VRAM: u32 = 1u32
+pub const PDE_APERTURE_SYSMEM_COH: u32 = 2u32
+pub const PDE_APERTURE_SYSMEM_NCOH: u32 = 3u32
+
+// NV_MMU_VER3_PDE_PCF encodings (bits 5:3, valid values 0..3).
+pub const PDE_PCF_VALID_CACHED_ATS_ALLOWED: u32 = 0u32
+pub const PDE_PCF_VALID_UNCACHED_ATS_ALLOWED: u32 = 1u32
+pub const PDE_PCF_VALID_CACHED_ATS_NOT_ALLOWED: u32 = 2u32
+pub const PDE_PCF_VALID_UNCACHED_ATS_NOT_ALLOWED: u32 = 3u32
+
+// NV_MMU_VER3_PTE_PCF encodings when VALID == 0 (bits 7:3).
+pub const PTE_PCF_INVALID: u32 = 0x00u32
+pub const PTE_PCF_SPARSE: u32 = 0x01u32
+pub const PTE_PCF_MAPPING_NOWHERE: u32 = 0x02u32
+pub const PTE_PCF_NO_VALID_4KB_PAGE: u32 = 0x03u32
+
+// NV_MMU_VER3_PTE_PCF bit masks when VALID == 1 (5-bit field in raw bits [7:3]).
+// Verified against all 32 defines 0x00..0x1F in gh100/gr100 dev_mmu.h:
+//   PCF[0] = UNCACHED (1) / CACHED (0)
+//   PCF[1] = PRIVILEGE (1) / REGULAR (0)
+//   PCF[2] = RO (1) / RW (0)
+//   PCF[3] = NO_ATOMIC (1) / ATOMIC (0)
+//   PCF[4] = ACD (1) / ACE (0)
+pub const PTE_PCF_UNCACHED_BIT: u32 = 0x01u32
+pub const PTE_PCF_PRIVILEGE_BIT: u32 = 0x02u32
+pub const PTE_PCF_RO_BIT: u32 = 0x04u32
+pub const PTE_PCF_NO_ATOMIC_BIT: u32 = 0x08u32
+pub const PTE_PCF_ACD_BIT: u32 = 0x10u32
+pub const PTE_PCF_MAX: u32 = 0x1Fu32
+
+// NV_MMU_VER3_PTE (8 bytes) exact bit positions.
+//   [0:0]   = VALID
+//   [2:1]   = APERTURE
+//   [7:3]   = PCF (5 bits)
+//   [11:8]  = KIND (4 bits, NV_MMU_PTE_KIND_*)
+//   [51:12] = ADDRESS (40-bit PFN, shift 12 => 52-bit PA)
+//   [60:52] = reserved (0)
+//   [63:61] = PEER_ID (3 bits, 0..7)
 pub const PTE_BIT_VALID: u64 = 1u64 << 0u64
 pub const PTE_SHIFT_APERTURE: u64 = 1u64
 pub const PTE_MASK_APERTURE: u64 = 0x3u64
-pub const PTE_BIT_VOLATILE: u64 = 1u64 << 3u64
-pub const PTE_BIT_READ_ONLY: u64 = 1u64 << 4u64
-pub const PTE_BIT_PRIVILEGE: u64 = 1u64 << 5u64
-pub const PTE_SHIFT_CACHE: u64 = 6u64
-pub const PTE_MASK_CACHE: u64 = 0x3u64
-pub const PTE_SHIFT_PAGE_KIND: u64 = 8u64
-pub const PTE_MASK_PAGE_KIND: u64 = 0x3u64
+pub const PTE_SHIFT_PCF: u64 = 3u64
+pub const PTE_MASK_PCF: u64 = 0x1Fu64
+pub const PTE_SHIFT_KIND: u64 = 8u64
+pub const PTE_MASK_KIND: u64 = 0xFu64
 pub const PTE_SHIFT_PFN: u64 = 12u64
-pub const PTE_MASK_PFN: u64 = 0x00FF_FFFF_FFFFu64 // 40-bit PFN => 52-bit PA
+pub const PTE_MASK_PFN: u64 = 0x00FF_FFFF_FFFFu64
+pub const PTE_SHIFT_PEER_ID: u64 = 61u64
+pub const PTE_MASK_PEER_ID: u64 = 0x7u64
 
-// PDE bit layout (guess: Blackwell 5-level directory entry layout)
-//   bit  0      = valid
-//   bits [2:1]  = aperture (0..3)
-//   bit  3      = volatile
-//   bit  4      = is_huge_leaf
-//   bits [7:5]  = level (0=PD0, 1=PD1, 2=PD2, 3=PD3, 4=PDB)
-//   bit  8      = privilege
-//   bits [51:12]= next_tbl_pfn (40-bit PFN, 4 KiB aligned)
-pub const PDE_BIT_VALID: u64 = 1u64 << 0u64
+// NV_MMU_VER3_PDE (8 bytes) exact bit positions.
+//   [0:0]   = IS_PTE / VALID (0 = directory pointer, 1 = huge leaf PTE)
+//   [2:1]   = APERTURE (0=invalid, 1=vidmem, 2=sysmem_coh, 3=sysmem_ncoh)
+//   [5:3]   = PCF (3 bits, valid 0..3)
+//   [11:6]  = reserved (0)
+//   [51:12] = ADDRESS (40-bit PFN, shift 12, 4 KiB aligned)
+//   [63:52] = reserved (0)
+pub const PDE_BIT_IS_PTE: u64 = 1u64 << 0u64
 pub const PDE_SHIFT_APERTURE: u64 = 1u64
 pub const PDE_MASK_APERTURE: u64 = 0x3u64
-pub const PDE_BIT_VOLATILE: u64 = 1u64 << 3u64
-pub const PDE_BIT_HUGE_LEAF: u64 = 1u64 << 4u64
-pub const PDE_SHIFT_LEVEL: u64 = 5u64
-pub const PDE_MASK_LEVEL: u64 = 0x7u64
-pub const PDE_BIT_PRIVILEGE: u64 = 1u64 << 8u64
+pub const PDE_SHIFT_PCF: u64 = 3u64
+pub const PDE_MASK_PCF: u64 = 0x7u64
 pub const PDE_SHIFT_PFN: u64 = 12u64
 pub const PDE_MASK_PFN: u64 = 0x00FF_FFFF_FFFFu64
 
+// NV_MMU_VER3_DUAL_PDE (16 bytes, PD0 level) exact bit positions.
+//   lo[0:0]   = IS_PTE / VALID (0 = dual PDE)
+//   lo[2:1]   = APERTURE_BIG
+//   lo[5:3]   = PCF_BIG (0..3)
+//   lo[51:8]  = ADDRESS_BIG (44 bits, shift 8, 256-byte aligned)
+//   hi[2:1]   = APERTURE_SMALL (entry bits 66:65)
+//   hi[5:3]   = PCF_SMALL (entry bits 69:67, 0..3)
+//   hi[51:12] = ADDRESS_SMALL (entry bits 115:76, 40 bits, shift 12, 4 KiB aligned)
+pub const DUAL_PDE_BIG_SHIFT: u64 = 8u64
+pub const DUAL_PDE_BIG_MASK: u64 = 0x0FFF_FFFF_FFFFu64
+pub const DUAL_PDE_SMALL_SHIFT: u64 = 12u64
+pub const DUAL_PDE_SMALL_MASK: u64 = 0x00FF_FFFF_FFFFu64
+
 pub const MMU_MAX_PA_EXCLUSIVE: u64 = 1u64 << 52u64
 pub const MMU_VA47_LIMIT: u64 = 1u64 << 47u64
-pub const MMU_VA56_LIMIT: u64 = 1u64 << 56u64
+pub const MMU_VA57_LIMIT: u64 = 1u64 << 57u64
 
 @derive(Copy, Eq)
 pub enum VaMode {
     Va47,
-    Va56,
+    Va57,
 }
 
 @derive(Copy, Eq)
@@ -86,35 +142,20 @@ pub enum PageKind {
     Page64K,
     Page2M,
     Page512M,
-}
-
-@derive(Copy, Eq)
-pub enum Aperture {
-    Invalid,
-    Vram,
-    SysMemCoherent,
-    SysMemNonCoherent,
-}
-
-@derive(Copy, Eq)
-pub enum CachePolicy {
-    WriteBack,
-    WriteCombine,
-    Uncached,
-    Bypass,
+    Page256G,
 }
 
 @repr(C)
 @derive(Copy, Eq)
 pub struct VaSplit {
-    pub pdb: u32,
+    pub pd4: u32,
     pub pd3: u32,
     pub pd2: u32,
     pub pd1: u32,
     pub pd0: u32,
+    pub pt: u32,
     pub page_kind: u32,
     pub va_mode: u32,
-    pub _pad: u32,
     pub page_offset: u64,
 }
 
@@ -130,12 +171,10 @@ pub struct GmmuPteFields {
     pub phys_addr: u64,
     pub valid: u32,
     pub aperture: u32,
-    pub vol: u32,
-    pub read_only: u32,
-    pub privilege: u32,
-    pub cache_policy: u32,
-    pub page_kind: u32,
-    pub _pad: u32,
+    pub pcf: u32,
+    pub kind: u32,
+    pub peer_id: u32,
+    pub page_size_tag: u32,
 }
 
 @repr(C)
@@ -148,12 +187,30 @@ pub struct GmmuPde {
 @derive(Copy, Eq)
 pub struct GmmuPdeFields {
     pub next_phys_addr: u64,
-    pub valid: u32,
+    pub is_pte: u32,
     pub aperture: u32,
-    pub vol: u32,
-    pub is_huge_leaf: u32,
-    pub level: u32,
-    pub privilege: u32,
+    pub pcf: u32,
+    pub _pad: u32,
+}
+
+@repr(C)
+@derive(Copy, Eq)
+pub struct GmmuDualPde {
+    pub lo: u64,
+    pub hi: u64,
+}
+
+@repr(C)
+@derive(Copy, Eq)
+pub struct GmmuDualPdeFields {
+    pub big_phys_addr: u64,
+    pub small_phys_addr: u64,
+    pub is_pte: u32,
+    pub aperture_big: u32,
+    pub pcf_big: u32,
+    pub aperture_small: u32,
+    pub pcf_small: u32,
+    pub _pad: u32,
 }
 
 pub fn page_kind_size_bytes(kind_tag: u32) -> u64 {
@@ -161,172 +218,153 @@ pub fn page_kind_size_bytes(kind_tag: u32) -> u64 {
     else if kind_tag == PAGE_KIND_64K { 65536u64 }
     else if kind_tag == PAGE_KIND_2M { 2097152u64 }
     else if kind_tag == PAGE_KIND_512M { 536870912u64 }
+    else if kind_tag == PAGE_KIND_256G { 274877906944u64 }
     else { 0u64 }
 }
 
-priv fn page_kind_tag(k: PageKind) -> u32 {
-    match k {
-        .Page4K => PAGE_KIND_4K,
-        .Page64K => PAGE_KIND_64K,
-        .Page2M => PAGE_KIND_2M,
-        .Page512M => PAGE_KIND_512M,
-    }
+priv fn mmu_make_pte_pcf(uncached: u32, privilege: u32, read_only: u32, no_atomic: u32, acd: u32) -> u32 {
+    let p: u32 = 0u32
+    if uncached != 0u32 { p = p | PTE_PCF_UNCACHED_BIT }
+    if privilege != 0u32 { p = p | PTE_PCF_PRIVILEGE_BIT }
+    if read_only != 0u32 { p = p | PTE_PCF_RO_BIT }
+    if no_atomic != 0u32 { p = p | PTE_PCF_NO_ATOMIC_BIT }
+    if acd != 0u32 { p = p | PTE_PCF_ACD_BIT }
+    p
 }
 
-priv fn va_mode_tag(m: VaMode) -> u32 {
-    match m {
-        .Va47 => VA_MODE_47,
-        .Va56 => VA_MODE_56,
-    }
-}
-
-priv fn aperture_tag(a: Aperture) -> u32 {
-    match a {
-        .Invalid => APERTURE_INVALID,
-        .Vram => APERTURE_VRAM,
-        .SysMemCoherent => APERTURE_SYSMEM_COH,
-        .SysMemNonCoherent => APERTURE_SYSMEM_NCOH,
-    }
-}
-
-priv fn cache_policy_tag(c: CachePolicy) -> u32 {
-    match c {
-        .WriteBack => CACHE_WB,
-        .WriteCombine => CACHE_WC,
-        .Uncached => CACHE_UC,
-        .Bypass => CACHE_BYPASS,
-    }
-}
-
-// 5-level Blackwell VA split:
-//   guess: 56-bit mode uses 8-9-9-9-9-12 split for 4K pages:
-//     PDB = VA[55:48] (8 bits, 256 entries)
-//     PD3 = VA[47:39] (9 bits, 512 entries)
-//     PD2 = VA[38:30] (9 bits, 512 entries)
-//     PD1 = VA[29:21] (9 bits, 512 entries)
-//     PD0 = VA[20:12] (9 bits, 512 entries; or VA[20:16] 5 bits for 64K)
-//     OFF = VA[11:0]  (4K), VA[15:0] (64K), VA[20:0] (2M), VA[28:0] (512M)
-//   guess: 47-bit mode sets PDB = 0 and masks PD3 to VA[46:39] (8 bits).
-//   guess: For 512 MiB huge pages (2^29), PD1 retains VA[29] (half-GiB selector) and PD0 = 0.
+// 5-level Blackwell GMMU v3 VA split (kern_gmmu_fmt_gh10x.c + kern_gmmu_fmt_gb10x.c):
+//   PD4      = VA[56:56] (1 bit,  2 entries,   8-byte NV_MMU_VER3_PDE)
+//   PD3      = VA[55:47] (9 bits, 512 entries, 8-byte NV_MMU_VER3_PDE)
+//   PD2      = VA[46:38] (9 bits, 512 entries, 8-byte NV_MMU_VER3_PDE or 256G leaf)
+//   PD1      = VA[37:29] (9 bits, 512 entries, 8-byte NV_MMU_VER3_PDE or 512M leaf)
+//   PD0      = VA[28:21] (8 bits, 256 entries, 16-byte NV_MMU_VER3_DUAL_PDE or 2M leaf)
+//   PT_BIG   = VA[20:16] (5 bits, 32 entries,  64 KiB page)
+//   PT_SMALL = VA[20:12] (9 bits, 512 entries, 4 KiB page)
+//   VA_MODE_47 bounds va < 2^47 (so PD4 = 0, PD3 = 0, PD2 = VA[46:38]).
 pub fn mmu_split_va(va: u64, mode_tag: u32, kind_tag: u32, mut out: VaSplit) -> i32 {
-    if mode_tag != VA_MODE_47 && mode_tag != VA_MODE_56 {
+    if mode_tag != VA_MODE_47 && mode_tag != VA_MODE_57 {
         return MMU_ERR_EINVAL
     }
-    if kind_tag > PAGE_KIND_512M {
+    if kind_tag > PAGE_KIND_256G {
         return MMU_ERR_EINVAL
     }
     if mode_tag == VA_MODE_47 && va >= MMU_VA47_LIMIT {
         return MMU_ERR_EINVAL
     }
-    if mode_tag == VA_MODE_56 && va >= MMU_VA56_LIMIT {
+    if mode_tag == VA_MODE_57 && va >= MMU_VA57_LIMIT {
         return MMU_ERR_EINVAL
     }
 
-    let pdb: u32 = if mode_tag == VA_MODE_56 {
-        ((va >> 48u64) & 0xFFu64).to_u32()
+    let pd4: u32 = if mode_tag == VA_MODE_57 {
+        ((va >> 56u64) & 0x1u64).to_u32()
     } else {
         0u32
     }
-    let pd3: u32 = if mode_tag == VA_MODE_56 {
-        ((va >> 39u64) & 0x1FFu64).to_u32()
+    let pd3: u32 = if mode_tag == VA_MODE_57 {
+        ((va >> 47u64) & 0x1FFu64).to_u32()
     } else {
-        ((va >> 39u64) & 0xFFu64).to_u32()
+        0u32
     }
-    let pd2: u32 = ((va >> 30u64) & 0x1FFu64).to_u32()
+    let pd2: u32 = ((va >> 38u64) & 0x1FFu64).to_u32()
 
     let pd1: u32 = 0u32
     let pd0: u32 = 0u32
+    let pt: u32 = 0u32
     let off: u64 = 0u64
 
     if kind_tag == PAGE_KIND_4K {
-        pd1 = ((va >> 21u64) & 0x1FFu64).to_u32()
-        pd0 = ((va >> 12u64) & 0x1FFu64).to_u32()
+        pd1 = ((va >> 29u64) & 0x1FFu64).to_u32()
+        pd0 = ((va >> 21u64) & 0xFFu64).to_u32()
+        pt = ((va >> 12u64) & 0x1FFu64).to_u32()
         off = va & 0xFFFu64
     } else if kind_tag == PAGE_KIND_64K {
-        pd1 = ((va >> 21u64) & 0x1FFu64).to_u32()
-        pd0 = ((va >> 16u64) & 0x1Fu64).to_u32()
+        pd1 = ((va >> 29u64) & 0x1FFu64).to_u32()
+        pd0 = ((va >> 21u64) & 0xFFu64).to_u32()
+        pt = ((va >> 16u64) & 0x1Fu64).to_u32()
         off = va & 0xFFFFu64
     } else if kind_tag == PAGE_KIND_2M {
-        pd1 = ((va >> 21u64) & 0x1FFu64).to_u32()
-        pd0 = 0u32
+        pd1 = ((va >> 29u64) & 0x1FFu64).to_u32()
+        pd0 = ((va >> 21u64) & 0xFFu64).to_u32()
         off = va & 0x1F_FFFFu64
-    } else {
-        // PAGE_KIND_512M: guess: 1-bit selector within 1 GiB PD2 entry
-        pd1 = ((va >> 29u64) & 0x1u64).to_u32()
-        pd0 = 0u32
+    } else if kind_tag == PAGE_KIND_512M {
+        pd1 = ((va >> 29u64) & 0x1FFu64).to_u32()
         off = va & 0x1FFF_FFFFu64
+    } else {
+        // PAGE_KIND_256G leaf in PD2 (kern_gmmu_fmt_gb10x.c).
+        off = va & 0x3F_FFFF_FFFFu64
     }
 
     out = VaSplit {
-        pdb,
+        pd4,
         pd3,
         pd2,
         pd1,
         pd0,
+        pt,
         page_kind: kind_tag,
         va_mode: mode_tag,
-        _pad: 0u32,
         page_offset: off,
     }
     MMU_OK
 }
 
-// Reconstruct virtual address from VaSplit to verify lossless splitting.
+// Reconstruct virtual address from VaSplit to prove lossless splitting.
 priv fn mmu_join_va(s: VaSplit) -> u64 {
-    let base = (s.pdb.to_u64() << 48u64)
-        | (s.pd3.to_u64() << 39u64)
-        | (s.pd2.to_u64() << 30u64)
+    let base = (s.pd4.to_u64() << 56u64)
+        | (s.pd3.to_u64() << 47u64)
+        | (s.pd2.to_u64() << 38u64)
     if s.page_kind == PAGE_KIND_4K {
-        base | (s.pd1.to_u64() << 21u64) | (s.pd0.to_u64() << 12u64) | s.page_offset
+        base | (s.pd1.to_u64() << 29u64) | (s.pd0.to_u64() << 21u64) | (s.pt.to_u64() << 12u64) | s.page_offset
     } else if s.page_kind == PAGE_KIND_64K {
-        base | (s.pd1.to_u64() << 21u64) | (s.pd0.to_u64() << 16u64) | s.page_offset
+        base | (s.pd1.to_u64() << 29u64) | (s.pd0.to_u64() << 21u64) | (s.pt.to_u64() << 16u64) | s.page_offset
     } else if s.page_kind == PAGE_KIND_2M {
-        base | (s.pd1.to_u64() << 21u64) | s.page_offset
-    } else {
+        base | (s.pd1.to_u64() << 29u64) | (s.pd0.to_u64() << 21u64) | s.page_offset
+    } else if s.page_kind == PAGE_KIND_512M {
         base | (s.pd1.to_u64() << 29u64) | s.page_offset
+    } else {
+        base | s.page_offset
     }
 }
 
-// Pack a Blackwell GMMU PTE descriptor (guess: exact hardware bit layout).
+// Pack an exact NV_MMU_VER3_PTE descriptor (8 bytes).
 pub fn mmu_pack_pte_fields(f: GmmuPteFields, mut out: GmmuPte) -> i32 {
-    let page_sz = page_kind_size_bytes(f.page_kind)
-    if page_sz == 0u64 {
-        return MMU_ERR_EINVAL
-    }
-    if f.phys_addr >= MMU_MAX_PA_EXCLUSIVE {
-        return MMU_ERR_EINVAL
-    }
-    if (f.phys_addr & (page_sz - 1u64)) != 0u64 {
-        return MMU_ERR_EINVAL
-    }
-    if f.aperture > APERTURE_SYSMEM_NCOH || f.cache_policy > CACHE_BYPASS {
-        return MMU_ERR_EINVAL
-    }
+    let page_sz = page_kind_size_bytes(f.page_size_tag)
+    if page_sz == 0u64 { return MMU_ERR_EINVAL }
+    if f.phys_addr >= MMU_MAX_PA_EXCLUSIVE { return MMU_ERR_EINVAL }
+    if (f.phys_addr & (page_sz - 1u64)) != 0u64 { return MMU_ERR_EINVAL }
+    if f.valid > 1u32 { return MMU_ERR_EINVAL }
+    if f.aperture > PTE_APERTURE_SYSMEM_NCOH { return MMU_ERR_EINVAL }
+    if f.pcf > PTE_PCF_MAX { return MMU_ERR_EINVAL }
+    if f.kind > MMU_PTE_KIND_SMSKED_MESSAGE { return MMU_ERR_EINVAL }
+    if f.peer_id > 7u32 { return MMU_ERR_EINVAL }
+
     let raw: u64 = 0u64
     if f.valid != 0u32 { raw = raw | PTE_BIT_VALID }
     raw = raw | ((f.aperture.to_u64() & PTE_MASK_APERTURE) << PTE_SHIFT_APERTURE)
-    if f.vol != 0u32 { raw = raw | PTE_BIT_VOLATILE }
-    if f.read_only != 0u32 { raw = raw | PTE_BIT_READ_ONLY }
-    if f.privilege != 0u32 { raw = raw | PTE_BIT_PRIVILEGE }
-    raw = raw | ((f.cache_policy.to_u64() & PTE_MASK_CACHE) << PTE_SHIFT_CACHE)
-    raw = raw | ((f.page_kind.to_u64() & PTE_MASK_PAGE_KIND) << PTE_SHIFT_PAGE_KIND)
+    raw = raw | ((f.pcf.to_u64() & PTE_MASK_PCF) << PTE_SHIFT_PCF)
+    raw = raw | ((f.kind.to_u64() & PTE_MASK_KIND) << PTE_SHIFT_KIND)
     let pfn = (f.phys_addr >> PTE_SHIFT_PFN) & PTE_MASK_PFN
     raw = raw | (pfn << PTE_SHIFT_PFN)
+    raw = raw | ((f.peer_id.to_u64() & PTE_MASK_PEER_ID) << PTE_SHIFT_PEER_ID)
     out = GmmuPte { raw }
     MMU_OK
 }
 
-pub fn mmu_pack_pte_flags(phys_addr: u64, page_kind_tag_in: u32, flags: u32, mut out: GmmuPte) -> i32 {
+// C ABI convenience packer: flags encodes exact NV_MMU_VER3_PTE[7:0]:
+//   bit  0     = VALID
+//   bits [2:1] = APERTURE (0=VRAM, 1=PEER, 2=SYSMEM_COH, 3=SYSMEM_NCOH)
+//   bits [7:3] = PCF (5-bit NV_MMU_VER3_PTE_PCF)
+//   bits [10:8]= PEER_ID (0..7)
+// hw_kind encodes exact 4-bit gb202/dev_mmu.h NV_MMU_PTE_KIND_* (0x0..0xF).
+pub fn mmu_pack_pte_flags(phys_addr: u64, hw_kind: u32, flags: u32, mut out: GmmuPte) -> i32 {
     let f = GmmuPteFields {
         phys_addr,
         valid: flags & 1u32,
         aperture: (flags >> 1u32) & 0x3u32,
-        vol: (flags >> 3u32) & 1u32,
-        read_only: (flags >> 4u32) & 1u32,
-        privilege: (flags >> 5u32) & 1u32,
-        cache_policy: (flags >> 6u32) & 0x3u32,
-        page_kind: page_kind_tag_in,
-        _pad: 0u32,
+        pcf: (flags >> 3u32) & 0x1Fu32,
+        kind: hw_kind,
+        peer_id: (flags >> 8u32) & 0x7u32,
+        page_size_tag: PAGE_KIND_4K,
     }
     mmu_pack_pte_fields(f, mut out)
 }
@@ -337,33 +375,25 @@ priv fn mmu_unpack_pte(pte: GmmuPte) -> GmmuPteFields {
         phys_addr: ((r >> PTE_SHIFT_PFN) & PTE_MASK_PFN) << PTE_SHIFT_PFN,
         valid: (r & PTE_BIT_VALID).to_u32(),
         aperture: ((r >> PTE_SHIFT_APERTURE) & PTE_MASK_APERTURE).to_u32(),
-        vol: ((r >> 3u64) & 1u64).to_u32(),
-        read_only: ((r >> 4u64) & 1u64).to_u32(),
-        privilege: ((r >> 5u64) & 1u64).to_u32(),
-        cache_policy: ((r >> PTE_SHIFT_CACHE) & PTE_MASK_CACHE).to_u32(),
-        page_kind: ((r >> PTE_SHIFT_PAGE_KIND) & PTE_MASK_PAGE_KIND).to_u32(),
-        _pad: 0u32,
+        pcf: ((r >> PTE_SHIFT_PCF) & PTE_MASK_PCF).to_u32(),
+        kind: ((r >> PTE_SHIFT_KIND) & PTE_MASK_KIND).to_u32(),
+        peer_id: ((r >> PTE_SHIFT_PEER_ID) & PTE_MASK_PEER_ID).to_u32(),
+        page_size_tag: PAGE_KIND_4K,
     }
 }
 
-// Pack a Blackwell GMMU PDE descriptor (guess: exact hardware bit layout).
+// Pack an exact NV_MMU_VER3_PDE descriptor (8 bytes).
 priv fn mmu_pack_pde(f: GmmuPdeFields, mut out: GmmuPde) -> i32 {
-    if f.next_phys_addr >= MMU_MAX_PA_EXCLUSIVE {
-        return MMU_ERR_EINVAL
-    }
-    if (f.next_phys_addr & 0xFFFu64) != 0u64 {
-        return MMU_ERR_EINVAL
-    }
-    if f.aperture > APERTURE_SYSMEM_NCOH || f.level > 4u32 {
-        return MMU_ERR_EINVAL
-    }
+    if f.next_phys_addr >= MMU_MAX_PA_EXCLUSIVE { return MMU_ERR_EINVAL }
+    if (f.next_phys_addr & 0xFFFu64) != 0u64 { return MMU_ERR_EINVAL }
+    if f.is_pte > 1u32 { return MMU_ERR_EINVAL }
+    if f.aperture > PDE_APERTURE_SYSMEM_NCOH { return MMU_ERR_EINVAL }
+    if f.pcf > PDE_PCF_VALID_UNCACHED_ATS_NOT_ALLOWED { return MMU_ERR_EINVAL }
+
     let raw: u64 = 0u64
-    if f.valid != 0u32 { raw = raw | PDE_BIT_VALID }
+    if f.is_pte != 0u32 { raw = raw | PDE_BIT_IS_PTE }
     raw = raw | ((f.aperture.to_u64() & PDE_MASK_APERTURE) << PDE_SHIFT_APERTURE)
-    if f.vol != 0u32 { raw = raw | PDE_BIT_VOLATILE }
-    if f.is_huge_leaf != 0u32 { raw = raw | PDE_BIT_HUGE_LEAF }
-    raw = raw | ((f.level.to_u64() & PDE_MASK_LEVEL) << PDE_SHIFT_LEVEL)
-    if f.privilege != 0u32 { raw = raw | PDE_BIT_PRIVILEGE }
+    raw = raw | ((f.pcf.to_u64() & PDE_MASK_PCF) << PDE_SHIFT_PCF)
     let pfn = (f.next_phys_addr >> PDE_SHIFT_PFN) & PDE_MASK_PFN
     raw = raw | (pfn << PDE_SHIFT_PFN)
     out = GmmuPde { raw }
@@ -374,11 +404,49 @@ priv fn mmu_unpack_pde(pde: GmmuPde) -> GmmuPdeFields {
     let r = pde.raw
     GmmuPdeFields {
         next_phys_addr: ((r >> PDE_SHIFT_PFN) & PDE_MASK_PFN) << PDE_SHIFT_PFN,
-        valid: (r & PDE_BIT_VALID).to_u32(),
+        is_pte: (r & PDE_BIT_IS_PTE).to_u32(),
         aperture: ((r >> PDE_SHIFT_APERTURE) & PDE_MASK_APERTURE).to_u32(),
-        vol: ((r >> 3u64) & 1u64).to_u32(),
-        is_huge_leaf: ((r >> 4u64) & 1u64).to_u32(),
-        level: ((r >> PDE_SHIFT_LEVEL) & PDE_MASK_LEVEL).to_u32(),
-        privilege: ((r >> 8u64) & 1u64).to_u32(),
+        pcf: ((r >> PDE_SHIFT_PCF) & PDE_MASK_PCF).to_u32(),
+        _pad: 0u32,
+    }
+}
+
+// Pack an exact NV_MMU_VER3_DUAL_PDE descriptor (16 bytes, PD0 level).
+priv fn mmu_pack_dual_pde(f: GmmuDualPdeFields, mut out: GmmuDualPde) -> i32 {
+    if f.big_phys_addr >= MMU_MAX_PA_EXCLUSIVE { return MMU_ERR_EINVAL }
+    if (f.big_phys_addr & 0xFFu64) != 0u64 { return MMU_ERR_EINVAL }
+    if f.small_phys_addr >= MMU_MAX_PA_EXCLUSIVE { return MMU_ERR_EINVAL }
+    if (f.small_phys_addr & 0xFFFu64) != 0u64 { return MMU_ERR_EINVAL }
+    if f.is_pte > 1u32 { return MMU_ERR_EINVAL }
+    if f.aperture_big > PDE_APERTURE_SYSMEM_NCOH { return MMU_ERR_EINVAL }
+    if f.aperture_small > PDE_APERTURE_SYSMEM_NCOH { return MMU_ERR_EINVAL }
+    if f.pcf_big > PDE_PCF_VALID_UNCACHED_ATS_NOT_ALLOWED { return MMU_ERR_EINVAL }
+    if f.pcf_small > PDE_PCF_VALID_UNCACHED_ATS_NOT_ALLOWED { return MMU_ERR_EINVAL }
+
+    let lo: u64 = 0u64
+    if f.is_pte != 0u32 { lo = lo | PDE_BIT_IS_PTE }
+    lo = lo | ((f.aperture_big.to_u64() & PDE_MASK_APERTURE) << PDE_SHIFT_APERTURE)
+    lo = lo | ((f.pcf_big.to_u64() & PDE_MASK_PCF) << PDE_SHIFT_PCF)
+    lo = lo | (((f.big_phys_addr >> DUAL_PDE_BIG_SHIFT) & DUAL_PDE_BIG_MASK) << DUAL_PDE_BIG_SHIFT)
+
+    let hi: u64 = 0u64
+    hi = hi | ((f.aperture_small.to_u64() & PDE_MASK_APERTURE) << PDE_SHIFT_APERTURE)
+    hi = hi | ((f.pcf_small.to_u64() & PDE_MASK_PCF) << PDE_SHIFT_PCF)
+    hi = hi | (((f.small_phys_addr >> DUAL_PDE_SMALL_SHIFT) & DUAL_PDE_SMALL_MASK) << DUAL_PDE_SMALL_SHIFT)
+
+    out = GmmuDualPde { lo, hi }
+    MMU_OK
+}
+
+priv fn mmu_unpack_dual_pde(pde: GmmuDualPde) -> GmmuDualPdeFields {
+    GmmuDualPdeFields {
+        big_phys_addr: ((pde.lo >> DUAL_PDE_BIG_SHIFT) & DUAL_PDE_BIG_MASK) << DUAL_PDE_BIG_SHIFT,
+        small_phys_addr: ((pde.hi >> DUAL_PDE_SMALL_SHIFT) & DUAL_PDE_SMALL_MASK) << DUAL_PDE_SMALL_SHIFT,
+        is_pte: (pde.lo & PDE_BIT_IS_PTE).to_u32(),
+        aperture_big: ((pde.lo >> PDE_SHIFT_APERTURE) & PDE_MASK_APERTURE).to_u32(),
+        pcf_big: ((pde.lo >> PDE_SHIFT_PCF) & PDE_MASK_PCF).to_u32(),
+        aperture_small: ((pde.hi >> PDE_SHIFT_APERTURE) & PDE_MASK_APERTURE).to_u32(),
+        pcf_small: ((pde.hi >> PDE_SHIFT_PCF) & PDE_MASK_PCF).to_u32(),
+        _pad: 0u32,
     }
 }

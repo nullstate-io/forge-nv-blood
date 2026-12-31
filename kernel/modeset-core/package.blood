@@ -1,0 +1,15 @@
+Package {
+    name: "forge_nv_modeset_core"
+    version: "0.1.0"
+    src: "."
+    entry: "forge_nv_modeset_core.main"
+    caps: []
+    test_caps: []
+    ffi: Ffi { symbols: [
+        "forge_ms_core_validate_mode",
+        "forge_ms_core_set_hdr_vrr",
+        "forge_ms_core_record_commit",
+        "forge_ms_core_record_flip",
+        "forge_ms_core_snapshot",
+    ] }
+}

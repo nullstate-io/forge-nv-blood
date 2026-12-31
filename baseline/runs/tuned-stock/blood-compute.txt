@@ -27,11 +27,11 @@ Helios Ultra 0.1.0 — status
     [ok] qwen_edit_2511: /vault/comfyui/models/diffusion_models/qwen_image_edit_2511_fp8mixed.safetensors
     [ok] flux2_klein_9b: /vault/comfyui/models/diffusion_models/flux-2-klein-9b-fp8.safetensors
     [ok] flux2_klein_4b: /vault/comfyui/models/diffusion_models/flux-2-klein-4b-unsloth-int8-convrot.safetensors
-    [missing] flux3: /Users/nullstate/work/models/media/flux-3-image-klein
-    [missing] qwen21: /Users/nullstate/work/models/media/qwen-image-2.1-bf16
+    [missing] flux3: <user-home>/work/models/media/flux-3-image-klein
+    [missing] qwen21: <user-home>/work/models/media/qwen-image-2.1-bf16
     [ok] z_image_turbo: /vault/comfyui/models/diffusion_models/z_image_turbo_bf16.safetensors
     [ok] sdxl_base: /vault/comfyui/models/checkpoints/sd_xl_base_1.0.safetensors
-    [missing] image_video: /Users/nullstate/work/models/MiniMax-H3
+    [missing] image_video: <user-home>/work/models/MiniMax-H3
     [missing] video_animate: models/wan22-a14b-fp8.bpk
     [ok] wan22_vace: /vault/comfyui/models/diffusion_models/nullphase/wan2.2_fun_vace_high_noise_14B_fp8_scaled.safetensors
     [ok] wan22_ti2v_5b: /vault/comfyui/models/diffusion_models/wan2.2-ti2v-5b-unsloth-int8.safetensors

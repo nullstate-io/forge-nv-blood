@@ -19,6 +19,7 @@ Package {
             "fwrite",
             "fseek",
             "fclose",
+            "rename",
             "forge_ipc_*"
         ]
         linux: Link {

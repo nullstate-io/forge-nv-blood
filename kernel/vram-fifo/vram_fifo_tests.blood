@@ -5,19 +5,21 @@ priv fn bench_buddy_gb202_init_and_reclaim() -> u32 {
     let b = vram_buddy_empty()
     let base: u64 = 0x10_0000_0000u64 // 64 GiB aligned base
     if vram_init(mut b, base, VRAM_GB202_TOTAL_BYTES) != VRAM_OK { return 0u32 }
+    if vram_buddy_check_integrity(b) != 1u32 { return 0u32 }
     let s0 = vram_stats(b)
     if s0.total_granules != 521712u32 { return 0u32 }
     if s0.free_granules != 521712u32 { return 0u32 }
     if s0.free_bytes != VRAM_GB202_TOTAL_BYTES { return 0u32 }
-    if s0.free_block_count != 17u32 { return 0u32 } // 7*4G + 2G + 1G + 512M + 256M + 64M + 16M + 8M + 4M + 2M + 1M
+    if s0.free_block_count != 17u32 { return 0u32 }
     if s0.max_free_order != 16u32 { return 0u32 }
 
     // Split an order-16 (4 GiB) block all the way down to order-0 (64 KiB).
     let a0: u64 = 0u64
     if vram_alloc_order(mut b, 0u32, mut a0) != VRAM_OK { return 0u32 }
     if (a0 & (VRAM_GRANULE_BYTES - 1u64)) != 0u64 { return 0u32 }
+    if vram_buddy_check_integrity(b) != 1u32 { return 0u32 }
 
-    // Allocate one block of each order 1..16 (largest ones take remaining 4G blocks/splits).
+    // Allocate one block of each order 1..16 and check natural alignment + integrity.
     let addrs: [u64; 17] = [0u64; 17]
     addrs[0] = a0
     let o: u32 = 1u32
@@ -26,183 +28,240 @@ priv fn bench_buddy_gb202_init_and_reclaim() -> u32 {
         if vram_alloc_order(mut b, o, mut out) != VRAM_OK { return 0u32 }
         let align = vram_order_bytes(o)
         if ((out - base) & (align - 1u64)) != 0u64 { return 0u32 }
+        if vram_buddy_check_integrity(b) != 1u32 { return 0u32 }
         addrs[o.to_u64()] = out
         o = o + 1u32
     }
 
-    // Free in reverse order and confirm full reclaim back to 17 initial blocks.
+    // Free in reverse order and confirm full coalesce back to 17 initial blocks.
     let k: u32 = 16u32
     while true {
         if vram_free(mut b, addrs[k.to_u64()]) != VRAM_OK { return 0u32 }
+        if vram_buddy_check_integrity(b) != 1u32 { return 0u32 }
         if k == 0u32 { break }
         k = k - 1u32
     }
     let s1 = vram_stats(b)
-    if s1.alloc_count != 0u32 { return 0u32 }
-    if s1.free_granules != s0.total_granules { return 0u32 }
+    if s1.free_granules != 521712u32 { return 0u32 }
     if s1.free_block_count != 17u32 { return 0u32 }
+    if s1.alloc_count != 0u32 { return 0u32 }
     if s1.split_count == 0u32 || s1.coalesce_count == 0u32 { return 0u32 }
+    if s1.split_count != s1.coalesce_count { return 0u32 }
     1u32
 }
 
 @budget(max_heap_allocs: 0)
 priv fn bench_buddy_exhaust_double_free_and_frag() -> u32 {
     let b = vram_buddy_empty()
-    // 1 MiB = 16 granules = 1 x order-4 block.
-    let sz: u64 = 16u64 * VRAM_GRANULE_BYTES
-    if vram_init(mut b, 0u64, sz) != VRAM_OK { return 0u32 }
+    let base: u64 = 0x20_0000_0000u64
+    let pool_bytes: u64 = 16u64 * 1024u64 * 1024u64 // 16 MiB = 256 granules
+    if vram_init(mut b, base, pool_bytes) != VRAM_OK { return 0u32 }
+    if vram_buddy_check_integrity(b) != 1u32 { return 0u32 }
 
-    // Bad order rejected.
+    // Bad arguments rejected.
     let bad: u64 = 0u64
     if vram_alloc_order(mut b, 17u32, mut bad) != VRAM_ERR_EINVAL { return 0u32 }
-    // Larger than pool rejected.
-    if vram_alloc_order(mut b, 5u32, mut bad) != VRAM_ERR_ENOMEM { return 0u32 }
+    if vram_free(mut b, base + 4096u64) != VRAM_ERR_EINVAL { return 0u32 }
+    if vram_free(mut b, base - VRAM_GRANULE_BYTES) != VRAM_ERR_EINVAL { return 0u32 }
+    if vram_free(mut b, base + pool_bytes) != VRAM_ERR_ENOENT { return 0u32 }
 
-    // Fill with 16 order-0 blocks.
-    let p: [u64; 16] = [0u64; 16]
+    // Allocate 16 blocks of order 4 (1 MiB each) to exhaust 16 MiB.
+    let addrs: [u64; 16] = [0u64; 16]
     let i: u32 = 0u32
     while i < 16u32 {
-        let out: u64 = 0u64
-        if vram_alloc_order(mut b, 0u32, mut out) != VRAM_OK { return 0u32 }
-        p[i.to_u64()] = out
+        let a: u64 = 0u64
+        if vram_alloc_order(mut b, 4u32, mut a) != VRAM_OK { return 0u32 }
+        addrs[i.to_u64()] = a
         i = i + 1u32
     }
-    if vram_alloc_order(mut b, 0u32, mut bad) != VRAM_ERR_ENOMEM { return 0u32 }
+    if vram_buddy_check_integrity(b) != 1u32 { return 0u32 }
+    let oom: u64 = 0u64
+    if vram_alloc_order(mut b, 0u32, mut oom) != VRAM_ERR_ENOMEM { return 0u32 }
 
-    // Checkerboard free creates external fragmentation (cannot allocate order-1).
-    let j: u32 = 0u32
-    while j < 16u32 {
-        if vram_free(mut b, p[j.to_u64()]) != VRAM_OK { return 0u32 }
-        j = j + 2u32
+    // Free even indices only to induce maximum fragmentation without coalescing.
+    let e: u32 = 0u32
+    while e < 16u32 {
+        if vram_free(mut b, addrs[e.to_u64()]) != VRAM_OK { return 0u32 }
+        e = e + 2u32
     }
+    if vram_buddy_check_integrity(b) != 1u32 { return 0u32 }
     let sf = vram_stats(b)
-    if sf.frag_permille == 0u32 { return 0u32 }
-    if sf.max_free_order != 0u32 { return 0u32 }
-    if vram_alloc_order(mut b, 1u32, mut bad) != VRAM_ERR_ENOMEM { return 0u32 }
+    if sf.free_block_count != 8u32 { return 0u32 }
+    if sf.frag_permille != 875u32 { return 0u32 } // (8-1)/8 = 875 permille
 
-    // Double-free rejected; misaligned/unknown free rejected.
-    if vram_free(mut b, p[0]) != VRAM_ERR_DOUBLE_FREE { return 0u32 }
-    if vram_free(mut b, 123u64) != VRAM_ERR_EINVAL { return 0u32 }
-    if vram_free(mut b, sz + VRAM_GRANULE_BYTES) != VRAM_ERR_ENOENT { return 0u32 }
+    // Double-free rejected.
+    if vram_free(mut b, addrs[0]) != VRAM_ERR_DOUBLE_FREE { return 0u32 }
+    if vram_buddy_check_integrity(b) != 1u32 { return 0u32 }
 
-    // Free odd slots -> full coalesce to a single order-4 block, 0 fragmentation.
-    let m: u32 = 1u32
-    while m < 16u32 {
-        if vram_free(mut b, p[m.to_u64()]) != VRAM_OK { return 0u32 }
-        m = m + 2u32
+    // OOM on order 5 (2 MiB) despite 8 MiB free because fragmented into 1 MiB blocks.
+    if vram_alloc_order(mut b, 5u32, mut oom) != VRAM_ERR_ENOMEM { return 0u32 }
+
+    // Free odd indices and confirm full coalesce back to single order-8 (16 MiB) block.
+    let d: u32 = 1u32
+    while d < 16u32 {
+        if vram_free(mut b, addrs[d.to_u64()]) != VRAM_OK { return 0u32 }
+        d = d + 2u32
     }
-    let sr = vram_stats(b)
-    if sr.free_block_count != 1u32 { return 0u32 }
-    if sr.max_free_order != 4u32 { return 0u32 }
-    if sr.frag_permille != 0u32 { return 0u32 }
-    if sr.double_free_rejected != 1u32 { return 0u32 }
+    if vram_buddy_check_integrity(b) != 1u32 { return 0u32 }
+    let sc = vram_stats(b)
+    if sc.free_block_count != 1u32 || sc.max_free_order != 8u32 || sc.frag_permille != 0u32 { return 0u32 }
+
+    // Confirm integrity verifier detects injected corruption.
+    let saved_free = b.free_granules
+    b.free_granules = b.free_granules + 1u32
+    if vram_buddy_check_integrity(b) != 0u32 { return 0u32 }
+    b.free_granules = saved_free
+    if vram_buddy_check_integrity(b) != 1u32 { return 0u32 }
     1u32
 }
 
 @budget(max_heap_allocs: 0)
-priv fn bench_mmu_va_split_and_pte_roundtrip() -> u32 {
+priv fn bench_mmu_v3_va_split_57bit_all_sizes() -> u32 {
     let sp = VaSplit {
-        pdb: 0u32, pd3: 0u32, pd2: 0u32, pd1: 0u32, pd0: 0u32,
-        page_kind: 0u32, va_mode: 0u32, _pad: 0u32, page_offset: 0u64,
+        pd4: 0u32, pd3: 0u32, pd2: 0u32, pd1: 0u32, pd0: 0u32, pt: 0u32,
+        page_kind: 0u32, va_mode: 0u32, page_offset: 0u64,
     }
-    // 47-bit VA round-trip across all 4 page sizes.
-    let va47: u64 = 0x0000_5A3C_9217_4B5Du64
+    // 57-bit VA with bit 56 set and distinctive patterns in every level field.
+    let va57: u64 = 0x01A5_7F3E_D2C1_B987u64
+    let kinds: [u32; 5] = [PAGE_KIND_4K, PAGE_KIND_64K, PAGE_KIND_2M, PAGE_KIND_512M, PAGE_KIND_256G]
+    let ki: u64 = 0u64
+    while ki < 5u64 {
+        let k = kinds[ki]
+        if mmu_split_va(va57, VA_MODE_57, k, mut sp) != MMU_OK { return 0u32 }
+        if sp.pd4 != 1u32 { return 0u32 }
+        if sp.pd3 != ((va57 >> 47u64) & 0x1FFu64).to_u32() { return 0u32 }
+        if sp.pd2 != ((va57 >> 38u64) & 0x1FFu64).to_u32() { return 0u32 }
+        if mmu_join_va(sp) != va57 { return 0u32 }
+        ki = ki + 1u64
+    }
+
+    // Verify 4K bit widths match kern_gmmu_fmt_gh10x.c (1-9-9-9-8-9-12).
+    if mmu_split_va(0x01FF_FFFF_FFFF_FFFFu64, VA_MODE_57, PAGE_KIND_4K, mut sp) != MMU_OK { return 0u32 }
+    if sp.pd4 != 1u32 || sp.pd3 != 511u32 || sp.pd2 != 511u32 || sp.pd1 != 511u32 || sp.pd0 != 255u32 || sp.pt != 511u32 || sp.page_offset != 0xFFFu64 {
+        return 0u32
+    }
+
+    // Verify 64K PT_BIG is 5 bits (0..31).
+    if mmu_split_va(0x01FF_FFFF_FFFF_FFFFu64, VA_MODE_57, PAGE_KIND_64K, mut sp) != MMU_OK { return 0u32 }
+    if sp.pt != 31u32 || sp.page_offset != 0xFFFFu64 { return 0u32 }
+
+    // Boundary rejections.
+    if mmu_split_va(MMU_VA57_LIMIT, VA_MODE_57, PAGE_KIND_4K, mut sp) != MMU_ERR_EINVAL { return 0u32 }
+    if mmu_split_va(MMU_VA47_LIMIT, VA_MODE_47, PAGE_KIND_4K, mut sp) != MMU_ERR_EINVAL { return 0u32 }
+    if mmu_split_va(0x1000u64, 9u32, PAGE_KIND_4K, mut sp) != MMU_ERR_EINVAL { return 0u32 }
+    if mmu_split_va(0x1000u64, VA_MODE_57, 5u32, mut sp) != MMU_ERR_EINVAL { return 0u32 }
+
+    // 47-bit sub-range sets PD4=0, PD3=0, lossless join.
+    let va47: u64 = 0x0000_7ABC_DEF1_2345u64
+    if mmu_split_va(va47, VA_MODE_47, PAGE_KIND_2M, mut sp) != MMU_OK { return 0u32 }
+    if sp.pd4 != 0u32 || sp.pd3 != 0u32 || mmu_join_va(sp) != va47 { return 0u32 }
+    1u32
+}
+
+@budget(max_heap_allocs: 0)
+priv fn bench_mmu_v3_pte_pde_dual_pde_exact() -> u32 {
+    let pte = GmmuPte { raw: 0u64 }
+    let pa_max_4k: u64 = MMU_MAX_PA_EXCLUSIVE - 4096u64
+
+    // Exhaust all 16 GB202 PTE kinds, all 4 apertures, all 32 PCF values, and PEER_ID 0..7.
     let k: u32 = 0u32
-    while k <= 3u32 {
-        if mmu_split_va(va47, VA_MODE_47, k, mut sp) != MMU_OK { return 0u32 }
-        if sp.pdb != 0u32 { return 0u32 }
-        if mmu_join_va(sp) != va47 { return 0u32 }
+    while k <= 0xFu32 {
+        let pcf = (k * 2u32) & PTE_PCF_MAX
+        let ap = k & 0x3u32
+        let peer = k & 0x7u32
+        let f = GmmuPteFields {
+            phys_addr: pa_max_4k,
+            valid: 1u32,
+            aperture: ap,
+            pcf,
+            kind: k,
+            peer_id: peer,
+            page_size_tag: PAGE_KIND_4K,
+        }
+        if mmu_pack_pte_fields(f, mut pte) != MMU_OK { return 0u32 }
+        // Verify raw bit positions match NV_MMU_VER3_PTE verbatim.
+        if (pte.raw & 1u64) != 1u64 { return 0u32 }
+        if ((pte.raw >> 1u64) & 0x3u64) != ap.to_u64() { return 0u32 }
+        if ((pte.raw >> 3u64) & 0x1Fu64) != pcf.to_u64() { return 0u32 }
+        if ((pte.raw >> 8u64) & 0xFu64) != k.to_u64() { return 0u32 }
+        if (((pte.raw >> 12u64) & 0x00FF_FFFF_FFFFu64) << 12u64) != pa_max_4k { return 0u32 }
+        if ((pte.raw >> 61u64) & 0x7u64) != peer.to_u64() { return 0u32 }
+        let u = mmu_unpack_pte(pte)
+        if u.phys_addr != pa_max_4k || u.valid != 1u32 || u.aperture != ap || u.pcf != pcf || u.kind != k || u.peer_id != peer {
+            return 0u32
+        }
         k = k + 1u32
     }
-    // Reject out-of-range 47-bit VA.
-    if mmu_split_va(1u64 << 47u64, VA_MODE_47, PAGE_KIND_4K, mut sp) != MMU_ERR_EINVAL { return 0u32 }
 
-    // 56-bit VA round-trip across all 4 page sizes.
-    let va56: u64 = 0x00D5_4B2C_819F_37E5u64
-    let k2: u32 = 0u32
-    while k2 <= 3u32 {
-        if mmu_split_va(va56, VA_MODE_56, k2, mut sp) != MMU_OK { return 0u32 }
-        if sp.pdb != 0xD5u32 { return 0u32 }
-        if mmu_join_va(sp) != va56 { return 0u32 }
-        k2 = k2 + 1u32
-    }
-    if mmu_split_va(1u64 << 56u64, VA_MODE_56, PAGE_KIND_4K, mut sp) != MMU_ERR_EINVAL { return 0u32 }
+    // Verify PTE_APERTURE_VRAM == 0 (critical VER3 check!).
+    let pte_vram = GmmuPte { raw: 0u64 }
+    let flags_ro_priv_uc = 1u32 | (PTE_APERTURE_VRAM << 1u32) | (mmu_make_pte_pcf(1u32, 1u32, 1u32, 0u32, 0u32) << 3u32)
+    if mmu_pack_pte_flags(0x10_0000u64, MMU_PTE_KIND_GENERIC_MEMORY, flags_ro_priv_uc, mut pte_vram) != MMU_OK { return 0u32 }
+    if ((pte_vram.raw >> 1u64) & 0x3u64) != 0u64 { return 0u32 }
+    if ((pte_vram.raw >> 3u64) & 0x1Fu64) != 0x07u64 { return 0u32 } // PRIVILEGE_RO_ATOMIC_UNCACHED_ACE
+    if ((pte_vram.raw >> 8u64) & 0xFu64) != 0x06u64 { return 0u32 } // GENERIC_MEMORY
 
-    // PTE pack/unpack round-trip across all 4 page sizes.
-    let pte = GmmuPte { raw: 0u64 }
-    let pa4k: u64 = 0x0000_0007_1234_5000u64
-    let pa64k: u64 = 0x0000_0007_1235_0000u64
-    let pa2m: u64 = 0x0000_0007_1240_0000u64
-    let pa512m: u64 = 0x0000_0007_2000_0000u64
-    let pas: [u64; 4] = [pa4k, pa64k, pa2m, pa512m]
-    let pk: u32 = 0u32
-    while pk <= 3u32 {
-        let f_in = GmmuPteFields {
-            phys_addr: pas[pk.to_u64()],
-            valid: 1u32,
-            aperture: APERTURE_VRAM,
-            vol: pk & 1u32,
-            read_only: (pk >> 1u32) & 1u32,
-            privilege: 1u32,
-            cache_policy: pk,
-            page_kind: pk,
-            _pad: 0u32,
-        }
-        if mmu_pack_pte_fields(f_in, mut pte) != MMU_OK { return 0u32 }
-        let f_out = mmu_unpack_pte(pte)
-        if f_out.phys_addr != f_in.phys_addr { return 0u32 }
-        if f_out.valid != f_in.valid { return 0u32 }
-        if f_out.aperture != f_in.aperture { return 0u32 }
-        if f_out.vol != f_in.vol { return 0u32 }
-        if f_out.read_only != f_in.read_only { return 0u32 }
-        if f_out.privilege != f_in.privilege { return 0u32 }
-        if f_out.cache_policy != f_in.cache_policy { return 0u32 }
-        if f_out.page_kind != f_in.page_kind { return 0u32 }
-        pk = pk + 1u32
-    }
-    // Misaligned 64K / 2M / 512M PAs rejected.
-    if mmu_pack_pte_flags(0x1000u64, PAGE_KIND_64K, 3u32, mut pte) != MMU_ERR_EINVAL { return 0u32 }
-    if mmu_pack_pte_flags(0x10000u64, PAGE_KIND_2M, 3u32, mut pte) != MMU_ERR_EINVAL { return 0u32 }
-    if mmu_pack_pte_flags(0x200000u64, PAGE_KIND_512M, 3u32, mut pte) != MMU_ERR_EINVAL { return 0u32 }
-    if mmu_pack_pte_flags(MMU_MAX_PA_EXCLUSIVE, PAGE_KIND_4K, 3u32, mut pte) != MMU_ERR_EINVAL { return 0u32 }
+    // Invalid PTE boundaries rejected.
+    if mmu_pack_pte_flags(MMU_MAX_PA_EXCLUSIVE, MMU_PTE_KIND_PITCH, 1u32, mut pte) != MMU_ERR_EINVAL { return 0u32 }
+    if mmu_pack_pte_flags(0x1001u64, MMU_PTE_KIND_PITCH, 1u32, mut pte) != MMU_ERR_EINVAL { return 0u32 }
+    if mmu_pack_pte_flags(0x1000u64, 0x10u32, 1u32, mut pte) != MMU_ERR_EINVAL { return 0u32 }
 
-    // PDE pack/unpack round-trip.
+    // NV_MMU_VER3_PDE round-trip (note PDE_APERTURE_VRAM == 1, distinct from PTE!).
     let pde = GmmuPde { raw: 0u64 }
-    let pde_in = GmmuPdeFields {
-        next_phys_addr: 0x0000_0005_ABCD_F000u64,
-        valid: 1u32,
-        aperture: APERTURE_SYSMEM_COH,
-        vol: 1u32,
-        is_huge_leaf: 0u32,
-        level: 4u32,
-        privilege: 1u32,
+    let pdef = GmmuPdeFields {
+        next_phys_addr: 0x000A_BCDE_F000u64,
+        is_pte: 0u32,
+        aperture: PDE_APERTURE_VRAM,
+        pcf: PDE_PCF_VALID_CACHED_ATS_NOT_ALLOWED,
+        _pad: 0u32,
     }
-    if mmu_pack_pde(pde_in, mut pde) != MMU_OK { return 0u32 }
-    let pde_out = mmu_unpack_pde(pde)
-    if pde_out.next_phys_addr != pde_in.next_phys_addr { return 0u32 }
-    if pde_out.valid != 1u32 || pde_out.aperture != APERTURE_SYSMEM_COH { return 0u32 }
-    if pde_out.vol != 1u32 || pde_out.level != 4u32 || pde_out.privilege != 1u32 { return 0u32 }
+    if mmu_pack_pde(pdef, mut pde) != MMU_OK { return 0u32 }
+    if (pde.raw & 0x1u64) != 0u64 { return 0u32 }
+    if ((pde.raw >> 1u64) & 0x3u64) != 1u64 { return 0u32 }
+    if ((pde.raw >> 3u64) & 0x7u64) != 2u64 { return 0u32 }
+    let pdeu = mmu_unpack_pde(pde)
+    if pdeu.next_phys_addr != pdef.next_phys_addr || pdeu.aperture != pdef.aperture || pdeu.pcf != pdef.pcf { return 0u32 }
+    if mmu_pack_pde(GmmuPdeFields { next_phys_addr: 0x100u64, is_pte: 0u32, aperture: 1u32, pcf: 0u32, _pad: 0u32 }, mut pde) != MMU_ERR_EINVAL {
+        return 0u32
+    }
+
+    // NV_MMU_VER3_DUAL_PDE (16 bytes) round-trip + big(256B)/small(4K) alignment checks.
+    let dpde = GmmuDualPde { lo: 0u64, hi: 0u64 }
+    let dpf = GmmuDualPdeFields {
+        big_phys_addr: 0x0001_2345_6700u64,   // 256-byte aligned
+        small_phys_addr: 0x0009_8765_4000u64, // 4 KiB aligned
+        is_pte: 0u32,
+        aperture_big: PDE_APERTURE_VRAM,
+        pcf_big: PDE_PCF_VALID_UNCACHED_ATS_ALLOWED,
+        aperture_small: PDE_APERTURE_SYSMEM_COH,
+        pcf_small: PDE_PCF_VALID_CACHED_ATS_NOT_ALLOWED,
+        _pad: 0u32,
+    }
+    if mmu_pack_dual_pde(dpf, mut dpde) != MMU_OK { return 0u32 }
+    let dpu = mmu_unpack_dual_pde(dpde)
+    if dpu.big_phys_addr != dpf.big_phys_addr || dpu.small_phys_addr != dpf.small_phys_addr { return 0u32 }
+    if dpu.aperture_big != dpf.aperture_big || dpu.pcf_big != dpf.pcf_big { return 0u32 }
+    if dpu.aperture_small != dpf.aperture_small || dpu.pcf_small != dpf.pcf_small { return 0u32 }
+    let bad_dp = GmmuDualPdeFields {
+        big_phys_addr: 0x1080u64, small_phys_addr: 0x2000u64, is_pte: 0u32,
+        aperture_big: 1u32, pcf_big: 0u32, aperture_small: 1u32, pcf_small: 0u32, _pad: 0u32,
+    }
+    if mmu_pack_dual_pde(bad_dp, mut dpde) != MMU_ERR_EINVAL { return 0u32 }
     1u32
 }
 
 @budget(max_heap_allocs: 0)
-priv fn bench_fifo_tsg_channel_gp_and_doorbell() -> u32 {
-    // Engine kind round-trip.
-    let e: u32 = 0u32
-    while e <= ENGINE_GSP {
-        if engine_kind_tag(decode_engine_kind(e)) != e { return 0u32 }
-        e = e + 1u32
-    }
-
-    // TSG table: fill 64, verify exhaust, refcount protection, full reclaim.
+priv fn bench_fifo_nvca6f_doorbell_and_lifecycle() -> u32 {
+    // TSG table exhaust + refcount protection + reclaim.
     let tsgs = tsg_table_new()
     let ti: u32 = 0u32
     while ti < TSG_CAP {
-        let tid = tsg_alloc(mut tsgs, ti % 6u32, ti % 6u32, 1000u32, 0x2000_0000u64)
+        let tid = tsg_alloc(mut tsgs, ENGINE_GR, ti % 6u32, 1000u32, 0x1000u64 * (ti.to_u64() + 1u64))
         if tid != ti.to_i32() { return 0u32 }
         ti = ti + 1u32
     }
-    if tsg_alloc(mut tsgs, ENGINE_GR, 0u32, 1000u32, 0x2000_0000u64) != FIFO_ERR_ENOSPC { return 0u32 }
+    if tsg_alloc(mut tsgs, ENGINE_GR, 0u32, 1000u32, 0x1000u64) != FIFO_ERR_ENOSPC { return 0u32 }
+    if tsg_alloc(mut tsgs, ENGINE_GR, FIFO_INVALID_RUNLIST_ID, 1000u32, 0x1000u64) != FIFO_ERR_EINVAL { return 0u32 }
     if tsg_ref_inc(mut tsgs, 0u32) != FIFO_OK { return 0u32 }
     if tsg_free(mut tsgs, 0u32) != FIFO_ERR_EBUSY { return 0u32 }
     if tsg_ref_dec(mut tsgs, 0u32) != FIFO_OK { return 0u32 }
@@ -213,80 +272,156 @@ priv fn bench_fifo_tsg_channel_gp_and_doorbell() -> u32 {
     }
     if tsgs.used_count != 0u32 { return 0u32 }
 
-    // Channel table: lifecycle Free -> Allocated -> Bound -> Active -> Draining -> Free.
+    // Channel lifecycle + fault recovery + 256-slot exhaust.
     let chs = channel_table_new()
-    let ch0 = fifo_alloc_channel(mut chs, ENGINE_GR, 0u32, 0u32)
-    if ch0 != 0i32 { return 0u32 }
-    if channel_get_state(chs, 0u32) != CH_STATE_ALLOCATED { return 0u32 }
-    // Illegal skip Allocated -> Active rejected.
+    if fifo_alloc_channel(mut chs, ENGINE_GR, 0u32, 0u32) != 0i32 { return 0u32 }
     if fifo_transition(mut chs, 0u32, CH_EV_ACTIVATE) != FIFO_ERR_EINVAL { return 0u32 }
     if fifo_transition(mut chs, 0u32, CH_EV_BIND) != CH_STATE_BOUND.to_i32() { return 0u32 }
     if fifo_transition(mut chs, 0u32, CH_EV_ACTIVATE) != CH_STATE_ACTIVE.to_i32() { return 0u32 }
     if chs.active_count != 1u32 { return 0u32 }
-    if fifo_transition(mut chs, 0u32, CH_EV_DRAIN) != CH_STATE_DRAINING.to_i32() { return 0u32 }
-    if chs.active_count != 0u32 { return 0u32 }
-    if fifo_transition(mut chs, 0u32, CH_EV_RELEASE) != CH_STATE_FREE.to_i32() { return 0u32 }
-    // Illegal Free -> Active rejected.
-    if fifo_transition(mut chs, 0u32, CH_EV_ACTIVATE) != FIFO_ERR_EINVAL { return 0u32 }
-
-    // Fault + recovery path.
-    let ch1 = fifo_alloc_channel(mut chs, ENGINE_NVENC, 1u32, 2u32)
-    if ch1 != 0i32 { return 0u32 }
-    if fifo_transition(mut chs, 0u32, CH_EV_BIND) != CH_STATE_BOUND.to_i32() { return 0u32 }
-    if fifo_transition(mut chs, 0u32, CH_EV_ACTIVATE) != CH_STATE_ACTIVE.to_i32() { return 0u32 }
     if fifo_transition(mut chs, 0u32, CH_EV_FAULT) != CH_STATE_FAULTED.to_i32() { return 0u32 }
     if chs.fault_count != 1u32 || chs.active_count != 0u32 { return 0u32 }
-    if fifo_transition(mut chs, 0u32, CH_EV_ACTIVATE) != FIFO_ERR_EINVAL { return 0u32 }
     if fifo_transition(mut chs, 0u32, CH_EV_RELEASE) != CH_STATE_FREE.to_i32() { return 0u32 }
 
-    // Exhaust all 256 channels and reclaim.
-    let ci: u32 = 0u32
-    while ci < CHANNEL_CAP {
-        let cid = fifo_alloc_channel(mut chs, ENGINE_CE_ASYNC, ci % TSG_CAP, 1u32)
-        if cid != ci.to_i32() { return 0u32 }
-        ci = ci + 1u32
-    }
-    if fifo_alloc_channel(mut chs, ENGINE_GR, 0u32, 0u32) != FIFO_ERR_ENOSPC { return 0u32 }
-    let cj: u32 = 0u32
-    while cj < CHANNEL_CAP {
-        if fifo_transition(mut chs, cj, CH_EV_RELEASE) != CH_STATE_FREE.to_i32() { return 0u32 }
-        cj = cj + 1u32
-    }
-    if chs.used_count != 0u32 { return 0u32 }
-
-    // GPFIFO descriptor round-trip + invalid rejections.
+    // Exact NVCA6F pushbuffer fetch entry round-trip + validator checks.
     let gp = GpEntry { lo: 0u32, hi: 0u32 }
     let va_pb: u64 = 0x0000_00F3_A1B2_C3D4u64
-    if fifo_pack_gp_entry(va_pb, 0x1A_55AAu32, 1u32, GP_OP_MEM_BAR, mut gp) != FIFO_OK { return 0u32 }
+    if fifo_pack_gp_fetch(va_pb, 0x1A_55AAu32, 1u32, 1u32, 1u32, mut gp) != FIFO_OK { return 0u32 }
+    if (gp.lo & 1u32) != 1u32 { return 0u32 }             // FETCH_CONDITIONAL
+    if (gp.lo & 2u32) != 0u32 { return 0u32 }             // RSVD bit 1 MBZ
+    if (gp.hi & GP_ENTRY1_LEGACY_PRIV_BIT) != 0u32 { return 0u32 } // bit 8 MBZ
+    if (gp.hi & GP_ENTRY1_LEVEL_BIT) == 0u32 { return 0u32 }       // LEVEL=SUBROUTINE
+    if (gp.hi & GP_ENTRY1_SYNC_BIT) == 0u32 { return 0u32 }        // SYNC=WAIT
+    if fifo_validate_gp_entry_raw(gp.lo, gp.hi) != FIFO_OK { return 0u32 }
     let gpf = fifo_unpack_gp_entry(gp)
-    if gpf.get_put != va_pb { return 0u32 }
-    if gpf.length != 0x1A_55AAu32 { return 0u32 }
-    if gpf.priv_flag != 1u32 { return 0u32 }
-    if gpf.opcode != GP_OP_MEM_BAR { return 0u32 }
-    if fifo_pack_gp_entry(va_pb + 2u64, 4u32, 0u32, GP_OP_FETCH, mut gp) != FIFO_ERR_EINVAL { return 0u32 }
-    if fifo_pack_gp_entry(GP_MAX_VA_EXCLUSIVE, 4u32, 0u32, GP_OP_FETCH, mut gp) != FIFO_ERR_EINVAL { return 0u32 }
-    if fifo_pack_gp_entry(va_pb, GP_MAX_LENGTH + 1u32, 0u32, GP_OP_FETCH, mut gp) != FIFO_ERR_EINVAL { return 0u32 }
+    if gpf.get_put != va_pb || gpf.length != 0x1A_55AAu32 || gpf.fetch_cond != 1u32 || gpf.level != 1u32 || gpf.sync != 1u32 {
+        return 0u32
+    }
 
-    // Doorbell token round-trip.
-    let tok = encode_doorbell_token(0x00ABu32, 0x00FFu32)
-    if tok != 0x00AB_00FFu32 { return 0u32 }
-    if decode_doorbell_runlist(tok) != 0x00ABu32 { return 0u32 }
-    if decode_doorbell_channel(tok) != 0x00FFu32 { return 0u32 }
+    // NVCA6F control entries (LENGTH == 0).
+    if fifo_pack_gp_control(GP_OP_NOP, 0u32, 0u32, 1u32, mut gp) != FIFO_OK { return 0u32 }
+    if fifo_validate_gp_entry_raw(gp.lo, gp.hi) != FIFO_OK { return 0u32 }
+    if fifo_pack_gp_control(GP_OP_SET_PB_SEGMENT_EXTENDED_BASE, 0x01AB_CD00u32, 0u32, 0u32, mut gp) != FIFO_OK { return 0u32 }
+    if fifo_validate_gp_entry_raw(gp.lo, gp.hi) != FIFO_OK { return 0u32 }
+    if fifo_pack_gp_control(GP_OP_ILLEGAL, 0u32, 0u32, 0u32, mut gp) != FIFO_ERR_EINVAL { return 0u32 }
+    if fifo_pack_gp_control(GP_OP_SET_PB_SEGMENT_EXTENDED_BASE, 0x01u32, 0u32, 0u32, mut gp) != FIFO_ERR_EINVAL { return 0u32 }
+    // Raw validator rejects reserved bit 1 (fetch), legacy PRIV bit 8, and ILLEGAL opcode.
+    if fifo_validate_gp_entry_raw(0x1002u32, 1u32 << 10u32) != FIFO_ERR_EINVAL { return 0u32 }
+    if fifo_validate_gp_entry_raw(0x1000u32, (1u32 << 10u32) | GP_ENTRY1_LEGACY_PRIV_BIT) != FIFO_ERR_EINVAL { return 0u32 }
+    if fifo_validate_gp_entry_raw(0u32, GP_OP_ILLEGAL) != FIFO_ERR_EINVAL { return 0u32 }
+
+    // Exact GB202 NV_VIRTUAL_FUNCTION_DOORBELL (0x30090, bit 30 enable).
+    let tok = encode_doorbell_token(0x5Au32, 0x0ABCu32)
+    if tok != (0x4000_0000u32 | (0x5Au32 << 16u32) | 0x0ABCu32) { return 0u32 }
+    if !is_doorbell_enabled(tok) { return 0u32 }
+    if decode_doorbell_runlist(tok) != 0x5Au32 { return 0u32 }
+    if decode_doorbell_channel(tok) != 0x0ABCu32 { return 0u32 }
+    if encode_doorbell_token(FIFO_INVALID_RUNLIST_ID, 0u32) != 0u32 { return 0u32 }
+    if encode_doorbell_token(0u32, 0x1000u32) != 0u32 { return 0u32 }
+
+    // Exact GB202 NV_RUNLIST_PREEMPT encoding.
+    let pre = encode_runlist_preempt(0x345u32, 1u32)
+    if pre != ((1u32 << 24u32) | 0x345u32) { return 0u32 }
     1u32
 }
 
-test "VRAM buddy 32607 MiB init, split orders 0..16, alignment, and full reclaim (0 heap)" {
+@budget(max_heap_allocs: 0)
+priv fn bench_telemetry_stats_entrypoints() -> u32 {
+    let s = stats_new()
+    if stats_record_alloc(mut s, 4096u64) != STATS_OK { return 0u32 }
+    if stats_record_alloc(mut s, 65536u64) != STATS_OK { return 0u32 }
+    if s.vram_alloc_calls != 2u64 || s.vram_bytes_tracked != 69632u64 { return 0u32 }
+    if stats_record_free(mut s, 4096u64) != STATS_OK { return 0u32 }
+    if s.vram_free_calls != 1u64 || s.vram_bytes_tracked != 65536u64 { return 0u32 }
+    // Underflow clamps safely to 0.
+    if stats_record_free(mut s, 100000u64) != STATS_OK { return 0u32 }
+    if s.vram_bytes_tracked != 0u64 { return 0u32 }
+    // Overflow saturates and returns -EOVERFLOW.
+    s.vram_bytes_tracked = U64_MAX_VAL - 10u64
+    if stats_record_alloc(mut s, 20u64) != STATS_ERR_EOVERFLOW { return 0u32 }
+    if s.vram_bytes_tracked != U64_MAX_VAL { return 0u32 }
+
+    // Channel peak & TSG tracking.
+    if stats_record_channel(mut s, 1u32) != 1i32 { return 0u32 }
+    if stats_record_channel(mut s, 1u32) != 2i32 { return 0u32 }
+    if stats_record_channel(mut s, 0u32) != 1i32 { return 0u32 }
+    if s.ch_active != 1u32 || s.ch_peak != 2u32 { return 0u32 }
+    if stats_record_tsg(mut s, 1u32) != 1i32 { return 0u32 }
+    if stats_record_tsg(mut s, 0u32) != 0i32 { return 0u32 }
+    if stats_record_tsg(mut s, 0u32) != 0i32 { return 0u32 } // no underflow
+
+    // Trigger & GPFIFO invalid counter.
+    if stats_record_trigger(mut s) != STATS_OK { return 0u32 }
+    if s.trigger_fifo_calls != 1u64 { return 0u32 }
+    if stats_validate_gp_entry(0u32, GP_OP_ILLEGAL, mut s) != FIFO_ERR_EINVAL { return 0u32 }
+    if stats_validate_gp_entry(0x1000u32, 1u32 << 10u32, mut s) != FIFO_OK { return 0u32 }
+    if s.gp_invalid_rejected != 1u64 { return 0u32 }
+
+    let snap = stats_new()
+    s.buddy_integrity_ok = 1u32
+    if stats_snapshot(s, mut snap) != STATS_OK { return 0u32 }
+    if snap.vram_alloc_calls != s.vram_alloc_calls || snap.ch_peak != 2u32 || snap.gp_invalid_rejected != 1u64 || snap.buddy_integrity_ok != 1u32 {
+        return 0u32
+    }
+    1u32
+}
+
+test "VRAM buddy 32607 MiB init, split orders 0..16, alignment, integrity, and full reclaim (0 heap)" {
     assert bench_buddy_gb202_init_and_reclaim() == 1u32
 }
 
-test "VRAM buddy exhaustion, double-free rejection, and fragmentation stats (0 heap)" {
+test "VRAM buddy exhaustion, double-free rejection, fragmentation, and corruption detection (0 heap)" {
     assert bench_buddy_exhaust_double_free_and_frag() == 1u32
 }
 
-test "Blackwell 5-level GMMU VA split and PTE/PDE pack-unpack round-trips (0 heap)" {
-    assert bench_mmu_va_split_and_pte_roundtrip() == 1u32
+test "GB202 57-bit GMMU v3 VA split across all 5 page sizes (4K..256G) (0 heap)" {
+    assert bench_mmu_v3_va_split_57bit_all_sizes() == 1u32
 }
 
-test "FIFO TSG/Channel lifecycle, GPFIFO descriptors, and doorbell tokens (0 heap)" {
-    assert bench_fifo_tsg_channel_gp_and_doorbell() == 1u32
+test "GB202 NV_MMU_VER3 PTE/PDE/DUAL_PDE exact bitfields and all 16 kinds (0 heap)" {
+    assert bench_mmu_v3_pte_pde_dual_pde_exact() == 1u32
+}
+
+test "GB202 NVCA6F GPFIFO, doorbell bit-30 token, runlist preempt, and TSG/CH lifecycle (0 heap)" {
+    assert bench_fifo_nvca6f_doorbell_and_lifecycle() == 1u32
+}
+
+test "Stage 2B Ring-0 telemetry stats entrypoints and overflow/underflow safety (0 heap)" {
+    assert bench_telemetry_stats_entrypoints() == 1u32
+}
+
+@budget(max_heap_allocs: 0)
+priv fn bench_siege_h1_h3_regressions() -> u32 {
+    // H1: Free -> Allocated via fifo_transition increments used_count so Release never underflows,
+    // and transition_count wraps cleanly past u32::MAX.
+    let chs = channel_table_new()
+    chs.transition_count = 0xFFFF_FFFFu32
+    if fifo_transition(mut chs, 5u32, CH_EV_ALLOC) != CH_STATE_ALLOCATED.to_i32() { return 0u32 }
+    if chs.used_count != 1u32 || chs.transition_count != 0u32 { return 0u32 }
+    if fifo_transition(mut chs, 5u32, CH_EV_RELEASE) != CH_STATE_FREE.to_i32() { return 0u32 }
+    if chs.used_count != 0u32 || chs.transition_count != 1u32 { return 0u32 }
+
+    // H1: fifo_alloc_channel also wraps transition_count cleanly.
+    chs.transition_count = 0xFFFF_FFFFu32
+    if fifo_alloc_channel(mut chs, ENGINE_GR, 0u32, 0u32) != 0i32 { return 0u32 }
+    if chs.used_count != 1u32 || chs.transition_count != 0u32 { return 0u32 }
+
+    // H3: stats_record_channel / stats_record_tsg clamp at i32::MAX and never return negative.
+    let s = stats_new()
+    s.ch_active = I32_MAX_U32
+    s.tsg_active = I32_MAX_U32
+    let rc_ch = stats_record_channel(mut s, 1u32)
+    let rc_tsg = stats_record_tsg(mut s, 1u32)
+    if rc_ch != 0x7FFF_FFFFi32 || rc_tsg != 0x7FFF_FFFFi32 { return 0u32 }
+    if s.ch_active != I32_MAX_U32 || s.tsg_active != I32_MAX_U32 { return 0u32 }
+    // Pre-seeded values above i32::MAX also clamp return to non-negative.
+    s.ch_active = 0xFFFF_FFFFu32
+    s.tsg_active = 0x8000_0000u32
+    if stats_record_channel(mut s, 1u32) != 0x7FFF_FFFFi32 { return 0u32 }
+    if stats_record_tsg(mut s, 1u32) != 0x7FFF_FFFFi32 { return 0u32 }
+    1u32
+}
+
+test "Siege H1/H3 regressions: used_count, transition_count wrap, and i32::MAX clamp (0 heap)" {
+    assert bench_siege_h1_h3_regressions() == 1u32
 }

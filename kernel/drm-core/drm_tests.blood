@@ -142,3 +142,35 @@ test "FenceTimelineSlab enforces 256-slot zero-alloc lifecycle and monotonicity"
 test "ScanoutRing wraps cleanly at 8 slots and records FlipStats with zero heap allocs" {
     assert bench_scanout_ring_zero_alloc() == 1u32
 }
+
+@budget(max_heap_allocs: 0)
+priv fn bench_fence_defensive_guards() -> u32 {
+    // 1. next_gen skips sentinel 0 on wrap-around and if zero-initialized.
+    let slab = fence_slab_new()
+    slab.next_gen = 0xFFFF_FFFFu32
+    let s0 = fence_alloc(mut slab, 1u64)
+    if s0 != 0u32 || slab.slots[0u64].generation != 0xFFFF_FFFFu32 || slab.next_gen != 1u32 {
+        return 0u32
+    }
+    let s1 = fence_alloc(mut slab, 2u64)
+    if s1 != 1u32 || slab.slots[1u64].generation != 1u32 || slab.next_gen != 2u32 {
+        return 0u32
+    }
+    slab.next_gen = 0u32
+    let s2 = fence_alloc(mut slab, 3u64)
+    if s2 != 2u32 || slab.slots[2u64].generation != 1u32 || slab.next_gen != 2u32 {
+        return 0u32
+    }
+
+    // 2. fence_free guards used > 0 so corrupted/double-free state cannot underflow.
+    slab.used = 0u32
+    if fence_free(mut slab, 0u32) != DRM_CORE_OK { return 0u32 }
+    if slab.used != 0u32 || slab.slots[0u64].in_use != 0u32 { return 0u32 }
+    if fence_free(mut slab, 0u32) != DRM_CORE_ENOENT { return 0u32 }
+    if slab.used != 0u32 { return 0u32 }
+    1u32
+}
+
+test "fence_alloc skips generation 0 and fence_free guards used underflow" {
+    assert bench_fence_defensive_guards() == 1u32
+}
