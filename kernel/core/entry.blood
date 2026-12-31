@@ -1,0 +1,72 @@
+namespace forge_nv_core
+
+pub const FORGE_NV_CORE_ABI_VERSION: u32 = 1u32
+
+@c_fn("forge_nv_core_abi_version", signal_safe: true)
+pub fn core_abi_version() -> u32 {
+    FORGE_NV_CORE_ABI_VERSION
+}
+
+@c_fn("forge_nv_core_boot_info", signal_safe: true)
+pub fn core_boot_info(mut out: Boot0Decoded) -> i32 needs { KernelMmio } {
+    out = read_boot_info_hw()
+    0i32
+}
+
+@c_fn("forge_nv_core_state_step", signal_safe: true)
+pub fn core_state_step(mut snap: ProbeStateSnapshot, event: u32) -> i32 {
+    let cur = decode_state(snap.state_tag, snap.fault_code)
+    let nxt = next_state(cur, event)
+    snap.state_tag = state_tag(nxt)
+    snap.fault_code = state_fault_code(nxt)
+    snap.transition_count = snap.transition_count + 1u32
+    snap.flags = if snap.state_tag == STATE_FAULT { 1u32 } else { 0u32 }
+    0i32
+}
+
+@c_fn("forge_nv_core_dma_selftest", signal_safe: true)
+pub fn core_dma_selftest(ring_bytes: u32, mut out: DmaTestResult) -> i32 needs { KernelMmio } {
+    out = run_dma_selftest_hw(ring_bytes)
+    if out.passed == 1u32 { 0i32 } else { -5i32 }
+}
+
+@c_fn("forge_nv_core_slab_selftest", signal_safe: true)
+pub fn core_slab_selftest(mut out: SlabTestResult) -> i32 {
+    out = run_slab_selftest()
+    if out.passed == 1u32 { 0i32 } else { -5i32 }
+}
+
+@c_fn("forge_nv_core_timeline_selftest", signal_safe: true)
+pub fn core_timeline_selftest(mut out: TimelineTestResult) -> i32 {
+    out = run_timeline_selftest()
+    if out.passed == 1u32 { 0i32 } else { -5i32 }
+}
+
+priv shareable extern service CoreSym {
+    @c_symbol("forge_nv_core_abi_version")
+    fn abi_version() -> std.ffi.CFn<fn() -> u32>
+    @c_symbol("forge_nv_core_boot_info")
+    fn boot_info() -> std.ffi.CFn<fn(mut Boot0Decoded) -> i32>
+    @c_symbol("forge_nv_core_state_step")
+    fn state_step() -> std.ffi.CFn<fn(mut ProbeStateSnapshot, u32) -> i32>
+    @c_symbol("forge_nv_core_dma_selftest")
+    fn dma_selftest() -> std.ffi.CFn<fn(u32, mut DmaTestResult) -> i32>
+    @c_symbol("forge_nv_core_slab_selftest")
+    fn slab_selftest() -> std.ffi.CFn<fn(mut SlabTestResult) -> i32>
+    @c_symbol("forge_nv_core_timeline_selftest")
+    fn timeline_selftest() -> std.ffi.CFn<fn(mut TimelineTestResult) -> i32>
+}
+
+// Keep all @c_fn symbols rooted for --emit ir without pulling main into kernel execution.
+pub fn main() -> u8 {
+    provide { CoreSym } {
+        let _f0 = CoreSym.abi_version()
+        let _f1 = CoreSym.boot_info()
+        let _f2 = CoreSym.state_step()
+        let _f3 = CoreSym.dma_selftest()
+        let _f4 = CoreSym.slab_selftest()
+        let _f5 = CoreSym.timeline_selftest()
+        let kms = default_4k240_kms_state()
+        if kms.refresh_mhz == 240004u32 { 0u8 } else { 1u8 }
+    }
+}

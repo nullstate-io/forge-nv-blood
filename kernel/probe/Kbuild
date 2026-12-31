@@ -1,0 +1,6 @@
+obj-m := forge_nv_probe.o
+forge_nv_probe-y := forge_nv_probe_shim.o forge_nv_core.o
+
+$(obj)/forge_nv_core.o: $(src)/forge_nv_core.o_shipped
+	cp $< $@
+	printf "savedcmd_%s := cp %s %s\n" $@ $< $@ > $(dir $@).$(notdir $@).cmd

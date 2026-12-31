@@ -1,0 +1,21 @@
+Package {
+    name: "forge_nv_core"
+    version: "0.1.0"
+    src: "."
+    entry: "forge_nv_core.main"
+    caps: []
+    test_caps: []
+    ffi: Ffi { symbols: [
+        "forge_nv_mmio_r32",
+        "forge_nv_mmio_w32",
+        "forge_nv_fence_mb",
+        "forge_nv_dma_r32",
+        "forge_nv_dma_w32",
+        "forge_nv_core_abi_version",
+        "forge_nv_core_boot_info",
+        "forge_nv_core_state_step",
+        "forge_nv_core_dma_selftest",
+        "forge_nv_core_slab_selftest",
+        "forge_nv_core_timeline_selftest",
+    ] }
+}

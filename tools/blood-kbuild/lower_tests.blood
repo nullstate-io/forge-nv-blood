@@ -1,0 +1,107 @@
+namespace blood_kbuild
+
+test "parse_manifest picks user and const shards and skips std/rt/entry" {
+    let m = """
+0000-const_shard_0.ll 123 abc
+0001-entry.ll 456 def
+0002-rt.ll 789 ghi
+0003-glue_shard_0.ll 11 jkl
+0004-shard_0.ll 222 mno
+0005-shard_std_0.ll 333 pqr
+"""
+    let parsed = parse_manifest(m)?
+    assert parsed.user_shards.len() == 1
+    assert parsed.user_shards[0] == "0004-shard_0.ll"
+    assert parsed.const_shards.len() == 1
+    assert parsed.const_shards[0] == "0000-const_shard_0.ll"
+}
+
+test "lower_ir_bundle drops main, rewrites traps, keeps only used consts, sets kernel attrs" {
+    let user = """
+source_filename = "blood"
+target datalayout = "old"
+target triple = "x86_64-unknown-linux-gnu"
+!0 = !{!"branch_weights", i32 1, i32 10000}
+!90300 = !{i32 8, !"PIC Level", i32 2}
+%S_foo = type { i32, i32 }
+@.fn_abc = external hidden constant i8
+$$.site_.fn_abc_0 = comdat any
+@.site_.fn_abc_0 = linkonce hidden constant { i32, i32 } zeroinitializer
+declare hidden void @__blood_trap_integer_overflow(ptr) cold noreturn noinline nounwind
+declare noalias ptr @malloc(i64) nounwind nonlazybind
+declare i32 @forge_nv_mmio_r32(i64)
+define hidden fastcc noundef i8 @blood$$pkg.main$$123() align 64 #0 {
+  call void @_exit(i32 0)
+  unreachable
+}
+define hidden ccc i32 @forge_nv_core_test(i64 %a) align 64 #0 {
+  %p = load i32, ptr @qconst_val_used, align 4
+  %v = call i32 @forge_nv_mmio_r32(i64 %a)
+  call void @__blood_trap_integer_overflow(ptr @.site_.fn_abc_0)
+  ret i32 %v
+}
+attributes #0 = { nounwind "probe-stack"="inline-asm" }
+attributes #1 = { cold noreturn nounwind }
+!llvm.module.flags = !{!90300}
+"""
+    let consts = """
+@qconst_val_used = hidden constant [4 x i8] c"\\01\\00\\00\\00", align 4
+@qconst_val_unused = hidden constant [4 x i8] c"\\02\\00\\00\\00", align 4
+"""
+    let res = lower_ir_bundle([user], [consts])?
+    assert res.fns_dropped == 1
+    assert res.traps_rewritten == 1
+    assert res.consts_kept == 1
+    assert res.ir.contains("@qconst_val_used")
+    assert !res.ir.contains("@qconst_val_unused")
+    assert !res.ir.contains(".main$")
+    assert !res.ir.contains("@malloc")
+    assert !res.ir.contains("@.fn_abc")
+    assert !res.ir.contains("probe-stack")
+    assert res.ir.contains("@forge_nv_kernel_trap(i32 2)")
+    assert res.ir.contains("call void @llvm.trap() #2")
+    assert res.ir.contains("declare void @forge_nv_kernel_trap(i32) #1")
+    assert res.ir.contains("declare void @llvm.trap() #2")
+    assert res.ir.contains("attributes #1 = { nounwind noimplicitfloat noredzone }")
+    assert res.ir.contains("attributes #2 = { cold noreturn nounwind noimplicitfloat noredzone }")
+    assert res.ir.contains("fn_ret_thunk_extern")
+    assert res.ir.contains("function_return_thunk_extern")
+    assert res.ir.contains("align 16 #0")
+}
+
+test "lower_ir_bundle rejects forbidden tokens fail-closed" {
+    let cases: [str; 7] = [
+        "  %x = call i32 @_setjmp(ptr %p)",
+        "  @tls = thread_local global i32 0",
+        "  %m = call ptr @malloc(i64 8)",
+        "  %d = fadd double %a, %b",
+        "  %f = fadd float %a, %b",
+        "  %v = add <4 x i32> %a, %b",
+        "  %t = call i32 @__blood_rt_foo()",
+    ]
+    for c in cases {
+        let ir = "define hidden ccc void @ok() #0 {\n$c\n  ret void\n}\n"
+        let r = try lower_ir_bundle([ir], [])
+        assert r.is_err()
+    }
+}
+
+test "verify_kernel_object rejects FP, red-zone, TLS reloc, bad undef and accepts clean kernel code" {
+    let clean_dis = """
+Disassembly of section .text:
+0000000000000000 <forge_nv_core_x>:
+   0:\t48 83 ec 18\tsub    $0x18,%rsp
+   4:\t89 f8\tmov    %edi,%eax
+   6:\te9 00 00 00 00\tjmp    b <forge_nv_core_x+0xb>
+"""
+    let clean_rel = "000000000007 000000000002 R_X86_64_PLT32 0000000000000000 __x86_return_thunk - 4"
+    let clean_nm = "                 U __x86_return_thunk\n                 U __x86_indirect_thunk_rax\n                 U forge_nv_mmio_r32\n                 U memcpy\n"
+    let s = verify_kernel_object(clean_dis, clean_rel, clean_nm)?
+    assert s.undef_count == 4
+    assert s.insn_lines == 3
+
+    assert (try check_objdump("   0:\t0f 28 c1\tmovaps %xmm1,%xmm0\n")).is_err()
+    assert (try check_objdump("   0:\t48 89 44 24 f8\tmov %rax,-0x8(%rsp)\n")).is_err()
+    assert (try check_readelf_relocs("0001 R_X86_64_TPOFF32 0 foo")).is_err()
+    assert (try check_nm_undef("                 U malloc\n")).is_err()
+}

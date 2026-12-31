@@ -1,0 +1,55 @@
+namespace forge_nv_core
+
+@derive(Copy, Eq)
+pub struct SyncObjTimeline {
+    pub value: u64,
+}
+
+@repr(C)
+@derive(Copy, Eq)
+pub struct TimelineTestResult {
+    pub initial: u64,
+    pub after_advance: u64,
+    pub regress_rejected: u32,
+    pub signaled_check: u32,
+    pub passed: u32,
+    pub _pad: u32,
+}
+
+pub fn timeline_new(initial: u64) -> SyncObjTimeline {
+    SyncObjTimeline { value: initial }
+}
+
+pub fn timeline_advance(mut t: SyncObjTimeline, point: u64) -> bool {
+    if point <= t.value {
+        return false
+    }
+    t.value = point
+    true
+}
+
+pub fn timeline_is_signaled(t: SyncObjTimeline, query: u64) -> bool {
+    t.value >= query
+}
+
+pub fn run_timeline_selftest() -> TimelineTestResult {
+    let t = timeline_new(10u64)
+    let init = t.value
+    let a1 = timeline_advance(mut t, 25u64)
+    let after = t.value
+    let reg1 = !timeline_advance(mut t, 25u64)
+    let reg2 = !timeline_advance(mut t, 12u64)
+    let sig_yes = timeline_is_signaled(t, 20u64) && timeline_is_signaled(t, 25u64)
+    let sig_no = !timeline_is_signaled(t, 26u64)
+    let reg_ok = if reg1 && reg2 { 1u32 } else { 0u32 }
+    let sig_ok = if sig_yes && sig_no { 1u32 } else { 0u32 }
+    let passed = if a1 && after == 25u64 && reg_ok == 1u32 && sig_ok == 1u32 { 1u32 } else { 0u32 }
+    TimelineTestResult {
+        initial: init,
+        after_advance: after,
+        regress_rejected: reg_ok,
+        signaled_check: sig_ok,
+        passed,
+        _pad: 0u32,
+    }
+}

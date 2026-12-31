@@ -1,0 +1,58 @@
+{
+  "device": "/dev/forge_nv_probe",
+  "all_passed": true,
+  "info": {
+    "passed": true,
+    "rc": 0,
+    "abi_version": 1,
+    "bar0_map_bytes": 4096,
+    "bar0_phys": "0xd8000000",
+    "bar1_phys": "0x1800000000",
+    "bar1_size_mib": 32768,
+    "dma_addr": "0x6f7bf000",
+    "boot0_raw": "0x1b2000a1",
+    "boot42_raw": "0x1b2a1000",
+    "arch": "0x1b",
+    "impl_id": "0x2",
+    "rev_major": 1,
+    "rev_minor": 0,
+    "is_gb202": 1
+  },
+  "state_step": {
+    "passed": true,
+    "gaming_stream_tag": 4,
+    "gaming_tag": 3,
+    "idle_tag": 2,
+    "final_fault_tag": 7,
+    "fault_code": 258,
+    "transitions": 7
+  },
+  "dma_ring": {
+    "passed": true,
+    "rc": 0,
+    "ring_bytes": 256,
+    "msgs_sent": 19,
+    "msgs_recvd": 19,
+    "wrap_events": 2,
+    "checksum_tx": "0x8034088a",
+    "checksum_rx": "0x8034088a"
+  },
+  "slab64": {
+    "passed": true,
+    "rc": 0,
+    "capacity": 64,
+    "alloc_ok": 64,
+    "exhaust_rejected": 1,
+    "free_ok": 2,
+    "reuse_ok": 1,
+    "leak_count": 0
+  },
+  "timeline": {
+    "passed": true,
+    "rc": 0,
+    "initial": 10,
+    "after_advance": 25,
+    "regress_rejected": 1,
+    "signaled_check": 1
+  }
+}

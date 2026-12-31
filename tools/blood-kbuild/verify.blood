@@ -1,0 +1,148 @@
+namespace blood_kbuild
+
+pub enum VerifyError {
+    ForbiddenInsn { line: str },
+    RedZoneAccess { line: str },
+    TlsReloc { line: str },
+    ForbiddenUndef { sym: str },
+    ObjtoolFailed { detail: str },
+}
+
+@derive(Copy)
+pub struct VerifySummary {
+    pub undef_count: u64,
+    pub insn_lines: u64,
+}
+
+priv fn contains_fp_or_simd_insn(line: str) -> bool {
+    let toks: [str; 22] = [
+        "%xmm",
+        "%ymm",
+        "%zmm",
+        "%mm0",
+        "%mm1",
+        "%mm2",
+        "%mm3",
+        "%mm4",
+        "%mm5",
+        "%mm6",
+        "%mm7",
+        "%st(",
+        " movss",
+        " movsd",
+        " movaps",
+        " movups",
+        " movdqa",
+        " movdqu",
+        " pxor",
+        " xorps",
+        " xorpd",
+        " vzero",
+    ]
+    for t in toks {
+        if line.contains(t) { return true }
+    }
+    if line.contains(" cvtsi") || line.contains(" fild") || line.contains(" fstp") || line.contains(" fld") {
+        return true
+    }
+    false
+}
+
+pub fn is_red_zone_access(line: str) -> bool {
+    let found = try line.find("(%rsp)")
+    let .Ok(idx) = found else { return false }
+    // Walk backwards over hex digits + optional 'x' + '0' looking for '-'
+    if idx == 0 { return false }
+    let i = idx
+    while i > 0 {
+        let b = line.byte(i - 1)
+        let is_hex = (b >= 48u8 && b <= 57u8)
+            || (b >= 97u8 && b <= 102u8)
+            || (b >= 65u8 && b <= 70u8)
+            || b == 120u8
+        if is_hex {
+            i -= 1
+        } else {
+            return b == 45u8 // '-'
+        }
+    }
+    false
+}
+
+pub fn check_objdump(text: str) -> u64 fails { VerifyError } {
+    let insn_lines: u64 = 0
+    for line in text.lines() {
+        let trimmed = line.trim()
+        if trimmed.is_empty() { continue }
+        if !trimmed.contains(":") { continue }
+        // Skip section/file headers
+        if trimmed.contains("file format") || trimmed.starts_with("Disassembly of section") {
+            continue
+        }
+        // Only inspect instruction lines (containing a tab after address)
+        if !line.contains("\t") { continue }
+        insn_lines += 1
+        if contains_fp_or_simd_insn(line) {
+            fail .ForbiddenInsn { line: trimmed }
+        }
+        if is_red_zone_access(line) {
+            fail .RedZoneAccess { line: trimmed }
+        }
+    }
+    insn_lines
+}
+
+pub fn check_readelf_relocs(text: str) fails { VerifyError } {
+    let toks: [str; 9] = [
+        "R_X86_64_TLS",
+        "R_X86_64_TPOFF",
+        "R_X86_64_DTPOFF",
+        "R_X86_64_GOTTPOFF",
+        "R_X86_64_TLSGD",
+        "R_X86_64_TLSLD",
+        "__tls_get_addr",
+        "GOTPCREL",
+        "REX_GOTP",
+    ]
+    for line in text.lines() {
+        for t in toks {
+            if line.contains(t) {
+                fail .TlsReloc { line: line.trim() }
+            }
+        }
+    }
+}
+
+pub fn is_allowed_undef(sym: str) -> bool {
+    if sym == "__x86_return_thunk" { return true }
+    if sym.starts_with("__x86_indirect_thunk_") { return true }
+    if sym.starts_with("forge_nv_") { return true }
+    if sym == "memcpy" || sym == "memset" || sym == "memmove" { return true }
+    false
+}
+
+pub fn check_nm_undef(text: str) -> u64 fails { VerifyError } {
+    let count: u64 = 0
+    for line in text.lines() {
+        let trimmed = line.trim()
+        if trimmed.is_empty() { continue }
+        let sym = if trimmed.starts_with("U ") {
+            trimmed[2..trimmed.len()].trim()
+        } else {
+            trimmed.clone()
+        }
+        if sym.is_empty() { continue }
+        if !is_allowed_undef(sym) {
+            fail .ForbiddenUndef { sym }
+        }
+        count += 1
+    }
+    count
+}
+
+pub fn verify_kernel_object(objdump_text: str, reloc_text: str, nm_text: str) -> VerifySummary fails { VerifyError } {
+    let insn_lines = check_objdump(objdump_text)?
+    check_readelf_relocs(reloc_text)?
+    let undef_count = check_nm_undef(nm_text)?
+    VerifySummary { undef_count, insn_lines }
+}

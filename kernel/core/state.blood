@@ -1,0 +1,121 @@
+namespace forge_nv_core
+
+@derive(Copy, Eq)
+pub enum ResetReason {
+    None,
+    Watchdog,
+    GspHang,
+    UserRequest,
+    PcieErr,
+}
+
+@derive(Copy, Eq)
+pub enum Gb202State {
+    Init,
+    GspBoot,
+    Idle,
+    Gaming,
+    GamingStream,
+    Compute,
+    Reset { reason: ResetReason },
+    Fault { code: u32 },
+}
+
+pub const STATE_INIT: u32 = 0u32
+pub const STATE_GSP_BOOT: u32 = 1u32
+pub const STATE_IDLE: u32 = 2u32
+pub const STATE_GAMING: u32 = 3u32
+pub const STATE_GAMING_STREAM: u32 = 4u32
+pub const STATE_COMPUTE: u32 = 5u32
+pub const STATE_RESET: u32 = 6u32
+pub const STATE_FAULT: u32 = 7u32
+
+pub const EV_START_GSP: u32 = 1u32
+pub const EV_GSP_READY: u32 = 2u32
+pub const EV_ENTER_GAMING: u32 = 3u32
+pub const EV_START_STREAM: u32 = 4u32
+pub const EV_STOP_STREAM: u32 = 5u32
+pub const EV_EXIT_GAMING: u32 = 6u32
+pub const EV_ENTER_COMPUTE: u32 = 7u32
+pub const EV_EXIT_COMPUTE: u32 = 8u32
+pub const EV_RESET_REQ: u32 = 9u32
+pub const EV_RESET_DONE: u32 = 10u32
+pub const EV_FAULT: u32 = 11u32
+
+@repr(C)
+@derive(Copy, Eq)
+pub struct ProbeStateSnapshot {
+    pub state_tag: u32,
+    pub fault_code: u32,
+    pub transition_count: u32,
+    pub flags: u32,
+}
+
+pub fn state_tag(s: Gb202State) -> u32 {
+    match s {
+        .Init => STATE_INIT,
+        .GspBoot => STATE_GSP_BOOT,
+        .Idle => STATE_IDLE,
+        .Gaming => STATE_GAMING,
+        .GamingStream => STATE_GAMING_STREAM,
+        .Compute => STATE_COMPUTE,
+        .Reset { .. } => STATE_RESET,
+        .Fault { .. } => STATE_FAULT,
+    }
+}
+
+pub fn state_fault_code(s: Gb202State) -> u32 {
+    match s {
+        .Fault { code } => code,
+        _ => 0u32,
+    }
+}
+
+pub fn decode_state(tag: u32, fault_code: u32) -> Gb202State {
+    if tag == STATE_INIT { .Init }
+    else if tag == STATE_GSP_BOOT { .GspBoot }
+    else if tag == STATE_IDLE { .Idle }
+    else if tag == STATE_GAMING { .Gaming }
+    else if tag == STATE_GAMING_STREAM { .GamingStream }
+    else if tag == STATE_COMPUTE { .Compute }
+    else if tag == STATE_RESET { .Reset { reason: .UserRequest } }
+    else { .Fault { code: fault_code } }
+}
+
+pub fn next_state(state: Gb202State, event: u32) -> Gb202State {
+    if event == EV_FAULT {
+        return .Fault { code: state_tag(state) + 0x100u32 }
+    }
+    if event == EV_RESET_REQ {
+        return match state {
+            .Fault { .. } => .Reset { reason: .Watchdog },
+            .GspBoot => .Reset { reason: .GspHang },
+            _ => .Reset { reason: .UserRequest },
+        }
+    }
+    match state {
+        .Init => if event == EV_START_GSP { .GspBoot } else { .Fault { code: 1u32 } },
+        .GspBoot => if event == EV_GSP_READY { .Idle } else { .Fault { code: 2u32 } },
+        .Idle => {
+            if event == EV_ENTER_GAMING { .Gaming }
+            else if event == EV_ENTER_COMPUTE { .Compute }
+            else { .Idle }
+        },
+        .Gaming => {
+            if event == EV_START_STREAM { .GamingStream }
+            else if event == EV_EXIT_GAMING { .Idle }
+            else { .Gaming }
+        },
+        .GamingStream => {
+            if event == EV_STOP_STREAM { .Gaming }
+            else if event == EV_EXIT_GAMING { .Idle }
+            else { .GamingStream }
+        },
+        .Compute => {
+            if event == EV_EXIT_COMPUTE { .Idle }
+            else { .Compute }
+        },
+        .Reset { .. } => if event == EV_RESET_DONE { .Init } else { state },
+        .Fault { code } => .Fault { code },
+    }
+}

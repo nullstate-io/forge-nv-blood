@@ -1,0 +1,84 @@
+namespace forge_nv_core
+
+pub const NV_PMC_BOOT_0: u32 = 0x0u32
+pub const NV_PMC_BOOT_42: u32 = 0xA00u32
+pub const GB202_ARCH_IMPL_ID: u32 = 0x1B2u32
+
+pub shareable extern service KernelMmio {
+    fn r32(offset: u32) -> u32 = "forge_nv_mmio_r32"
+    fn w32(offset: u32, val: u32) = "forge_nv_mmio_w32"
+    fn fence_mb() = "forge_nv_fence_mb"
+    fn dma_r32(word_idx: u32) -> u32 = "forge_nv_dma_r32"
+    fn dma_w32(word_idx: u32, val: u32) = "forge_nv_dma_w32"
+}
+
+pub service HwBus {
+    fn r32(offset: u32) -> u32
+    fn w32(offset: u32, val: u32)
+    fn fence_mb()
+    fn dma_r32(word_idx: u32) -> u32
+    fn dma_w32(word_idx: u32, val: u32)
+}
+
+@repr(C)
+@derive(Copy, Eq)
+pub struct Bar0Map {
+    pub virt_base: u64,
+    pub phys_base: u64,
+    pub size: u64,
+    pub read_only: u32,
+    pub _pad: u32,
+}
+
+@repr(C)
+@derive(Copy, Eq)
+pub struct Bar1Map {
+    pub phys_base: u64,
+    pub size: u64,
+    pub rebar_enabled: u32,
+    pub _pad: u32,
+}
+
+@repr(C)
+@derive(Copy, Eq)
+pub struct Boot0Decoded {
+    pub boot0_raw: u32,
+    pub boot42_raw: u32,
+    pub arch: u32,
+    pub impl_id: u32,
+    pub rev_major: u32,
+    pub rev_minor: u32,
+    pub is_gb202: u32,
+    pub _pad: u32,
+}
+
+pub fn decode_boot_regs(boot0_raw: u32, boot42_raw: u32) -> Boot0Decoded {
+    let arch = (boot42_raw >> 24u32) & 0x1Fu32
+    let impl_id = (boot42_raw >> 20u32) & 0xFu32
+    let rev_major = (boot42_raw >> 12u32) & 0xFu32
+    let rev_minor = (boot42_raw >> 8u32) & 0xFu32
+    let arch_impl = (boot42_raw >> 20u32) & 0x1FFu32
+    let is_gb202 = if arch_impl == GB202_ARCH_IMPL_ID { 1u32 } else { 0u32 }
+    Boot0Decoded {
+        boot0_raw,
+        boot42_raw,
+        arch,
+        impl_id,
+        rev_major,
+        rev_minor,
+        is_gb202,
+        _pad: 0u32,
+    }
+}
+
+priv fn read_boot_info() -> Boot0Decoded needs { HwBus } {
+    let b0 = HwBus.r32(NV_PMC_BOOT_0)
+    let b42 = HwBus.r32(NV_PMC_BOOT_42)
+    decode_boot_regs(b0, b42)
+}
+
+pub fn read_boot_info_hw() -> Boot0Decoded needs { KernelMmio } {
+    let b0 = KernelMmio.r32(NV_PMC_BOOT_0)
+    let b42 = KernelMmio.r32(NV_PMC_BOOT_42)
+    decode_boot_regs(b0, b42)
+}

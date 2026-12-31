@@ -1,0 +1,9 @@
+Package {
+    name: "probe_cli"
+    version: "0.1.0"
+    src: "."
+    entry: "probe_cli.main"
+    caps: [.Stdio, .Fs]
+    test_caps: [.Stdio, .Fs]
+    ffi: Ffi { symbols: ["open", "close", "ioctl"] }
+}

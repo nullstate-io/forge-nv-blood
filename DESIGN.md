@@ -99,3 +99,61 @@ Tested directly on Forge with Blood `0.0.26` (`~/.blood/toolchains/v0.0.26/blood
 4. **Tuned Stock defaults:** Once measured, keep Tuned Stock (`600 W` cap, CCD affinity, `fps_limit=0`, `4K240` G-SYNC, `InitializeSystemMemoryAllocations=0`, `EnablePCIERelaxedOrderingMode=1`, `EnableGpuFirmwareLogs=0`) permanently or revert to stock after benchmarking?
 5. **Click-to-photon hardware:** Do you have a photodiode / LDAT / high-speed camera for true end-to-end click-to-photon measurement?
 6. **Debug kernel:** Build a non-default `7.0.0-44` debug kernel (KASAN + lockdep) GRUB entry for Stage 2 kernel QA?
+
+---
+
+## 7. Stage 1 Complete — Ring-0 Blood Toolchain & Live `forge_nv_probe.ko` Proof (2026-12-31)
+
+**Ian's words (quoted verbatim):**
+- `"Do NOT port NVIDIA's C driver file-by-file. Apply blood-native doctrine: start from the physics of a single RTX 5090 workstation and rebuild only what this machine needs"` (Stage 0 kickoff prompt)
+- `"Okay do it."` (2026-12-31 14:21, approving Stage 1)
+
+**Suggestions, not Ian's words:**
+- Kept `blood-src-0.0.26` untouched in Stage 1 and built `tools/blood-kbuild/` (pure Blood `0.0.26`) to lower `--emit ir` user shards via `clang-18` + `objtool` + fail-closed ELF verifier, avoiding a 73-file `Wasm32Unknown` compiler fork.
+- Stripped ` nonlazybind` from `declare` lines in `tools/blood-kbuild/lower.blood` after live `insmod` flagged Linux reloc `42` (`R_X86_64_REX_GOTPCRELX`). That eliminated both the unsupported relocation and `__x86_indirect_thunk_r11` retpoline calls, turning every MMIO/DMA/fence/trap call into a direct `R_X86_64_PLT32` call.
+- Lowered `@__blood_trap_*` into non-noreturn `call @forge_nv_kernel_trap(i32 <code>)` followed by `call @llvm.trap()` (`ud2`) so `objtool` passes with zero warnings.
+- Ran `objtool --link --module` on a verification copy inside `blood-kbuild` so Kbuild runs `objtool --link --module` once on the final linked `forge_nv_probe.o` without duplicate-section warnings.
+- Added `HwBus` test seam in `kernel/core/` because Blood `0.0.26` forbids mocking `extern service KernelMmio` directly; `@c_fn(..., signal_safe: true)` entries call `KernelMmio` directly with zero `provide` overhead.
+
+### Stage 0 Finalized Reference (Stock vs Tuned Stock `620.70.10`, `n=3` medians)
+- `vkcube_present_immediate`: `26,538.58` -> `22,799.65` (-14.1%; 1% `14,771` -> `7,193`, likely `vblank=1` notification overhead)
+- `vkcube_present_fifo`: `240.01` -> `240.01` (1% `208.77` -> `217.72`, +4.3%)
+- `cp2077_ian`: `166.17` -> `180.95` (+8.9%, 434.1 -> 471.1 W)
+- `cp2077_1080p_low`: `240.86` -> `236.47` (-1.8%, 1% +5.3%, 0.1% `118.18` +41.7%, p99.9 -5.4%)
+- `e33_traversal`: `97.61` -> `97.28` (-0.3%, 431.6 -> 458.3 W)
+- `doom_tda_bench` (`Hebeth`): `94.72` -> `96.91` (+2.3%, 1% +1.6%, p99.9 -2.0%, 499.4 -> 549.8 W, `SW Power Cap` cleared)
+- `cp2077_ian_stream` (4K120 AV1 80 Mbps): `153.13` -> `153.21` (+0.1%, 1% +3.9%, p99.9 -7.3%, NVENC 16%; Moonlight queue delay 6.86 -> 11.79 ms)
+
+### Stage 1 Artifacts & Code Breakdown
+| Component | Files | LOC | Verification |
+|---|---|---:|---|
+| `tools/blood-kbuild/` (pure Blood `0.0.26`) | 5 `.blood` | 865 | `4/4` tests, `check` ok, `0 lint findings`, `488K` binary |
+| `kernel/core/` (Ring-0 Blood GB202 core) | 9 `.blood` | 862 | `4/4` tests (`@budget(max_heap_allocs: 0)`), `check` ok, `0 lint findings`, `5.7K` `.o_shipped` |
+| `kernel/probe-cli/` (pure Blood ioctl client) | 2 `.blood` | 281 | `check` ok, 1 advisory (`large_copy_struct` on 72B `ProbeInfo`), `132K` binary |
+| `kernel/probe/forge_nv_probe_shim.c` | 1 `.c` | 169 | 0 CC warnings, 0 `modpost` warnings, 0 `objtool` warnings |
+| `kernel/probe/forge_nv_probe_uapi.h` | 1 `.h` | 102 | `_Static_assert` on all 8 struct sizes |
+
+### Minimal C Shim Justification (`forge_nv_probe_shim.c`, 169 LOC)
+- `module_init`/`module_exit`, `pci_get_device(0x10de, 0x2b85, NULL)` / `pci_dev_put`: kernel PCI device lookup (no driver binding).
+- `ioremap` (read-only 4 KiB BAR0) / `iounmap` + `readl` / `mb()`: hardware I/O & barrier macros not yet exposed as `std` intrinsics in Blood `0.0.26`.
+- `dma_alloc_coherent` / `dma_free_coherent`: Linux DMA coherent page allocator.
+- `misc_register` / `misc_deregister`, `spin_lock_irqsave`, `copy_from_user` / `copy_to_user`: kernel VFS/ioctl/uaccess `.extable` macros checked by `objtool`.
+- `forge_nv_kernel_trap`: `pr_err` + `BUG()` bridge for Blood trap calls.
+
+### Live Forge Proof (`kernel/probe/STAGE1-PROOF.json`)
+- Module: `forge_nv_probe.ko` (`403K` on disk with debug info, `12,288` bytes resident in `lsmod`, `retpoline: Y`, `vermagic: 7.0.0-44-generic SMP preempt mod_unload modversions`).
+- Static binary gates: 0 FP/SIMD instructions (`KO_NO_FP_SIMD=true`), 0 red-zone accesses, 0 TLS relocations, 0 `GOTPCREL`/`REX_GOTPCRELX` relocations, 0 `__x86_indirect_thunk_*`, only direct `R_X86_64_PLT32` calls into shim + `__x86_return_thunk`.
+- Live hardware read from Blood Ring-0 code (under `safety/guard.sh arm`, never installed to `/lib/modules`):
+  - `bar0_phys`: `0xd8000000` (`4096` B read-only), `bar1_phys`: `0x1800000000`, `bar1_size_mib`: `32768`
+  - `dma_addr`: `0x6f7bf000`
+  - `boot0_raw`: `0x1b2000a1`, `boot42_raw`: `0x1b2a1000` -> `arch: 0x1b`, `impl_id: 0x2`, `is_gb202: 1`
+- All 5 ioctl self-tests **PASS** (`probe_cli_rc=0`, valid JSON):
+  - `info`: PASS
+  - `state_step`: PASS (`7` transitions, `gaming_stream=4`, `gaming=3`, `idle=2`, `fault=7`, `fault_code=258`)
+  - `dma_ring`: PASS (`256` B, `19/19` msgs, `2` wraps, `tx=rx=0x8034088a`)
+  - `slab64`: PASS (`64/64` alloc, exhaust rejected, `2` freed, double-free rejected + reused, `0` leaks)
+  - `timeline`: PASS (`10 -> 25`, regression rejected, signaled check passed)
+- Unload & dmesg: `forge_nv_probe: loaded abi=1 bar0=0xd8000000 bar1=32768 MiB dma=0x6f7bf000` -> `forge_nv_probe: unloaded cleanly`. Zero warnings/oopses/new taint bits (`tainted=12288`, unchanged from stock `nvidia.ko`). Post-unload `600.00 W`, `3840x2160_240`, `ColorSpace=1`, `forged`/`forge-media-api`/`forge-blood-serve` active.
+
+### Known Stage 1 Finding Queued for Stage 2A
+- Live `NV_PMC_BOOT_42` read `0x1b2a1000`: `mmio.blood` currently decodes `rev_major` from `[15:12]` (`1`) and `rev_minor` from `[11:8]` (`0`). On Blackwell `GB202`, `A1` stepping sits at `[19:16]=0xA` and `[15:12]=0x1` (matching `boot0_raw=0x1b2000a1`). Fix bit shifts in Stage 2A and add unit test with `0x1b2a1000`.

@@ -10,3 +10,12 @@ baseline/raw/*.csv
 baseline/raw/*.bin
 safety/crashes/
 probe/build/
+*.o
+*.ko
+*.o_shipped
+build/
+.*.cmd
+*.mod
+*.mod.c
+Module.symvers
+modules.order

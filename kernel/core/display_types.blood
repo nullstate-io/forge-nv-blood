@@ -1,0 +1,52 @@
+namespace forge_nv_core
+
+@repr(C)
+@derive(Copy, Eq)
+pub struct MsixVector {
+    pub irq_num: u32,
+    pub target_cpu: u32,
+    pub ccd_id: u32,
+    pub flags: u32,
+}
+
+@repr(C)
+@derive(Copy, Eq)
+pub struct DmaBufExport {
+    pub dmabuf_fd: i32,
+    pub width: u32,
+    pub height: u32,
+    pub fourcc: u32,
+    pub modifier: u64,
+    pub size_bytes: u64,
+    pub timeline_point: u64,
+}
+
+@repr(C)
+@derive(Copy, Eq)
+pub struct KmsAtomicState {
+    pub crtc_id: u32,
+    pub plane_id: u32,
+    pub width: u32,
+    pub height: u32,
+    pub refresh_mhz: u32,
+    pub vrr_enabled: u32,
+    pub hdr_eotf: u32,
+    pub colorspace: u32,
+    pub allow_tearing: u32,
+    pub _pad: u32,
+}
+
+pub fn default_4k240_kms_state() -> KmsAtomicState {
+    KmsAtomicState {
+        crtc_id: 1u32,
+        plane_id: 1u32,
+        width: 3840u32,
+        height: 2160u32,
+        refresh_mhz: 240004u32,
+        vrr_enabled: 1u32,
+        hdr_eotf: 2u32,
+        colorspace: 1u32,
+        allow_tearing: 1u32,
+        _pad: 0u32,
+    }
+}

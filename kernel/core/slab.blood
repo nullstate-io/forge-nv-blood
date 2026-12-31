@@ -1,0 +1,101 @@
+namespace forge_nv_core
+
+pub const SLAB64_CAP: u32 = 64u32
+pub const SLAB64_INVALID: u32 = 0xFFFF_FFFFu32
+
+@derive(Copy, Eq)
+pub struct VramSlab64 {
+    pub used_mask: u64,
+    pub used_count: u32,
+    pub _pad: u32,
+}
+
+@repr(C)
+@derive(Copy, Eq)
+pub struct SlabTestResult {
+    pub capacity: u32,
+    pub alloc_ok: u32,
+    pub exhaust_rejected: u32,
+    pub free_ok: u32,
+    pub reuse_ok: u32,
+    pub leak_count: u32,
+    pub passed: u32,
+    pub _pad: u32,
+}
+
+pub fn slab64_new() -> VramSlab64 {
+    VramSlab64 { used_mask: 0u64, used_count: 0u32, _pad: 0u32 }
+}
+
+pub fn slab64_alloc(mut s: VramSlab64) -> u32 {
+    if s.used_mask == 0xFFFF_FFFF_FFFF_FFFFu64 {
+        return SLAB64_INVALID
+    }
+    let i: u32 = 0u32
+    while i < SLAB64_CAP {
+        let bit = 1u64 << i.to_u64()
+        if (s.used_mask & bit) == 0u64 {
+            s.used_mask = s.used_mask | bit
+            s.used_count = s.used_count + 1u32
+            return i
+        }
+        i = i + 1u32
+    }
+    SLAB64_INVALID
+}
+
+pub fn slab64_free(mut s: VramSlab64, slot: u32) -> bool {
+    if slot >= SLAB64_CAP {
+        return false
+    }
+    let bit = 1u64 << slot.to_u64()
+    if (s.used_mask & bit) == 0u64 {
+        return false
+    }
+    s.used_mask = s.used_mask ^ bit
+    s.used_count = s.used_count - 1u32
+    true
+}
+
+pub fn run_slab_selftest() -> SlabTestResult {
+    let s = slab64_new()
+    let alloc_ok: u32 = 0u32
+    let i: u32 = 0u32
+    while i < SLAB64_CAP {
+        let slot = slab64_alloc(mut s)
+        if slot == i {
+            alloc_ok = alloc_ok + 1u32
+        }
+        i = i + 1u32
+    }
+    let exhaust = if slab64_alloc(mut s) == SLAB64_INVALID { 1u32 } else { 0u32 }
+    let free_ok: u32 = 0u32
+    if slab64_free(mut s, 7u32) { free_ok = free_ok + 1u32 }
+    if slab64_free(mut s, 42u32) { free_ok = free_ok + 1u32 }
+    // Double free must be rejected
+    let double_free_rejected = !slab64_free(mut s, 7u32)
+    let r1 = slab64_alloc(mut s)
+    let r2 = slab64_alloc(mut s)
+    let reuse_ok = if r1 == 7u32 && r2 == 42u32 && double_free_rejected { 1u32 } else { 0u32 }
+    let j: u32 = 0u32
+    while j < SLAB64_CAP {
+        let _ = slab64_free(mut s, j)
+        j = j + 1u32
+    }
+    let leaks = s.used_count
+    let passed = if alloc_ok == SLAB64_CAP && exhaust == 1u32 && free_ok == 2u32 && reuse_ok == 1u32 && leaks == 0u32 {
+        1u32
+    } else {
+        0u32
+    }
+    SlabTestResult {
+        capacity: SLAB64_CAP,
+        alloc_ok,
+        exhaust_rejected: exhaust,
+        free_ok,
+        reuse_ok,
+        leak_count: leaks,
+        passed,
+        _pad: 0u32,
+    }
+}

@@ -1,0 +1,204 @@
+namespace forge_nv_core
+
+// Header occupies 4 u32 words (16 bytes) per 32-byte GSP RPC ring slot.
+pub const GSP_SLOT_WORDS: u32 = 8u32
+pub const GSP_HDR_MAGIC: u32 = 0x47535031u32
+
+@repr(C)
+@derive(Copy, Eq)
+pub struct GspRpcMsgHeader {
+    pub magic: u32,
+    pub opcode: u32,
+    pub seq: u32,
+    pub checksum: u32,
+}
+
+@repr(C)
+@derive(Copy, Eq)
+pub struct GspSlotWords {
+    pub w0: u32,
+    pub w1: u32,
+    pub w2: u32,
+    pub w3: u32,
+    pub w4: u32,
+    pub w5: u32,
+}
+
+@repr(C)
+@derive(Copy, Eq)
+pub struct DmaTestResult {
+    pub ring_bytes: u32,
+    pub msgs_sent: u32,
+    pub msgs_recvd: u32,
+    pub wrap_events: u32,
+    pub checksum_tx: u32,
+    pub checksum_rx: u32,
+    pub passed: u32,
+    pub _pad: u32,
+}
+
+@derive(Copy)
+pub struct GspRpcRing {
+    pub slot_count: u32,
+    pub head: u32,
+    pub tail: u32,
+}
+
+@overflow(wrap)
+pub fn rpc_checksum(opcode: u32, seq: u32, payload0: u32, payload1: u32) -> u32 {
+    let h = GSP_HDR_MAGIC ^ opcode
+    h = (h * 0x9E3779B1u32) + seq
+    h = h ^ (payload0 + 0x7F4A7C15u32)
+    h = (h << 5u32) | (h >> 27u32)
+    h ^ payload1
+}
+
+pub fn gsp_ring_new(ring_bytes: u32) -> GspRpcRing {
+    let clamped_bytes = if ring_bytes < 64u32 { 64u32 } else if ring_bytes > 2048u32 { 2048u32 } else { ring_bytes }
+    let bytes_per_slot = GSP_SLOT_WORDS * 4u32
+    let slots = clamped_bytes / bytes_per_slot
+    let clamped = if slots < 2u32 { 2u32 } else if slots > 64u32 { 64u32 } else { slots }
+    GspRpcRing { slot_count: clamped, head: 0u32, tail: 0u32 }
+}
+
+pub fn gsp_ring_pack_slot(opcode: u32, seq: u32, p0: u32, p1: u32) -> GspSlotWords {
+    GspSlotWords {
+        w0: GSP_HDR_MAGIC,
+        w1: opcode,
+        w2: seq,
+        w3: rpc_checksum(opcode, seq, p0, p1),
+        w4: p0,
+        w5: p1,
+    }
+}
+
+pub fn gsp_ring_verify_slot(s: GspSlotWords) -> (bool, u32) {
+    let expect = rpc_checksum(s.w1, s.w2, s.w4, s.w5)
+    (s.w0 == GSP_HDR_MAGIC && s.w3 == expect, s.w3)
+}
+
+@overflow(wrap)
+priv fn run_dma_selftest(ring_bytes: u32) -> DmaTestResult needs { HwBus } {
+    let ring = gsp_ring_new(ring_bytes)
+    let total_msgs = ring.slot_count * 2u32 + 3u32
+    let sent: u32 = 0u32
+    let recvd: u32 = 0u32
+    let wraps: u32 = 0u32
+    let tx_acc: u32 = 0u32
+    let rx_acc: u32 = 0u32
+    let all_ok = true
+    let i: u32 = 0u32
+    while i < total_msgs {
+        let op = 0x100u32 + (i & 0xFu32)
+        let p0 = 0xA5A50000u32 ^ i
+        let p1 = i * 2654435761u32
+        let slot = gsp_ring_pack_slot(op, i, p0, p1)
+        let prev_slot = ring.head % ring.slot_count
+        let base = prev_slot * GSP_SLOT_WORDS
+        HwBus.dma_w32(base + 0u32, slot.w0)
+        HwBus.dma_w32(base + 1u32, slot.w1)
+        HwBus.dma_w32(base + 2u32, slot.w2)
+        HwBus.dma_w32(base + 3u32, slot.w3)
+        HwBus.dma_w32(base + 4u32, slot.w4)
+        HwBus.dma_w32(base + 5u32, slot.w5)
+        HwBus.dma_w32(base + 6u32, 0u32)
+        HwBus.dma_w32(base + 7u32, 0u32)
+        std.sync.fence(.Release)
+        HwBus.fence_mb()
+        ring.head = ring.head + 1u32
+        sent = sent + 1u32
+        tx_acc = tx_acc ^ slot.w3
+        let next_slot = ring.head % ring.slot_count
+        if next_slot < prev_slot { wraps = wraps + 1u32 }
+
+        HwBus.fence_mb()
+        std.sync.fence(.Acquire)
+        let rbase = (ring.tail % ring.slot_count) * GSP_SLOT_WORDS
+        let rx = GspSlotWords {
+            w0: HwBus.dma_r32(rbase + 0u32),
+            w1: HwBus.dma_r32(rbase + 1u32),
+            w2: HwBus.dma_r32(rbase + 2u32),
+            w3: HwBus.dma_r32(rbase + 3u32),
+            w4: HwBus.dma_r32(rbase + 4u32),
+            w5: HwBus.dma_r32(rbase + 5u32),
+        }
+        ring.tail = ring.tail + 1u32
+        let (ok, got_c) = gsp_ring_verify_slot(rx)
+        if ok { recvd = recvd + 1u32; rx_acc = rx_acc ^ got_c } else { all_ok = false }
+        i = i + 1u32
+    }
+    let passed = if all_ok && sent == total_msgs && recvd == total_msgs && tx_acc == rx_acc && wraps >= 2u32 { 1u32 } else { 0u32 }
+    DmaTestResult {
+        ring_bytes: ring.slot_count * GSP_SLOT_WORDS * 4u32,
+        msgs_sent: sent,
+        msgs_recvd: recvd,
+        wrap_events: wraps,
+        checksum_tx: tx_acc,
+        checksum_rx: rx_acc,
+        passed,
+        _pad: 0u32,
+    }
+}
+
+@overflow(wrap)
+pub fn run_dma_selftest_hw(ring_bytes: u32) -> DmaTestResult needs { KernelMmio } {
+    let ring = gsp_ring_new(ring_bytes)
+    let total_msgs = ring.slot_count * 2u32 + 3u32
+    let sent: u32 = 0u32
+    let recvd: u32 = 0u32
+    let wraps: u32 = 0u32
+    let tx_acc: u32 = 0u32
+    let rx_acc: u32 = 0u32
+    let all_ok = true
+    let i: u32 = 0u32
+    while i < total_msgs {
+        let op = 0x100u32 + (i & 0xFu32)
+        let p0 = 0xA5A50000u32 ^ i
+        let p1 = i * 2654435761u32
+        let slot = gsp_ring_pack_slot(op, i, p0, p1)
+        let prev_slot = ring.head % ring.slot_count
+        let base = prev_slot * GSP_SLOT_WORDS
+        KernelMmio.dma_w32(base + 0u32, slot.w0)
+        KernelMmio.dma_w32(base + 1u32, slot.w1)
+        KernelMmio.dma_w32(base + 2u32, slot.w2)
+        KernelMmio.dma_w32(base + 3u32, slot.w3)
+        KernelMmio.dma_w32(base + 4u32, slot.w4)
+        KernelMmio.dma_w32(base + 5u32, slot.w5)
+        KernelMmio.dma_w32(base + 6u32, 0u32)
+        KernelMmio.dma_w32(base + 7u32, 0u32)
+        std.sync.fence(.Release)
+        KernelMmio.fence_mb()
+        ring.head = ring.head + 1u32
+        sent = sent + 1u32
+        tx_acc = tx_acc ^ slot.w3
+        let next_slot = ring.head % ring.slot_count
+        if next_slot < prev_slot { wraps = wraps + 1u32 }
+
+        KernelMmio.fence_mb()
+        std.sync.fence(.Acquire)
+        let rbase = (ring.tail % ring.slot_count) * GSP_SLOT_WORDS
+        let rx = GspSlotWords {
+            w0: KernelMmio.dma_r32(rbase + 0u32),
+            w1: KernelMmio.dma_r32(rbase + 1u32),
+            w2: KernelMmio.dma_r32(rbase + 2u32),
+            w3: KernelMmio.dma_r32(rbase + 3u32),
+            w4: KernelMmio.dma_r32(rbase + 4u32),
+            w5: KernelMmio.dma_r32(rbase + 5u32),
+        }
+        ring.tail = ring.tail + 1u32
+        let (ok, got_c) = gsp_ring_verify_slot(rx)
+        if ok { recvd = recvd + 1u32; rx_acc = rx_acc ^ got_c } else { all_ok = false }
+        i = i + 1u32
+    }
+    let passed = if all_ok && sent == total_msgs && recvd == total_msgs && tx_acc == rx_acc && wraps >= 2u32 { 1u32 } else { 0u32 }
+    DmaTestResult {
+        ring_bytes: ring.slot_count * GSP_SLOT_WORDS * 4u32,
+        msgs_sent: sent,
+        msgs_recvd: recvd,
+        wrap_events: wraps,
+        checksum_tx: tx_acc,
+        checksum_rx: rx_acc,
+        passed,
+        _pad: 0u32,
+    }
+}

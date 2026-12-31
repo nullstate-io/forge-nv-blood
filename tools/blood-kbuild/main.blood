@@ -1,0 +1,213 @@
+namespace blood_kbuild
+
+const BLOOD_BIN: str = "/home/ian/.blood/toolchains/v0.0.26/blood"
+const CLANG_BIN: str = "/usr/bin/clang-18"
+const OBJTOOL_BIN: str = "/usr/src/linux-headers-7.0.0-44-generic/tools/objtool/objtool"
+const OBJDUMP_BIN: str = "/usr/bin/objdump"
+const READELF_BIN: str = "/usr/bin/readelf"
+const NM_BIN: str = "/usr/bin/nm"
+
+priv enum CliError {
+    BadArgs { msg: str },
+    ToolFailed { tool: str, detail: str },
+}
+
+priv struct Config {
+    pkg_dir: str,
+    out_obj: str,
+    keep_ir: Option<str>,
+}
+
+priv fn parse_args(args: [str]) -> Config fails { CliError } {
+    let target = ""
+    let pkg_dir = ""
+    let out_obj = ""
+    let keep_ir: Option<str> = .None
+    let i: u64 = 0
+    while i < args.len() {
+        let a = args[i]
+        if a == "--target" {
+            if i + 1 >= args.len() { fail .BadArgs { msg: "--target requires a value" } }
+            target = args[i + 1].clone()
+            i += 2
+        } else if a == "-o" {
+            if i + 1 >= args.len() { fail .BadArgs { msg: "-o requires a value" } }
+            out_obj = args[i + 1].clone()
+            i += 2
+        } else if a == "--keep-ir" {
+            if i + 1 >= args.len() { fail .BadArgs { msg: "--keep-ir requires a value" } }
+            keep_ir = .Some(args[i + 1].clone())
+            i += 2
+        } else if a.starts_with("-") {
+            fail .BadArgs { msg: "unknown flag: $a" }
+        } else {
+            pkg_dir = a.clone()
+            i += 1
+        }
+    }
+    if target != "x86_64-unknown-linux-kernel" {
+        fail .BadArgs { msg: "expected --target x86_64-unknown-linux-kernel" }
+    }
+    if pkg_dir.is_empty() || out_obj.is_empty() {
+        fail .BadArgs { msg: "usage: blood-kbuild --target x86_64-unknown-linux-kernel <pkg_dir> -o <out.o> [--keep-ir <dir>]" }
+    }
+    Config { pkg_dir, out_obj, keep_ir }
+}
+
+priv fn run_cmd_in(prog: str, argv: [str], cwd: Option<str>) -> std.sys.Output needs { std.sys.Process } fails { CliError } {
+    let cmd = std.sys.command(prog)
+    if cwd is .Some(d) { std.sys.in_dir(mut cmd, d) }
+    for a in argv {
+        std.sys.arg(mut cmd, a)
+    }
+    let out = try std.sys.Process.run_status(cmd)
+    let .Ok(o) = out else {
+        fail .ToolFailed { tool: prog.clone(), detail: "spawn/io error" }
+    }
+    match o.status {
+        .Code { code } if code == 0 => o,
+        .Code { code } => fail .ToolFailed { tool: prog.clone(), detail: "exit $code: ${o.stderr.trim()}" },
+        .Signal { number } => fail .ToolFailed { tool: prog.clone(), detail: "signal $number" },
+        .Unknown => fail .ToolFailed { tool: prog.clone(), detail: "unknown exit status" },
+    }
+}
+
+
+
+priv fn run_cmd(prog: str, argv: [str]) -> std.sys.Output needs { std.sys.Process } fails { CliError } {
+    run_cmd_in(prog, argv, .None)?
+}
+
+priv fn read_file_text(path: str) -> str needs { std.sys.Fs } fails { CliError } {
+    try { std.sys.Fs.read_text(path)? } catch {
+        std.sys.IoError { .. } => fail .ToolFailed { tool: "read", detail: path.clone() },
+        std.Malformed { .. } => fail .ToolFailed { tool: "utf8", detail: path.clone() },
+    }
+}
+
+priv fn write_err(msg: str) needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("blood-kbuild: $msg")
+}
+
+priv fn run_build(cfg: Config) -> str needs { std.sys.Fs, std.sys.Process } fails { CliError } {
+    let work_dir = match cfg.keep_ir {
+        .Some(d) => d.clone(),
+        .None => "${cfg.out_obj}.kbuild-ir",
+    }
+    let raw_ir_dir = "$work_dir/raw"
+    try { std.sys.Fs.make_dir_all(work_dir)? } catch { std.sys.IoError { .. } => fail .ToolFailed { tool: "mkdir", detail: work_dir.clone() } }
+    // Remove previous raw dir by running rm -rf so stale shards never mix
+    let _ = run_cmd("/bin/rm", ["-rf", raw_ir_dir.clone()])?
+
+    let abs_raw = if raw_ir_dir.starts_with("/") { raw_ir_dir.clone() } else { "${run_cmd("/bin/pwd", [])?.stdout.trim()}/$raw_ir_dir" }
+    let _ = run_cmd_in(BLOOD_BIN, ["build", "--emit", "ir", ".", "-o", abs_raw], .Some(cfg.pkg_dir.clone()))?
+
+    let mt = read_file_text("$raw_ir_dir/MANIFEST.txt")?
+    let manifest = match try parse_manifest(mt) {
+        .Ok(m) => m,
+        .Err(e) => fail .ToolFailed { tool: "manifest", detail: "${show_lower_err(e)}" },
+    }
+
+    let user_texts: Vec<str> = []
+    for name in manifest.user_shards {
+        user_texts.push(read_file_text("$raw_ir_dir/$name")?)
+    }
+    let const_texts: Vec<str> = []
+    for name in manifest.const_shards {
+        const_texts.push(read_file_text("$raw_ir_dir/$name")?)
+    }
+
+    let lowered = match try lower_ir_bundle(user_texts, const_texts) {
+        .Ok(l) => l,
+        .Err(e) => fail .ToolFailed { tool: "lower", detail: "${show_lower_err(e)}" },
+    }
+
+    let lowered_path = "$work_dir/lowered.ll"
+    let wr = try std.sys.Fs.write_atomic(lowered_path, lowered.ir)
+    if wr.is_err() {
+        fail .ToolFailed { tool: "write", detail: lowered_path }
+    }
+
+    let _ = run_cmd(CLANG_BIN, [
+        "-x", "ir", lowered_path, "-c", "-O2",
+        "--target=x86_64-unknown-linux-gnu",
+        "-mcmodel=kernel",
+        "-Wno-override-module",
+        "-o", cfg.out_obj.clone(),
+    ])?
+
+    let objtool_copy = "${cfg.out_obj}.objtool-check"
+    let _ = run_cmd("/bin/cp", [cfg.out_obj.clone(), objtool_copy.clone()])?
+    let objtool_out = run_cmd(OBJTOOL_BIN, [
+        "--hacks=jump_label",
+        "--hacks=noinstr",
+        "--hacks=skylake",
+        "--prefix=16",
+        "--retpoline",
+        "--rethunk",
+        "--sls",
+        "--stackval",
+        "--static-call",
+        "--uaccess",
+        "--link",
+        "--module",
+        objtool_copy.clone(),
+    ])?
+    let _ = run_cmd("/bin/rm", ["-f", objtool_copy])?
+    if !objtool_out.stdout.trim().is_empty() || !objtool_out.stderr.trim().is_empty() {
+        fail .ToolFailed { tool: "objtool", detail: "warning output: ${objtool_out.stdout}${objtool_out.stderr}" }
+    }
+
+    let dis = run_cmd(OBJDUMP_BIN, ["-d", cfg.out_obj.clone()])?
+    let rel = run_cmd(READELF_BIN, ["-r", cfg.out_obj.clone()])?
+    let nm = run_cmd(NM_BIN, ["-u", cfg.out_obj.clone()])?
+
+    let verified = match try verify_kernel_object(dis.stdout, rel.stdout, nm.stdout) {
+        .Ok(v) => v,
+        .Err(e) => fail .ToolFailed { tool: "verify", detail: "${show_verify_err(e)}" },
+    }
+
+    if cfg.keep_ir is .None {
+        let _ = run_cmd("/bin/rm", ["-rf", work_dir.clone()])?
+    }
+
+    "ok out=${cfg.out_obj} user_shards=${lowered.user_shards} consts=${lowered.consts_kept} traps_rewritten=${lowered.traps_rewritten} fns_dropped=${lowered.fns_dropped} insns=${verified.insn_lines} undef=${verified.undef_count}\n"
+}
+
+priv fn show_lower_err(e: LowerError) -> str {
+    match e {
+        .NoUserShard => "no user shard in MANIFEST.txt",
+        .ForbiddenToken { token, line } => "forbidden token \"$token\" in: $line",
+        .MalformedManifest { line } => "malformed manifest line: $line",
+        .MissingConst { name } => "missing const definition: $name",
+    }
+}
+
+priv fn show_verify_err(e: VerifyError) -> str {
+    match e {
+        .ForbiddenInsn { line } => "forbidden FP/SIMD instruction: $line",
+        .RedZoneAccess { line } => "red-zone stack access: $line",
+        .TlsReloc { line } => "TLS relocation: $line",
+        .ForbiddenUndef { sym } => "undefined symbol not on kernel allowlist: $sym",
+        .ObjtoolFailed { detail } => "objtool failed: $detail",
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        let cfg = match try parse_args(args) {
+            .Ok(c) => c,
+            .Err(CliError.BadArgs { msg }) => { write_err(msg); return 2u8 },
+            .Err(CliError.ToolFailed { tool, detail }) => { write_err("$tool: $detail"); return 1u8 },
+        }
+        match try run_build(cfg) {
+            .Ok(msg) => {
+                try { std.sys.Stdio.write_out(msg)? } catch { std.sys.IoError { .. } => { write_err("failed writing stdout"); return 1u8 } }
+                0u8
+            },
+            .Err(CliError.BadArgs { msg }) => { write_err(msg); 2u8 },
+            .Err(CliError.ToolFailed { tool, detail }) => { write_err("$tool: $detail"); 1u8 },
+        }
+    }
+}

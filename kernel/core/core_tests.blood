@@ -1,0 +1,104 @@
+namespace forge_nv_core
+
+priv struct FakeHwState {
+    boot0: u32,
+    boot42: u32,
+    dma: [u32; 1024],
+    fences: u32,
+}
+
+priv layer FakeGb202Mmio: HwBus {
+    let hw: std.sync.Shared<std.sync.Mutex<FakeHwState>> = std.sync.Shared.new_mutex<FakeHwState>(FakeHwState {
+        boot0: 0x1B2000A1u32,
+        boot42: 0x1B2010A1u32,
+        dma: [0u32; 1024],
+        fences: 0u32,
+    })
+
+    fn r32(offset: u32) -> u32 {
+        std.sync.Shared.with_mutex(hw) { mut st =>
+            if offset == NV_PMC_BOOT_0 { st.boot0 }
+            else if offset == NV_PMC_BOOT_42 { st.boot42 }
+            else { 0u32 }
+        }
+    }
+    fn w32(_offset: u32, _val: u32) {}
+    fn fence_mb() {
+        std.sync.Shared.with_mutex(hw) { mut st =>
+            st.fences = st.fences + 1u32
+        }
+    }
+    fn dma_r32(word_idx: u32) -> u32 {
+        std.sync.Shared.with_mutex(hw) { mut st =>
+            if word_idx < 1024u32 { st.dma[word_idx.to_u64()] } else { 0u32 }
+        }
+    }
+    fn dma_w32(word_idx: u32, val: u32) {
+        std.sync.Shared.with_mutex(hw) { mut st =>
+            if word_idx < 1024u32 { st.dma[word_idx.to_u64()] = val }
+        }
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn bench_state_walk() -> u32 {
+    let s: Gb202State = .Init
+    s = next_state(s, EV_START_GSP)
+    s = next_state(s, EV_GSP_READY)
+    s = next_state(s, EV_ENTER_GAMING)
+    s = next_state(s, EV_START_STREAM)
+    s = next_state(s, EV_STOP_STREAM)
+    s = next_state(s, EV_EXIT_GAMING)
+    s = next_state(s, EV_ENTER_COMPUTE)
+    s = next_state(s, EV_EXIT_COMPUTE)
+    state_tag(s)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn bench_slab_zero_alloc() -> u32 {
+    let r = run_slab_selftest()
+    r.passed
+}
+
+@budget(max_heap_allocs: 0)
+priv fn bench_timeline_zero_alloc() -> u32 {
+    let r = run_timeline_selftest()
+    r.passed
+}
+
+test "Gb202State machine transitions cleanly with zero heap allocs" {
+    assert bench_state_walk() == STATE_IDLE
+    assert state_tag(next_state(.Gaming, EV_RESET_REQ)) == STATE_RESET
+    assert state_tag(next_state(.Reset { reason: .UserRequest }, EV_RESET_DONE)) == STATE_INIT
+    assert state_tag(next_state(.Init, EV_GSP_READY)) == STATE_FAULT
+}
+
+test "read_boot_info decodes simulated GB202 BOOT_0 and BOOT_42" {
+    provide { FakeGb202Mmio } {
+        let info = read_boot_info()
+        assert info.boot0_raw == 0x1B2000A1u32
+        assert info.boot42_raw == 0x1B2010A1u32
+        assert info.arch == 0x1Bu32
+        assert info.impl_id == 0x2u32
+        assert info.is_gb202 == 1u32
+    }
+}
+
+test "GspRpcRing wraparound, fence ordering, and checksum verification" {
+    provide { FakeGb202Mmio } {
+        let res = run_dma_selftest(256u32)
+        assert res.passed == 1u32
+        assert res.msgs_sent == res.msgs_recvd
+        assert res.checksum_tx == res.checksum_rx
+        assert res.wrap_events >= 2u32
+    }
+}
+
+test "VramSlab64 and SyncObjTimeline pass with zero heap allocs" {
+    assert bench_slab_zero_alloc() == 1u32
+    assert bench_timeline_zero_alloc() == 1u32
+    let k = default_4k240_kms_state()
+    assert k.width == 3840u32
+    assert k.height == 2160u32
+    assert k.refresh_mhz == 240004u32
+}

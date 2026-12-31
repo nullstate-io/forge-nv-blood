@@ -1,0 +1,272 @@
+namespace probe_cli
+
+const O_RDWR: i32 = 2i32
+const DEV_PATH: str = "/dev/forge_nv_probe"
+
+const IOC_INFO: u64 = 0x80484601u64
+const IOC_STATE_STEP: u64 = 0xC0184602u64
+const IOC_DMA_TEST: u64 = 0xC0284603u64
+const IOC_SLAB_TEST: u64 = 0x80204604u64
+const IOC_TIMELINE_TEST: u64 = 0x80204605u64
+
+const STATE_IDLE: u32 = 2u32
+const STATE_GAMING: u32 = 3u32
+const STATE_GAMING_STREAM: u32 = 4u32
+const STATE_FAULT: u32 = 7u32
+
+const EV_START_GSP: u32 = 1u32
+const EV_GSP_READY: u32 = 2u32
+const EV_ENTER_GAMING: u32 = 3u32
+const EV_START_STREAM: u32 = 4u32
+const EV_STOP_STREAM: u32 = 5u32
+const EV_EXIT_GAMING: u32 = 6u32
+const EV_FAULT: u32 = 11u32
+
+@repr(C)
+@derive(Copy)
+pub struct Boot0Decoded {
+    pub boot0_raw: u32,
+    pub boot42_raw: u32,
+    pub arch: u32,
+    pub impl_id: u32,
+    pub rev_major: u32,
+    pub rev_minor: u32,
+    pub is_gb202: u32,
+    pub _pad: u32,
+}
+
+@repr(C)
+@derive(Copy)
+pub struct ProbeInfo {
+    pub abi_version: u32,
+    pub bar0_map_bytes: u32,
+    pub bar0_phys: u64,
+    pub bar1_phys: u64,
+    pub bar1_size: u64,
+    pub dma_addr: u64,
+    pub boot: Boot0Decoded,
+}
+
+@repr(C)
+@derive(Copy)
+pub struct StateSnapshot {
+    pub state_tag: u32,
+    pub fault_code: u32,
+    pub transition_count: u32,
+    pub flags: u32,
+}
+
+@repr(C)
+@derive(Copy)
+pub struct StateReq {
+    pub event: u32,
+    pub _pad: u32,
+    pub snap: StateSnapshot,
+}
+
+@repr(C)
+@derive(Copy)
+pub struct DmaResult {
+    pub ring_bytes: u32,
+    pub msgs_sent: u32,
+    pub msgs_recvd: u32,
+    pub wrap_events: u32,
+    pub checksum_tx: u32,
+    pub checksum_rx: u32,
+    pub passed: u32,
+    pub _pad: u32,
+}
+
+@repr(C)
+@derive(Copy)
+pub struct DmaReq {
+    pub ring_bytes: u32,
+    pub _pad: u32,
+    pub result: DmaResult,
+}
+
+@repr(C)
+@derive(Copy)
+pub struct SlabResult {
+    pub capacity: u32,
+    pub alloc_ok: u32,
+    pub exhaust_rejected: u32,
+    pub free_ok: u32,
+    pub reuse_ok: u32,
+    pub leak_count: u32,
+    pub passed: u32,
+    pub _pad: u32,
+}
+
+@repr(C)
+@derive(Copy)
+pub struct TimelineResult {
+    pub initial: u64,
+    pub after_advance: u64,
+    pub regress_rejected: u32,
+    pub signaled_check: u32,
+    pub passed: u32,
+    pub _pad: u32,
+}
+
+priv shareable extern service DevSys {
+    fn open(path: std.ffi.CStr, flags: i32) -> i32 = "open"
+    fn close(fd: i32) -> i32 = "close"
+    fn ioctl_info(fd: i32, req: u64, ...mut out: ProbeInfo) -> i32 = "ioctl"
+    fn ioctl_state(fd: i32, req: u64, ...mut out: StateReq) -> i32 = "ioctl"
+    fn ioctl_dma(fd: i32, req: u64, ...mut out: DmaReq) -> i32 = "ioctl"
+    fn ioctl_slab(fd: i32, req: u64, ...mut out: SlabResult) -> i32 = "ioctl"
+    fn ioctl_timeline(fd: i32, req: u64, ...mut out: TimelineResult) -> i32 = "ioctl"
+}
+
+priv fn hex_u64(v: u64) -> str {
+    let digits = "0123456789abcdef"
+    if v == 0u64 { return "0x0" }
+    let rev: Vec<u8> = []
+    let x = v
+    while x > 0u64 {
+        let idx = (x & 0xFu64)
+        rev.push(digits.byte(idx))
+        x = x >> 4u64
+    }
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    out.push_str("0x")
+    let i = rev.len()
+    while i > 0u64 {
+        i -= 1u64
+        out.push_byte(rev[i])
+    }
+    out.to_str() catch { std.Malformed { .. } => "0x0" }
+}
+
+priv fn step_ev(fd: i32, mut req: StateReq, ev: u32) -> i32 needs { DevSys } {
+    req.event = ev
+    DevSys.ioctl_state(fd, IOC_STATE_STEP, mut req)
+}
+
+priv fn run_probe() -> u8 needs { DevSys, std.sys.Stdio } {
+    let fd = DevSys.open(c"/dev/forge_nv_probe", O_RDWR)
+    if fd < 0i32 {
+        std.sys.Stdio.eprintln("probe-cli: failed to open $DEV_PATH (fd=$fd)")
+        return 1u8
+    }
+
+    let info = ProbeInfo {
+        abi_version: 0u32, bar0_map_bytes: 0u32,
+        bar0_phys: 0u64, bar1_phys: 0u64, bar1_size: 0u64, dma_addr: 0u64,
+        boot: Boot0Decoded { boot0_raw: 0u32, boot42_raw: 0u32, arch: 0u32, impl_id: 0u32, rev_major: 0u32, rev_minor: 0u32, is_gb202: 0u32, _pad: 0u32 },
+    }
+    let rc_info = DevSys.ioctl_info(fd, IOC_INFO, mut info)
+    let info_ok = rc_info == 0i32 && info.abi_version == 1u32 && info.bar0_map_bytes == 4096u32 && info.dma_addr != 0u64 && info.boot.boot0_raw != 0u32
+
+    let sreq = StateReq {
+        event: 0u32, _pad: 0u32,
+        snap: StateSnapshot { state_tag: 0u32, fault_code: 0u32, transition_count: 0u32, flags: 0u32 },
+    }
+    let sr0 = step_ev(fd, mut sreq, EV_START_GSP)
+    let sr1 = step_ev(fd, mut sreq, EV_GSP_READY)
+    let sr2 = step_ev(fd, mut sreq, EV_ENTER_GAMING)
+    let sr3 = step_ev(fd, mut sreq, EV_START_STREAM)
+    let tag_gs = sreq.snap.state_tag
+    let sr4 = step_ev(fd, mut sreq, EV_STOP_STREAM)
+    let tag_g = sreq.snap.state_tag
+    let sr5 = step_ev(fd, mut sreq, EV_EXIT_GAMING)
+    let tag_idle = sreq.snap.state_tag
+    let sr6 = step_ev(fd, mut sreq, EV_FAULT)
+    let state_ok = sr0 == 0i32 && sr1 == 0i32 && sr2 == 0i32 && sr3 == 0i32 && sr4 == 0i32 && sr5 == 0i32 && sr6 == 0i32
+        && tag_gs == STATE_GAMING_STREAM && tag_g == STATE_GAMING && tag_idle == STATE_IDLE
+        && sreq.snap.state_tag == STATE_FAULT && sreq.snap.transition_count == 7u32
+
+    let dreq = DmaReq {
+        ring_bytes: 256u32, _pad: 0u32,
+        result: DmaResult { ring_bytes: 0u32, msgs_sent: 0u32, msgs_recvd: 0u32, wrap_events: 0u32, checksum_tx: 0u32, checksum_rx: 0u32, passed: 0u32, _pad: 0u32 },
+    }
+    let rc_dma = DevSys.ioctl_dma(fd, IOC_DMA_TEST, mut dreq)
+    let dma_ok = rc_dma == 0i32 && dreq.result.passed == 1u32
+
+    let slab = SlabResult { capacity: 0u32, alloc_ok: 0u32, exhaust_rejected: 0u32, free_ok: 0u32, reuse_ok: 0u32, leak_count: 0u32, passed: 0u32, _pad: 0u32 }
+    let rc_slab = DevSys.ioctl_slab(fd, IOC_SLAB_TEST, mut slab)
+    let slab_ok = rc_slab == 0i32 && slab.passed == 1u32
+
+    let tl = TimelineResult { initial: 0u64, after_advance: 0u64, regress_rejected: 0u32, signaled_check: 0u32, passed: 0u32, _pad: 0u32 }
+    let rc_tl = DevSys.ioctl_timeline(fd, IOC_TIMELINE_TEST, mut tl)
+    let tl_ok = rc_tl == 0i32 && tl.passed == 1u32
+
+    let _ = DevSys.close(fd)
+
+    let all_ok = info_ok && state_ok && dma_ok && slab_ok && tl_ok
+    let b_all = if all_ok { "true" } else { "false" }
+    let b_info = if info_ok { "true" } else { "false" }
+    let b_state = if state_ok { "true" } else { "false" }
+    let b_dma = if dma_ok { "true" } else { "false" }
+    let b_slab = if slab_ok { "true" } else { "false" }
+    let b_tl = if tl_ok { "true" } else { "false" }
+    let json = """
+{
+  "device": "$DEV_PATH",
+  "all_passed": $b_all,
+  "info": {
+    "passed": $b_info,
+    "rc": $rc_info,
+    "abi_version": ${info.abi_version},
+    "bar0_map_bytes": ${info.bar0_map_bytes},
+    "bar0_phys": "${hex_u64(info.bar0_phys)}",
+    "bar1_phys": "${hex_u64(info.bar1_phys)}",
+    "bar1_size_mib": ${info.bar1_size >> 20u64},
+    "dma_addr": "${hex_u64(info.dma_addr)}",
+    "boot0_raw": "${hex_u64(info.boot.boot0_raw.to_u64())}",
+    "boot42_raw": "${hex_u64(info.boot.boot42_raw.to_u64())}",
+    "arch": "${hex_u64(info.boot.arch.to_u64())}",
+    "impl_id": "${hex_u64(info.boot.impl_id.to_u64())}",
+    "rev_major": ${info.boot.rev_major},
+    "rev_minor": ${info.boot.rev_minor},
+    "is_gb202": ${info.boot.is_gb202}
+  },
+  "state_step": {
+    "passed": $b_state,
+    "gaming_stream_tag": $tag_gs,
+    "gaming_tag": $tag_g,
+    "idle_tag": $tag_idle,
+    "final_fault_tag": ${sreq.snap.state_tag},
+    "fault_code": ${sreq.snap.fault_code},
+    "transitions": ${sreq.snap.transition_count}
+  },
+  "dma_ring": {
+    "passed": $b_dma,
+    "rc": $rc_dma,
+    "ring_bytes": ${dreq.result.ring_bytes},
+    "msgs_sent": ${dreq.result.msgs_sent},
+    "msgs_recvd": ${dreq.result.msgs_recvd},
+    "wrap_events": ${dreq.result.wrap_events},
+    "checksum_tx": "${hex_u64(dreq.result.checksum_tx.to_u64())}",
+    "checksum_rx": "${hex_u64(dreq.result.checksum_rx.to_u64())}"
+  },
+  "slab64": {
+    "passed": $b_slab,
+    "rc": $rc_slab,
+    "capacity": ${slab.capacity},
+    "alloc_ok": ${slab.alloc_ok},
+    "exhaust_rejected": ${slab.exhaust_rejected},
+    "free_ok": ${slab.free_ok},
+    "reuse_ok": ${slab.reuse_ok},
+    "leak_count": ${slab.leak_count}
+  },
+  "timeline": {
+    "passed": $b_tl,
+    "rc": $rc_tl,
+    "initial": ${tl.initial},
+    "after_advance": ${tl.after_advance},
+    "regress_rejected": ${tl.regress_rejected},
+    "signaled_check": ${tl.signaled_check}
+  }
+}
+"""
+    try { std.sys.Stdio.write_out(json)? } catch { std.sys.IoError { .. } => { return 1u8 } }
+    if all_ok { 0u8 } else { 1u8 }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, DevSys } {
+        run_probe()
+    }
+}

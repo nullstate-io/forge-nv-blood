@@ -1,0 +1,8 @@
+Package {
+    name: "blood_kbuild"
+    version: "0.1.0"
+    src: "."
+    entry: "blood_kbuild.main"
+    caps: [.Fs, .Process, .Env, .Stdio]
+    test_caps: [.Fs, .Process, .Env, .Stdio]
+}

@@ -1,0 +1,389 @@
+namespace blood_kbuild
+
+pub enum LowerError {
+    NoUserShard,
+    ForbiddenToken { token: str, line: str },
+    MalformedManifest { line: str },
+    MissingConst { name: str },
+}
+
+pub struct LowerResult {
+    pub ir: str,
+    pub user_shards: u64,
+    pub consts_kept: u64,
+    pub traps_rewritten: u64,
+    pub fns_dropped: u64,
+}
+
+pub struct ManifestFiles {
+    pub user_shards: Vec<str>,
+    pub const_shards: Vec<str>,
+}
+
+pub const KERNEL_ATTR_0: str = "attributes #0 = { fn_ret_thunk_extern noimplicitfloat noredzone nounwind \"frame-pointer\"=\"all\" \"min-legal-vector-width\"=\"0\" \"no-jump-tables\"=\"true\" \"patchable-function-entry\"=\"0\" \"patchable-function-prefix\"=\"16\" \"target-cpu\"=\"x86-64\" \"target-features\"=\"+retpoline-external-thunk,+retpoline-indirect-branches,+retpoline-indirect-calls,+harden-sls-ijmp,+harden-sls-ret,-mmx,-sse,-sse2,-sse3,-sse4.1,-sse4.2,-avx,-avx2,+soft-float\" }"
+pub const KERNEL_ATTR_1: str = "attributes #1 = { nounwind noimplicitfloat noredzone }"
+pub const KERNEL_ATTR_2: str = "attributes #2 = { cold noreturn nounwind noimplicitfloat noredzone }"
+
+pub fn parse_manifest(text: str) -> ManifestFiles fails { LowerError } {
+    let user_shards: Vec<str> = []
+    let const_shards: Vec<str> = []
+    let lines = text.lines()
+    for line in lines {
+        let trimmed = line.trim()
+        if trimmed.is_empty() || trimmed.starts_with("#") { continue }
+        let parts = trimmed.split(" ")
+        if parts.len() < 1 { fail .MalformedManifest { line: trimmed } }
+        let name = parts[0].trim()
+        if name.is_empty() { continue }
+        if !name.ends_with(".ll") { continue }
+        if name.contains("const_shard_") {
+            const_shards.push(name)
+        } else if name.contains("-shard_") && !name.contains("shard_std_") {
+            user_shards.push(name)
+        }
+    }
+    if user_shards.is_empty() {
+        fail .NoUserShard
+    }
+    ManifestFiles { user_shards, const_shards }
+}
+
+priv fn is_digit(b: u8) -> bool {
+    b >= 48u8 && b <= 57u8
+}
+
+priv fn is_ident_char(b: u8) -> bool {
+    (b >= 97u8 && b <= 122u8)
+        || (b >= 65u8 && b <= 90u8)
+        || (b >= 48u8 && b <= 57u8)
+        || b == 95u8
+        || b == 46u8
+        || b == 36u8
+}
+
+pub fn contains_simd_vector(line: str) -> bool {
+    let n = line.len()
+    let i: u64 = 0
+    while i + 4 < n {
+        if line.byte(i) == 60u8 { // '<'
+            let j = i + 1
+            while j < n && is_digit(line.byte(j)) { j += 1 }
+            if j > i + 1 && j + 2 < n && line.byte(j) == 32u8 && line.byte(j + 1) == 120u8 && line.byte(j + 2) == 32u8 {
+                return true
+            }
+        }
+        i += 1
+    }
+    false
+}
+
+priv fn has_word_type(line: str, kw: str) -> bool {
+    let klen = kw.len()
+    let n = line.len()
+    let pos: u64 = 0
+    while pos + klen <= n {
+        let found = try line.find_from(kw, pos)
+        let .Ok(idx) = found else { return false }
+        let left_ok = if idx == 0 { true } else { !is_ident_char(line.byte(idx - 1)) }
+        let after = idx + klen
+        let right_ok = if after >= n { true } else { !is_ident_char(line.byte(after)) }
+        if left_ok && right_ok {
+            return true
+        }
+        pos = idx + 1
+    }
+    false
+}
+
+priv fn is_fp_type_in_ir(line: str) -> bool {
+    // Skip target datalayout / metadata / quoted strings
+    if line.starts_with("target ") || line.starts_with("source_filename") || line.starts_with("!") || line.starts_with("attributes ") {
+        return false
+    }
+    has_word_type(line, "double") || has_word_type(line, "float")
+}
+
+priv fn check_forbidden_line(line: str) fails { LowerError } {
+    let banned: [str; 15] = [
+        "_setjmp",
+        "threadlocal",
+        "thread_local",
+        "@malloc",
+        "@calloc",
+        "@free",
+        "@posix_memalign",
+        "@printf",
+        "@dprintf",
+        "@__blood_alloc",
+        "@__blood_rt_",
+        "@__blood_trap_",
+        "@__blood_blame",
+        "probe-stack",
+        "@_exit",
+    ]
+    for tok in banned {
+        if line.contains(tok) {
+            fail .ForbiddenToken { token: tok.clone(), line: line.clone() }
+        }
+    }
+    if is_fp_type_in_ir(line) {
+        let tok = if has_word_type(line, "double") { "double" } else { "float" }
+        fail .ForbiddenToken { token: tok, line: line.clone() }
+    }
+    if contains_simd_vector(line) {
+        fail .ForbiddenToken { token: "simd_vector", line: line.clone() }
+    }
+}
+
+priv fn trap_code_for(sym: str) -> i32 {
+    if sym.contains("assertion_failed") { 1i32 }
+    else if sym.contains("integer_overflow") { 2i32 }
+    else if sym.contains("overflow_among") { 3i32 }
+    else if sym.contains("index_out_of_bounds") || sym.contains("bounds") { 4i32 }
+    else if sym.contains("div_by_zero") || sym.contains("division") { 5i32 }
+    else if sym.contains("unreachable") { 6i32 }
+    else { 99i32 }
+}
+
+priv fn rewrite_trap_call(line: str) -> (str, bool) {
+    let found = try line.find("@__blood_trap_")
+    let .Ok(start) = found else { return (line.clone(), false) }
+    let end = start + 14
+    while end < line.len() && line.byte(end) != 40u8 { end += 1 } // '('
+    if end >= line.len() { return (line.clone(), false) }
+    let sym = line[start..end].clone()
+    let code = trap_code_for(sym)
+    let prefix = line[0..start].clone()
+    // Preserve tail attributes if any exist after matching '\)'
+    let rp = try line.find_from(")", end)
+    let .Ok(rp_idx) = rp else { return (line.clone(), false) }
+    ("${prefix}@forge_nv_kernel_trap(i32 $code)\n  call void @llvm.trap() #2", true)
+}
+
+priv fn is_dropped_decl(line: str) -> bool {
+    if !line.starts_with("declare ") { return false }
+    let drop_syms: [str; 22] = [
+        "@__blood_trap_",
+        "@__blood_alloc",
+        "@__blood_rt_",
+        "@__blood_blame",
+        "@_exit(",
+        "@abort(",
+        "@exit(",
+        "@malloc(",
+        "@calloc(",
+        "@realloc(",
+        "@free(",
+        "@posix_memalign(",
+        "@printf(",
+        "@dprintf(",
+        "@fprintf(",
+        "@dup2(",
+        "@fflush(",
+        "@memcmp(",
+        "@strcmp(",
+        "@strtod(",
+        "@strtoll(",
+        "@strtoull(",
+    ]
+    for s in drop_syms {
+        if line.contains(s) { return true }
+    }
+    if line.contains("@llvm.threadlocal.address") { return true }
+    if line.contains("@llvm.trap()") { return true }
+    false
+}
+
+priv fn is_main_define(line: str) -> bool {
+    if !line.starts_with("define ") { return false }
+    line.contains(".main$")
+}
+
+priv fn normalize_define_align(line: str) -> str {
+    if !line.starts_with("define ") { return line.clone() }
+    let out = line.replace("align 64 ", "align 16 ")
+    out = out.replace("align 32 ", "align 16 ")
+    if out.contains(" #1 {") { out = out.replace(" #1 {", " #0 {") }
+    if !out.contains(" #0 {") && out.ends_with(" {") {
+        out = out.replace(" {", " #0 {")
+    }
+    if !out.contains(" align 16 ") && out.contains(" #0 {") {
+        out = out.replace(" #0 {", " align 16 #0 {")
+    }
+    out
+}
+
+priv fn collect_qconst_refs(line: str, mut refs: Set<str>) {
+    let pos: u64 = 0
+    while pos < line.len() {
+        let found = try line.find_from("@qconst_val_", pos)
+        let .Ok(idx) = found else { return }
+        let end = idx + 12
+        while end < line.len() && is_ident_char(line.byte(end)) { end += 1 }
+        refs.insert(line[idx..end].clone())
+        pos = end
+    }
+}
+
+priv fn parse_const_defs(const_texts: [str], mut defs: Map<str, str>) {
+    for txt in const_texts {
+        for line in txt.lines() {
+            let trimmed = line.trim()
+            if !trimmed.starts_with("@qconst_val_") { continue }
+            let eq = try trimmed.find(" = ")
+            let .Ok(eq_idx) = eq else { continue }
+            let name = trimmed[0..eq_idx].trim()
+            if !defs.contains(name) {
+                defs.insert(name, trimmed.clone())
+            }
+        }
+    }
+}
+
+pub fn lower_ir_bundle(user_texts: [str], const_texts: [str]) -> LowerResult fails { LowerError } {
+    let const_defs: Map<str, str> = Map.new()
+    parse_const_defs(const_texts, mut const_defs)
+
+    let seen_types: Set<str> = Set.new()
+    let seen_decls: Set<str> = Set.new()
+    let seen_meta: Set<str> = Set.new()
+    let qconst_refs: Set<str> = Set.new()
+
+    let type_lines: Vec<str> = []
+    let decl_lines: Vec<str> = []
+    let meta_lines: Vec<str> = []
+    let body_lines: Vec<str> = []
+
+    let traps_rewritten: u64 = 0
+    let fns_dropped: u64 = 0
+    let has_trap_call = false
+
+    for txt in user_texts {
+        let in_dropped = false
+        for raw in txt.lines() {
+            let line = raw
+            if in_dropped {
+                if line == "}" {
+                    in_dropped = false
+                }
+                continue
+            }
+            if line.is_empty() { continue }
+            if line.starts_with("source_filename") || line.starts_with("target datalayout") || line.starts_with("target triple") {
+                continue
+            }
+            if line.starts_with("!llvm.module.flags") || line.starts_with("!90300 ") || line.starts_with("!90301 ") {
+                continue
+            }
+            if line.starts_with("attributes #0 ") || line.starts_with("attributes #1 ") || line.starts_with("attributes #2 ") {
+                continue
+            }
+            if line.starts_with("@.fn_") || line.starts_with("$.site_") || line.starts_with("@.site_") {
+                continue
+            }
+            if is_dropped_decl(line) {
+                continue
+            }
+            if is_main_define(line) {
+                fns_dropped += 1
+                if !line.ends_with("}") {
+                    in_dropped = true
+                }
+                continue
+            }
+            if line.starts_with("!") {
+                if seen_meta.insert(line.clone()) {
+                    meta_lines.push(line.clone())
+                }
+                continue
+            }
+            if line.starts_with("%") && line.contains(" = type ") {
+                if seen_types.insert(line.clone()) {
+                    type_lines.push(line.clone())
+                }
+                continue
+            }
+            if line.starts_with("declare ") {
+                let clean_decl = line.replace(" nonlazybind", "")
+                check_forbidden_line(clean_decl)?
+                if seen_decls.insert(clean_decl.clone()) {
+                    decl_lines.push(clean_decl)
+                }
+                continue
+            }
+            let (rewritten, did_trap) = rewrite_trap_call(line)
+            if did_trap {
+                traps_rewritten += 1
+                has_trap_call = true
+            } else if rewritten.contains("@llvm.trap()") {
+                has_trap_call = true
+            }
+            let final_line = normalize_define_align(rewritten)
+            check_forbidden_line(final_line)?
+            collect_qconst_refs(final_line, mut qconst_refs)
+            body_lines.push(final_line)
+        }
+    }
+
+    // Transitively resolve referenced @qconst_val_* (if any reference another)
+    let work: Vec<str> = []
+    for name in qconst_refs.items_view() {
+        work.push(name.clone())
+    }
+    let const_lines: Vec<str> = []
+    let kept_consts: Set<str> = Set.new()
+    let idx: u64 = 0
+    while idx < work.len() {
+        let name = work[idx].clone()
+        idx += 1
+        if kept_consts.contains(name) { continue }
+        let def_opt = const_defs.get_view(name)
+        let .Some(def_view) = def_opt else { fail .MissingConst { name } }
+        let def_line = def_view.to_owned()
+        check_forbidden_line(def_line)?
+        kept_consts.insert(name)
+        collect_qconst_refs(def_line, mut qconst_refs)
+        for next_name in qconst_refs.items_view() {
+            if !kept_consts.contains(next_name) {
+                work.push(next_name.clone())
+            }
+        }
+        const_lines.push(def_line)
+    }
+
+    let out: Vec<str> = []
+    out.push("source_filename = \"blood_kernel\"")
+    out.push("target datalayout = \"e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-f80:128-n8:16:32:64-S128\"")
+    out.push("target triple = \"x86_64-unknown-linux-gnu\"")
+    for m in meta_lines { out.push(m.clone()) }
+    out.push("!90400 = !{i32 1, !\"wchar_size\", i32 4}")
+    out.push("!90401 = !{i32 1, !\"Code Model\", i32 2}")
+    out.push("!90402 = !{i32 4, !\"function_return_thunk_extern\", i32 1}")
+    out.push("!90403 = !{i32 7, !\"frame-pointer\", i32 2}")
+    for t in type_lines { out.push(t.clone()) }
+    for c in const_lines { out.push(c.clone()) }
+    if has_trap_call {
+        let trap_decl = "declare void @forge_nv_kernel_trap(i32) #1"
+        if seen_decls.insert(trap_decl.clone()) {
+            decl_lines.push(trap_decl)
+        }
+        let llvm_trap_decl = "declare void @llvm.trap() #2"
+        if seen_decls.insert(llvm_trap_decl.clone()) {
+            decl_lines.push(llvm_trap_decl)
+        }
+    }
+    for d in decl_lines { out.push(d.clone()) }
+    for b in body_lines { out.push(b.clone()) }
+    out.push(KERNEL_ATTR_0.clone())
+    out.push(KERNEL_ATTR_1.clone())
+    out.push(KERNEL_ATTR_2.clone())
+    out.push("!llvm.module.flags = !{!90400, !90401, !90402, !90403}")
+
+    LowerResult {
+        ir: std.text.join(out, "\n"),
+        user_shards: user_texts.len(),
+        consts_kept: const_lines.len(),
+        traps_rewritten,
+        fns_dropped,
+    }
+}
