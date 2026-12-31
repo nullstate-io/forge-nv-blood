@@ -1,0 +1,16 @@
+{
+  "source": "baseline/runs/final-cp2077-quiet/cp2077_ian/run-3/Cyberpunk2077_2027-01-01_03-53-01.csv",
+  "frames": 7811,
+  "duration_s": 49.703,
+  "avg_fps": 157.15,
+  "low_1pct_fps": 107.29,
+  "low_01pct_fps": 83.09,
+  "frametime_ms": {
+    "min": 2.64,
+    "median": 6.294,
+    "mean": 6.363,
+    "p99": 8.674,
+    "p999": 9.777,
+    "max": 19.053
+  }
+}

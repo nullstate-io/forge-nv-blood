@@ -64,7 +64,7 @@ Environment notes: Stock ran `vblank=N`, `RelaxedOrdering=0`, `InitSysMem=1`, `G
 
 ## Final Stage 2B + Stage 3 + Stage 4 Summary (Corrected Audit Numbers)
 
-Benchmarks ran on Blood `0.0.26` with tuned settings (`600 W`, CCD1 pinned). Subsequent audit fixes (opt-in defaults, `0x30` removal, `modeset-core` unlinking, upstream `nvidia-modeset` params, Blood `0.0.28`) are documented in [README.md](README.md).
+Benchmarks below ran on Blood `0.0.26` with tuned settings (`600 W`, CCD1 pinned), plus a quiet-host `cp2077_ian` rerun (`baseline/runs/final-cp2077-quiet/`, `n=3`) on the post-audit fixed Blood `0.0.28` driver (`600 W` cap, Tuned Stock opt-in `NVreg_*` params active). Subsequent audit fixes (opt-in defaults, `0x30` removal, `modeset-core` unlinking, upstream `nvidia-modeset` params, Blood `0.0.28`) are documented in [README.md](README.md).
 
 | Metric | Measured Result | Reference / Caveat |
 | --- | --- | --- |
@@ -72,7 +72,8 @@ Benchmarks ran on Blood `0.0.26` with tuned settings (`600 W`, CCD1 pinned). Sub
 | 4-module total image size (`/proc/modules`) | **`12,718,080 B`** (`0.0.26`), `12,775,424 B` (`0.0.28`) | `-38.7%` vs Stock `20,750,336 B` (runtime heap not measured by `/proc/modules`) |
 | Blood `.text` share in kernel modules | `33,636 B / 4,838,658 B` (`0.70%`; `0.41%` without stubs) | >99% of kernel runtime is source-built NVIDIA open C (`17,961` Blood LOC vs `51,406` C/H LOC) |
 | `doom_tda_bench` (built-in JSON, `n=3`) | **`99.61 FPS`** `[99.42 to 99.90]` | `+5.1%` vs Stock JSON `94.80` (`500 W` vs `600 W`); no Tuned Stock JSON |
-| `cp2077_ian` (4K DLSS, `n=3`) | `166.44` `[159.48 to 172.52]`, 0.1% **`73.52`** `[69.24 to 74.84]` | **Regression vs Tuned Stock:** `-8.0%` avg, **`-12.1%` 0.1% low** (no overlap) |
+| `cp2077_ian` (4K DLSS, busy-host `0.0.26`, `n=3`) | `166.44` `[159.48 to 172.52]`, 1% `110.00`, 0.1% **`73.52`** `[69.24 to 74.84]`, p99 `8.201 ms`, game `164.08` | **Earlier busy-host regression vs Tuned Stock:** `-8.0%` avg, **`-12.1%` 0.1% low** (no overlap); kept for transparency |
+| `cp2077_ian` (4K DLSS, quiet-host `0.0.28` rerun, `n=3`) | **`174.59`** `[157.15 to 176.57]`, 1% **`115.39`** `[107.29 to 117.33]`, 0.1% **`79.74`** `[65.41 to 83.09]`, p99 **`7.732 ms`** `[7.514 to 8.674]` (p99.9 `9.777 ms`), game **`166.86`** `[158.96 to 168.75]` | **No measurable difference vs Tuned Stock** (`-3.5%` avg, `+3.2%` 1% low, `-4.7%` 0.1% low, `-5.5%` p99, `-4.7%` game; spreads overlap completely); `+4.9%` (`+8.15 FPS`) vs earlier busy-host `final`, `+5.1%` vs Stock; highest 1% low and lowest p99 of all 5 stacks; idle host (`load 0.81, 1.24, 1.44`, `0%` GPU, `445.48 W`, `2,872 MHz`, `62.56 to 63.09 C`, `0` `dmesg` warnings) |
 | `cp2077_ian` streaming (in-game `summary.json`, `n=3`) | **`163.58 FPS`** `[161.69 to 165.15]` | **`+10.1%` vs Stock `148.51`, `+7.8%` vs Tuned `151.69`** (outside spread; Blood capture ~73% of session, 10-bit AV1 of 8-bit SDR source) |
 | 2-hour local soak (`skip_moonlight: true`) | **PASS** (`592,815` frames, `37.98 GB`, `0` dmesg warn/crit, `ref_slab` `34 -> 34`) | System-wide **`kmalloc` grew `+3.634 MiB/h`** (`208.6` to `231.8 MiB`, unattributed); local reader only |
 | Stage 4 Siege (`baseline/runs/stage4-siege-final.json`) | `overall: FAIL` (`9 PASS, 1 FAIL, 3 INFO`) | Single FAIL is `security_git_history` (2 older commits); `39/39` clean build PASS, `102/102` CRCs PASS |
