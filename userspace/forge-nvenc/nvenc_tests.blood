@@ -90,3 +90,56 @@ test "compute_latency_stats computes exact avg, p50, p99, min, and max in ms" {
     assert st.p99_ms == 4.0
     assert st.avg_ms == 3.0
 }
+
+test "vk_format_to_nvenc_fmt maps 8-bit and 10-bit swapchain formats" {
+    assert forge_nvenc.vk_format_to_nvenc_fmt(44u32) == .Some(forge_nvenc.FMT_ARGB)
+    assert forge_nvenc.vk_format_to_nvenc_fmt(50u32) == .Some(forge_nvenc.FMT_ARGB)
+    assert forge_nvenc.vk_format_to_nvenc_fmt(37u32) == .Some(forge_nvenc.FMT_ABGR)
+    assert forge_nvenc.vk_format_to_nvenc_fmt(43u32) == .Some(forge_nvenc.FMT_ABGR)
+    assert forge_nvenc.vk_format_to_nvenc_fmt(64u32) == .Some(forge_nvenc.FMT_ABGR10)
+    assert forge_nvenc.vk_format_to_nvenc_fmt(58u32) == .Some(forge_nvenc.FMT_ARGB10)
+    assert forge_nvenc.vk_format_to_nvenc_fmt(999u32) == .None
+    assert forge_nvenc.is_10bit_nvenc_fmt(forge_nvenc.FMT_ABGR10)
+    assert !forge_nvenc.is_10bit_nvenc_fmt(forge_nvenc.FMT_ARGB)
+}
+
+test "parse_stream_init and parse_frame_msg validate wire magics and fields" {
+    let ibuf: Vec<u8> = Vec.filled(64, 0u8)
+    let is = ibuf.slice_mut(0, 64)
+    forge_nvenc.put_u32(mut is, 0, forge_nvenc.FORGE_IPC_INIT_MAGIC)
+    forge_nvenc.put_u32(mut is, 4, forge_nvenc.FORGE_IPC_VERSION)
+    forge_nvenc.put_u32(mut is, 8, 3840u32)
+    forge_nvenc.put_u32(mut is, 12, 2160u32)
+    forge_nvenc.put_u32(mut is, 16, 15360u32)
+    forge_nvenc.put_u32(mut is, 20, 64u32)
+    forge_nvenc.put_u32(mut is, 28, 3u32)
+    forge_nvenc.put_u64(mut is, 32, 33177600u64)
+    let parsed = forge_nvenc.parse_stream_init(is)
+    assert match parsed {
+        .Some(v) => v.width == 3840u32 && v.pitch == 15360u32 && v.slot_count == 3u32 && v.mem_size == 33177600u64,
+        .None => false,
+    }
+    forge_nvenc.put_u32(mut is, 0, 0xdeadbeefu32)
+    assert match forge_nvenc.parse_stream_init(is) { .None => true, .Some(_) => false }
+
+    let fbuf: Vec<u8> = Vec.filled(48, 0u8)
+    let fs = fbuf.slice_mut(0, 48)
+    forge_nvenc.put_u32(mut fs, 0, forge_nvenc.FORGE_IPC_FRAME_MAGIC)
+    forge_nvenc.put_u32(mut fs, 4, 2u32)
+    forge_nvenc.put_u64(mut fs, 8, 42u64)
+    forge_nvenc.put_u64(mut fs, 16, 123456u64)
+    let fp = forge_nvenc.parse_frame_msg(fs)
+    assert match fp {
+        .Some(v) => v.slot_idx == 2u32 && v.frame_seq == 42u64 && v.present_ns == 123456u64,
+        .None => false,
+    }
+}
+
+test "build_ivf_header writes DKIF/AV01 container bytes" {
+    let h = forge_nvenc.build_ivf_header(3840u32, 2160u32, 120u32, 1u32, 60u32)
+    assert h[0] == 68u8 && h[1] == 75u8 && h[2] == 73u8 && h[3] == 70u8
+    assert h[8] == 65u8 && h[9] == 86u8 && h[10] == 48u8 && h[11] == 49u8
+    assert h[12] == 0u8 && h[13] == 15u8 // 3840 = 0x0f00
+    let fh = forge_nvenc.build_ivf_frame_header(4096u32, 7u64)
+    assert fh[0] == 0u8 && fh[1] == 16u8 && fh[4] == 7u8
+}

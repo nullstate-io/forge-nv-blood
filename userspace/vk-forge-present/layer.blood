@@ -175,6 +175,7 @@ priv const OFF_INST_TABLE: u64 = 0x2340u64
 priv const INST_ENTRY_STRIDE: u64 = 32u64
 priv const INST_TABLE_CAP: u64 = 8u64
 priv const OFF_DEV_TABLE: u64 = 0x2440u64
+priv const OFF_CAP_INST: u64 = 0x2700u64
 priv const DEV_ENTRY_STRIDE: u64 = 48u64
 priv const DEV_TABLE_CAP: u64 = 8u64
 
@@ -540,7 +541,7 @@ pub fn negotiate_impl(mut vs: VkNegotiateLayerInterface) -> i32 needs { LayerSym
     VK_SUCCESS
 }
 
-pub fn queue_present_impl(queue: u64, p_present_info: u64) -> i32 needs { std.Unsafe, Anchor, VkDispatch } {
+pub fn queue_present_impl(queue: u64, p_present_info: u64) -> i32 needs { std.Unsafe, Anchor, VkDispatch, CapIpc, VkCap } {
     let key: u64 = dispatch_key_of(queue)
     let next_present: u64 = 0u64
     Anchor.lock()
@@ -551,12 +552,16 @@ pub fn queue_present_impl(queue: u64, p_present_info: u64) -> i32 needs { std.Un
     }
     Anchor.unlock()
     // Forward unlocked to avoid deadlock if next layer blocks or re-enters.
-    let res: i32 = if next_present != 0u64 {
+    let entry_ns: u64 = Anchor.clock_ns()
+    let (captured, cap_res) = cap_try_capture_and_present(queue, next_present, p_present_info, entry_ns)
+    let res: i32 = if captured {
+        cap_res
+    } else if next_present != 0u64 {
         VkDispatch.queue_present(next_present, queue, p_present_info)
     } else {
         VK_SUCCESS
     }
-    let now_ns: u64 = Anchor.clock_ns()
+    let now_ns: u64 = if captured { Anchor.clock_ns() } else { entry_ns }
     Anchor.lock()
     let base1: u64 = Anchor.base()
     ring_bss_record_timestamp(base1, now_ns)
@@ -828,6 +833,7 @@ pub fn vk_create_instance(p_create_info: u64, p_allocator: u64, p_instance: u64)
                 Anchor.lock()
                 let base: u64 = Anchor.base()
                 inst_slot_put(base, key, next_gipa, next_destroy, next_pdpa)
+                wr_u64(base + OFF_CAP_INST, inst)
                 let cnt: u32 = rd_u32(base + OFF_INIT_COUNT)
                 wr_u32(base + OFF_INIT_COUNT, cnt + 1u32)
                 Anchor.unlock()
@@ -879,8 +885,19 @@ pub fn vk_create_device(physical_device: u64, p_create_info: u64, p_allocator: u
         if next_create_dev == 0u64 {
             return VK_ERROR_INITIALIZATION_FAILED
         }
+        let ext_ptrs: [u64; 256] = [0u64; 256]
+        let dci_copy: [u8; 72] = [0u8; 72]
+        let fwd_ci: u64 = provide { Anchor } {
+            provide { CapIpc } {
+                provide { VkDispatch } {
+                    provide { VkCap } {
+                        cap_augment_device_exts(next_gipa, physical_device, p_create_info, mut ext_ptrs, mut dci_copy)
+                    }
+                }
+            }
+        }
         let res: i32 = provide { VkDispatch } {
-            VkDispatch.create_device(next_create_dev, physical_device, p_create_info, p_allocator, p_device)
+            VkDispatch.create_device(next_create_dev, physical_device, fwd_ci, p_allocator, p_device)
         }
         if res == VK_SUCCESS && p_device != 0u64 {
             let dev: u64 = rd_u64(p_device)
@@ -901,6 +918,11 @@ pub fn vk_create_device(physical_device: u64, p_create_info: u64, p_allocator: u
                 Anchor.lock()
                 dev_slot_put(Anchor.base(), key, next_gdpa, next_destroy, next_create_sc, next_destroy_sc, next_present)
                 Anchor.unlock()
+                provide { CapIpc } {
+                    provide { VkDispatch } {
+                        cap_record_device(next_gipa, next_gdpa, physical_device, dev, fwd_ci)
+                    }
+                }
             }
         }
         res
@@ -920,6 +942,7 @@ pub fn vk_destroy_device(device: u64, p_allocator: u64) {
             next_destroy = dev_slot_remove(Anchor.base(), key)
             Anchor.unlock()
         }
+        provide { CapIpc } { provide { Anchor } { cap_on_device_destroyed(device) } }
         if next_destroy != 0u64 {
             provide { VkDispatch } { VkDispatch.destroy_device(next_destroy, device, p_allocator) }
         }
@@ -940,8 +963,16 @@ pub fn vk_create_swapchain_khr(device: u64, p_create_info: u64, p_allocator: u64
             }
             Anchor.unlock()
         }
+        let ci_copy: [u8; 104] = [0u8; 104]
+        let fwd_sc_ci: u64 = provide { CapIpc } {
+            provide { Anchor } {
+                provide { VkCap } {
+                    cap_prepare_swapchain_ci(device, p_create_info, mut ci_copy)
+                }
+            }
+        }
         let res: i32 = if next_create_sc != 0u64 {
-            provide { VkDispatch } { VkDispatch.create_swapchain(next_create_sc, device, p_create_info, p_allocator, p_swapchain) }
+            provide { VkDispatch } { VkDispatch.create_swapchain(next_create_sc, device, fwd_sc_ci, p_allocator, p_swapchain) }
         } else {
             VK_SUCCESS
         }
@@ -961,6 +992,11 @@ pub fn vk_create_swapchain_khr(device: u64, p_create_info: u64, p_allocator: u64
                     ci.min_image_count,
                 )
                 Anchor.unlock()
+                provide { CapIpc } {
+                    provide { VkCap } {
+                        cap_on_swapchain_created(device, handle, ci.image_extent.width, ci.image_extent.height, ci.image_format, ci.image_color_space)
+                    }
+                }
             }
         }
         res
@@ -982,6 +1018,13 @@ pub fn vk_destroy_swapchain_khr(device: u64, swapchain: u64, p_allocator: u64) {
             sc_bss_remove(base, swapchain)
             Anchor.unlock()
         }
+        provide { Anchor } {
+            provide { CapIpc } {
+                provide { VkCap } {
+                    cap_on_swapchain_destroyed(device, swapchain)
+                }
+            }
+        }
         if next_destroy_sc != 0u64 {
             provide { VkDispatch } { VkDispatch.destroy_swapchain(next_destroy_sc, device, swapchain, p_allocator) }
         }
@@ -994,7 +1037,11 @@ pub fn vk_queue_present_khr(queue: u64, p_present_info: u64) -> i32 {
     provide { std.Unsafe } {
         provide { Anchor } {
             provide { VkDispatch } {
-                queue_present_impl(queue, p_present_info)
+                provide { CapIpc } {
+                    provide { VkCap } {
+                        queue_present_impl(queue, p_present_info)
+                    }
+                }
             }
         }
     }

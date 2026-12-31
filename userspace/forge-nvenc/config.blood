@@ -299,3 +299,87 @@ pub fn compute_latency_stats(samples_ns: [u64]) -> LatencyStats {
         max_ms: sorted[n - 1].to_f64() / scale,
     }
 }
+
+/// Map Vulkan swapchain VkFormat to NVENC input buffer format.
+pub fn vk_format_to_nvenc_fmt(vk_fmt: u32) -> Option<u32> {
+    if vk_fmt == 44u32 || vk_fmt == 50u32 {
+        .Some(FMT_ARGB)    // B8G8R8A8_UNORM / SRGB
+    } else if vk_fmt == 37u32 || vk_fmt == 43u32 {
+        .Some(FMT_ABGR)    // R8G8B8A8_UNORM / SRGB
+    } else if vk_fmt == 64u32 {
+        .Some(FMT_ABGR10)  // A2B10G10R10_UNORM_PACK32
+    } else if vk_fmt == 58u32 {
+        .Some(FMT_ARGB10)  // A2R10G10B10_UNORM_PACK32
+    } else {
+        .None
+    }
+}
+
+pub fn nvenc_fmt_name(fmt: u32) -> str {
+    if fmt == FMT_YUV420_10BIT { "P010" }
+    else if fmt == FMT_ABGR10 { "ABGR10" }
+    else if fmt == FMT_ARGB10 { "ARGB10" }
+    else if fmt == FMT_ARGB { "ARGB" }
+    else if fmt == FMT_ABGR { "ABGR" }
+    else if fmt == FMT_NV12 { "NV12" }
+    else { "unknown" }
+}
+
+pub fn is_10bit_nvenc_fmt(fmt: u32) -> bool {
+    fmt == FMT_YUV420_10BIT || fmt == FMT_ABGR10 || fmt == FMT_ARGB10
+}
+
+pub fn build_zc_profile(
+    codec: NvEncCodec,
+    preset: u32,
+    width: u32,
+    height: u32,
+    fps: u32,
+    bitrate_mbps: u32,
+    multipass: MultiPassMode,
+    buffer_format: u32,
+    out_bit_depth: u32,
+    enable_spatial_aq: bool,
+    enable_temporal_aq: bool,
+    is_hdr: bool,
+) -> HdrEncodeProfile {
+    let p = default_hdr_profile(codec, preset, width, height, fps, bitrate_mbps, multipass)
+    p.buffer_format = buffer_format
+    p.bit_depth = out_bit_depth
+    p.enable_spatial_aq = enable_spatial_aq
+    p.enable_temporal_aq = enable_temporal_aq
+    if !is_hdr {
+        p.color_primaries = COLOR_PRIMARIES_BT709
+        p.transfer_char = TRANSFER_BT709
+        p.matrix_coeffs = MATRIX_BT709
+    }
+    p
+}
+
+/// Variant of `apply_to_nvenc_config` supporting explicit input bit depth (8 or 10)
+/// and HEVC Main (8-bit) vs Main10 (10-bit) profile selection.
+pub fn apply_to_nvenc_config_ex(mut cfg: [u8], p: HdrEncodeProfile, in_bit_depth: u32) {
+    apply_to_nvenc_config(mut cfg, p)
+    let prof_guid = match p.codec {
+        .Hevc => if p.bit_depth >= 10u32 { PROFILE_HEVC_MAIN10 } else { PROFILE_HEVC_MAIN },
+        .Av1 => PROFILE_AV1_MAIN,
+    }
+    prof_guid.write_to(mut cfg, OFF_CFG_PROFILE_GUID)
+    let cc = OFF_CFG_CODEC_CONFIG
+    match p.codec {
+        .Hevc => {
+            let bd_m8 = if p.bit_depth >= 10u32 { 2u32 } else { 0u32 }
+            patch_bits(mut cfg, cc + OFF_HEVC_FLAGS, HEVC_FLAG_BITDEPTH_MASK, bd_m8 << HEVC_FLAG_BITDEPTH_SHIFT)
+        }
+        .Av1 => {
+            let in_m8 = if in_bit_depth >= 10u32 { 2u32 } else { 0u32 }
+            let out_m8 = if p.bit_depth >= 10u32 { 2u32 } else { 0u32 }
+            patch_bits(
+                mut cfg,
+                cc + OFF_AV1_FLAGS,
+                AV1_FLAG_IN_BITDEPTH_MASK | AV1_FLAG_OUT_BITDEPTH_MASK,
+                (in_m8 << AV1_FLAG_IN_BITDEPTH_SHIFT) | (out_m8 << AV1_FLAG_OUT_BITDEPTH_SHIFT),
+            )
+        }
+    }
+}

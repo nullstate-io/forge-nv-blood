@@ -1,19 +1,48 @@
-/* Minimal process-global state anchor for vk_forge_present.
- * Blood 0.0.26 forbids mutable globals in Blood source (docs/guide/ffi.md).
- * All Vulkan layer logic, struct parsing, dispatch tables, swapchain tracking,
- * latency ring, and percentile math live in pure Blood.
- * This file provides only a zero-initialized .bss slab, one mutex, and
- * CLOCK_MONOTONIC nanoseconds — zero heap allocation, zero business logic.
+/* Minimal process-global state anchor + AF_UNIX SCM_RIGHTS sender for vk_forge_present.
+ * Blood 0.0.26 forbids mutable globals and lacks CMSG_FIRSTHDR/SCM_RIGHTS in std.
+ * All Vulkan layer logic, dispatch tables, swapchain tracking, capture pipeline,
+ * barriers, copies, latency ring, and percentile math live in pure Blood.
  */
+#define _GNU_SOURCE
+#include <errno.h>
+#include <poll.h>
 #include <pthread.h>
 #include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
+#include <sys/socket.h>
+#include <sys/un.h>
 #include <time.h>
+#include <unistd.h>
 
-#define FORGE_PRESENT_STATE_BYTES 16384u
+#define FORGE_PRESENT_STATE_BYTES 32768u
+#define FORGE_DEFAULT_SOCK "/tmp/forge-present.sock"
 
 static pthread_mutex_t g_forge_present_lock = PTHREAD_MUTEX_INITIALIZER;
 static _Alignas(16) uint8_t g_forge_present_state[FORGE_PRESENT_STATE_BYTES];
+static uint32_t g_capture_enabled = 0u;
+static uint32_t g_min_width = 0u;
+static char g_sock_path[108];
+
+__attribute__((constructor))
+static void forge_present_ctor(void) {
+    const char *en = getenv("FORGE_PRESENT_CAPTURE");
+    g_capture_enabled = (en && en[0] == '1' && en[1] == '\0') ? 1u : 0u;
+    const char *mw = getenv("FORGE_PRESENT_MIN_W");
+    g_min_width = (mw && mw[0] != '\0') ? (uint32_t)strtoul(mw, NULL, 10) : 0u;
+    const char *sp = getenv("FORGE_PRESENT_SOCK");
+    const char *use = (sp && sp[0] != '\0') ? sp : FORGE_DEFAULT_SOCK;
+    memset(g_sock_path, 0, sizeof(g_sock_path));
+    strncpy(g_sock_path, use, sizeof(g_sock_path) - 1);
+}
+
+uint32_t forge_present_capture_enabled(void) {
+    return g_capture_enabled;
+}
+
+void forge_present_set_capture_enabled(uint32_t on) {
+    g_capture_enabled = on ? 1u : 0u;
+}
 
 uint64_t forge_present_anchor_base(void) {
     return (uint64_t)(uintptr_t)&g_forge_present_state[0];
@@ -43,4 +72,111 @@ void forge_present_anchor_reset(void) {
     (void)pthread_mutex_lock(&g_forge_present_lock);
     memset(g_forge_present_state, 0, sizeof(g_forge_present_state));
     (void)pthread_mutex_unlock(&g_forge_present_lock);
+}
+
+int32_t forge_present_ipc_connect(void) {
+    int fd = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+    if (fd < 0) return -1;
+    struct sockaddr_un addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.sun_family = AF_UNIX;
+    strncpy(addr.sun_path, g_sock_path, sizeof(addr.sun_path) - 1);
+    if (connect(fd, (struct sockaddr *)&addr, sizeof(addr)) != 0) {
+        close(fd);
+        return -1;
+    }
+    return fd;
+}
+
+int32_t forge_present_ipc_send_init(int32_t fd, const uint8_t *hdr, uint64_t len,
+                                    const int32_t *fds, int32_t nfds) {
+    if (fd < 0 || nfds < 0 || nfds > 16) return -1;
+    struct iovec iov;
+    iov.iov_base = (void *)hdr;
+    iov.iov_len = (size_t)len;
+    union {
+        char buf[CMSG_SPACE(sizeof(int) * 16)];
+        struct cmsghdr align;
+    } cmsg_buf;
+    memset(&cmsg_buf, 0, sizeof(cmsg_buf));
+    struct msghdr msg;
+    memset(&msg, 0, sizeof(msg));
+    msg.msg_iov = &iov;
+    msg.msg_iovlen = 1;
+    if (nfds > 0) {
+        msg.msg_control = cmsg_buf.buf;
+        msg.msg_controllen = CMSG_SPACE(sizeof(int) * (size_t)nfds);
+        struct cmsghdr *cm = CMSG_FIRSTHDR(&msg);
+        cm->cmsg_level = SOL_SOCKET;
+        cm->cmsg_type = SCM_RIGHTS;
+        cm->cmsg_len = CMSG_LEN(sizeof(int) * (size_t)nfds);
+        memcpy(CMSG_DATA(cm), fds, sizeof(int) * (size_t)nfds);
+    }
+    ssize_t n = sendmsg(fd, &msg, MSG_NOSIGNAL);
+    return (n == (ssize_t)len) ? (int32_t)n : -1;
+}
+
+int32_t forge_present_ipc_send_frame(int32_t fd, const uint8_t *msg, uint64_t len) {
+    if (fd < 0) return -1;
+    ssize_t n = send(fd, msg, (size_t)len, MSG_DONTWAIT | MSG_NOSIGNAL);
+    if (n == (ssize_t)len) return (int32_t)n;
+    if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) return 0;
+    return -1;
+}
+
+void forge_present_close_fd(int32_t fd) {
+    if (fd >= 0) close(fd);
+}
+
+uint64_t forge_present_ptr(const void *p) {
+    return (uint64_t)(uintptr_t)p;
+}
+
+void forge_present_dbg(int32_t stage, int32_t rc) {
+    static int32_t s_dbg = -1;
+    if (s_dbg < 0) {
+        const char *e = getenv("FORGE_PRESENT_DEBUG");
+        s_dbg = (e && e[0] == '1') ? 1 : 0;
+    }
+    if (s_dbg) {
+        (void)stage;
+        char buf[64];
+        int n = 0;
+        const char *p = "[forge-present] stage=";
+        while (*p) buf[n++] = *p++;
+        if (stage < 0) { buf[n++] = '-'; stage = -stage; }
+        char d[16]; int dn = 0;
+        if (stage == 0) d[dn++] = '0';
+        while (stage > 0) { d[dn++] = (char)('0' + (stage % 10)); stage /= 10; }
+        while (dn > 0) buf[n++] = d[--dn];
+        const char *q = " rc=";
+        while (*q) buf[n++] = *q++;
+        if (rc < 0) { buf[n++] = '-'; rc = -rc; }
+        dn = 0;
+        if (rc == 0) d[dn++] = '0';
+        while (rc > 0) { d[dn++] = (char)('0' + (rc % 10)); rc /= 10; }
+        while (dn > 0) buf[n++] = d[--dn];
+        buf[n++] = '\n';
+        ssize_t _w = write(2, buf, (size_t)n);
+        (void)_w;
+    }
+}
+
+int32_t forge_present_ipc_wait_ready(int32_t fd) {
+    struct pollfd pfd;
+    pfd.fd = fd;
+    pfd.events = POLLIN;
+    pfd.revents = 0;
+    for (;;) {
+        int pr = poll(&pfd, 1, 3000);
+        if (pr < 0 && errno == EINTR) continue;
+        if (pr <= 0) return -1;
+        uint8_t b = 0;
+        ssize_t n = recv(fd, &b, 1, MSG_DONTWAIT);
+        return (n == 1 && b == 0x52u) ? 0 : -1;
+    }
+}
+
+uint32_t forge_present_min_width(void) {
+    return g_min_width;
 }

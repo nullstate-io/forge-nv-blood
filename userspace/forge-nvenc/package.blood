@@ -1,7 +1,7 @@
-/// Direct Blackwell NVENC 10-bit HDR (P010 / HEVC Main10 & AV1 Main10) engine in pure Blood 0.0.26.
+/// Direct Blackwell NVENC 10-bit HDR (P010/ABGR10/ARGB -> HEVC & AV1) zero-copy engine in Blood 0.0.26.
 Package {
     name: "forge_nvenc"
-    version: "0.1.0"
+    version: "0.2.0"
     src: "."
     entry: "forge_nvenc.main"
     caps: [.Stdio, .Fs, .Env, .Clock]
@@ -14,8 +14,16 @@ Package {
             "dlclose",
             "memcpy",
             "memset",
-            "clock_gettime"
+            "clock_gettime",
+            "fopen",
+            "fwrite",
+            "fseek",
+            "fclose",
+            "forge_ipc_*"
         ]
-        linux: Link { libs: ["dl"] }
+        linux: Link {
+            libs: ["dl"]
+            c_sources: ["ipc_recv.c"]
+        }
     }
 }

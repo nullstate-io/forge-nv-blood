@@ -1,0 +1,841 @@
+/// Pure-Blood zero-copy Blackwell NVENC engine:
+/// - VRAM-resident NVENC input registration (cuMemAllocPitch / cuImportExternalMemory)
+/// - Explicit Vulkan->CUDA semaphore wait (cuWaitExternalSemaphoresAsync)
+/// - IVF (AV1) and raw Annex-B (HEVC) bitstream writer for ffprobe / PSNR / SSIM proofs
+/// - AF_UNIX SOCK_SEQPACKET listener for live VK_LAYER_FORGE_present frame streams
+namespace forge_nvenc
+
+@derive(Copy)
+pub struct ForgeStreamInit {
+    pub magic: u32,
+    pub version: u32,
+    pub width: u32,
+    pub height: u32,
+    pub pitch: u32,
+    pub vk_format: u32,
+    pub color_space: u32,
+    pub slot_count: u32,
+    pub mem_size: u64,
+    pub mem_offset: u64,
+    pub dedicated: u32,
+    pub flags: u32,
+    pub reserved: u64,
+}
+
+@derive(Copy)
+pub struct ForgeFrameMsg {
+    pub magic: u32,
+    pub slot_idx: u32,
+    pub frame_seq: u64,
+    pub present_ns: u64,
+    pub copy_submit_ns: u64,
+    pub timeline_val: u64,
+    pub width: u32,
+    pub height: u32,
+}
+
+pub fn parse_stream_init(buf: [u8]) -> Option<ForgeStreamInit> {
+    if buf.len() < SZ_FORGE_STREAM_INIT {
+        return .None
+    }
+    let magic = get_u32(buf, 0)
+    let version = get_u32(buf, 4)
+    if magic != FORGE_IPC_INIT_MAGIC || version != FORGE_IPC_VERSION {
+        return .None
+    }
+    let slot_count = get_u32(buf, 28)
+    if slot_count == 0u32 || slot_count > 8u32 {
+        return .None
+    }
+    .Some(ForgeStreamInit {
+        magic,
+        version,
+        width: get_u32(buf, 8),
+        height: get_u32(buf, 12),
+        pitch: get_u32(buf, 16),
+        vk_format: get_u32(buf, 20),
+        color_space: get_u32(buf, 24),
+        slot_count,
+        mem_size: get_u64(buf, 32),
+        mem_offset: get_u64(buf, 40),
+        dedicated: get_u32(buf, 48),
+        flags: get_u32(buf, 52),
+        reserved: get_u64(buf, 56),
+    })
+}
+
+pub fn parse_frame_msg(buf: [u8]) -> Option<ForgeFrameMsg> {
+    if buf.len() < SZ_FORGE_FRAME_MSG {
+        return .None
+    }
+    let magic = get_u32(buf, 0)
+    if magic != FORGE_IPC_FRAME_MAGIC {
+        return .None
+    }
+    .Some(ForgeFrameMsg {
+        magic,
+        slot_idx: get_u32(buf, 4),
+        frame_seq: get_u64(buf, 8),
+        present_ns: get_u64(buf, 16),
+        copy_submit_ns: get_u64(buf, 24),
+        timeline_val: get_u64(buf, 32),
+        width: get_u32(buf, 40),
+        height: get_u32(buf, 44),
+    })
+}
+
+pub fn build_ivf_header(width: u32, height: u32, fps_num: u32, fps_den: u32, frame_count: u32) -> [u8; 32] {
+    let hdr: [u8; 32] = [0u8; 32]
+    // "DKIF" signature
+    hdr[0] = 68u8; hdr[1] = 75u8; hdr[2] = 73u8; hdr[3] = 70u8
+    // version = 0, header length = 32
+    hdr[6] = 32u8
+    // FourCC = "AV01"
+    hdr[8] = 65u8; hdr[9] = 86u8; hdr[10] = 48u8; hdr[11] = 49u8
+    hdr[12] = (width & 0xffu32).to_u8(); hdr[13] = ((width >> 8) & 0xffu32).to_u8()
+    hdr[14] = (height & 0xffu32).to_u8(); hdr[15] = ((height >> 8) & 0xffu32).to_u8()
+    hdr[16] = (fps_num & 0xffu32).to_u8(); hdr[17] = ((fps_num >> 8) & 0xffu32).to_u8()
+    hdr[18] = ((fps_num >> 16) & 0xffu32).to_u8(); hdr[19] = ((fps_num >> 24) & 0xffu32).to_u8()
+    hdr[20] = (fps_den & 0xffu32).to_u8(); hdr[21] = ((fps_den >> 8) & 0xffu32).to_u8()
+    hdr[22] = ((fps_den >> 16) & 0xffu32).to_u8(); hdr[23] = ((fps_den >> 24) & 0xffu32).to_u8()
+    hdr[24] = (frame_count & 0xffu32).to_u8(); hdr[25] = ((frame_count >> 8) & 0xffu32).to_u8()
+    hdr[26] = ((frame_count >> 16) & 0xffu32).to_u8(); hdr[27] = ((frame_count >> 24) & 0xffu32).to_u8()
+    hdr
+}
+
+pub fn build_ivf_frame_header(size: u32, pts: u64) -> [u8; 12] {
+    let fh: [u8; 12] = [0u8; 12]
+    fh[0] = (size & 0xffu32).to_u8(); fh[1] = ((size >> 8) & 0xffu32).to_u8()
+    fh[2] = ((size >> 16) & 0xffu32).to_u8(); fh[3] = ((size >> 24) & 0xffu32).to_u8()
+    for i in 0..8 {
+        fh[4 + i] = ((pts >> (i * 8)) & 0xffu64).to_u8()
+    }
+    fh
+}
+
+priv fn to_cstr_bytes(s: str) -> Vec<u8> {
+    let b = std.bytes.of_str(s)
+    let out: Vec<u8> = Vec.with_capacity(b.len() + 1)
+    for i in 0..b.len() { out.push(b[i]) }
+    out.push(0u8)
+    out
+}
+
+struct CudaZcSyms {
+    mem_alloc_pitch: u64,
+    mem_free: u64,
+    memcpy_htod: u64,
+    stream_create: u64,
+    stream_destroy: u64,
+    stream_sync: u64,
+    import_ext_mem: u64,
+    destroy_ext_mem: u64,
+    ext_mem_get_buf: u64,
+    import_ext_sem: u64,
+    destroy_ext_sem: u64,
+    wait_ext_sem_async: u64,
+}
+
+priv fn load_cuda_zc_syms(cuda_lib: u64) -> Option<CudaZcSyms> needs { NvEncDyn } {
+    let s = CudaZcSyms {
+        mem_alloc_pitch: NvEncDyn.dlsym(cuda_lib, c"cuMemAllocPitch_v2"),
+        mem_free: NvEncDyn.dlsym(cuda_lib, c"cuMemFree_v2"),
+        memcpy_htod: NvEncDyn.dlsym(cuda_lib, c"cuMemcpyHtoD_v2"),
+        stream_create: NvEncDyn.dlsym(cuda_lib, c"cuStreamCreate"),
+        stream_destroy: NvEncDyn.dlsym(cuda_lib, c"cuStreamDestroy_v2"),
+        stream_sync: NvEncDyn.dlsym(cuda_lib, c"cuStreamSynchronize"),
+        import_ext_mem: NvEncDyn.dlsym(cuda_lib, c"cuImportExternalMemory"),
+        destroy_ext_mem: NvEncDyn.dlsym(cuda_lib, c"cuDestroyExternalMemory"),
+        ext_mem_get_buf: NvEncDyn.dlsym(cuda_lib, c"cuExternalMemoryGetMappedBuffer"),
+        import_ext_sem: NvEncDyn.dlsym(cuda_lib, c"cuImportExternalSemaphore"),
+        destroy_ext_sem: NvEncDyn.dlsym(cuda_lib, c"cuDestroyExternalSemaphore"),
+        wait_ext_sem_async: NvEncDyn.dlsym(cuda_lib, c"cuWaitExternalSemaphoresAsync"),
+    }
+    if s.mem_alloc_pitch == 0 || s.mem_free == 0 || s.memcpy_htod == 0
+        || s.stream_create == 0 || s.stream_destroy == 0 || s.stream_sync == 0
+        || s.import_ext_mem == 0 || s.destroy_ext_mem == 0 || s.ext_mem_get_buf == 0
+        || s.import_ext_sem == 0 || s.destroy_ext_sem == 0 || s.wait_ext_sem_async == 0
+    {
+        return .None
+    }
+    .Some(s)
+}
+
+priv fn nvenc_err_string(ctx: view LiveCtx, fallback: str) -> str needs { NvEncDyn } {
+    let fv = ctx.fns.view_of()
+    let fn_err = get_u64(fv, FN_GET_LAST_ERROR_STRING)
+    let err_ptr = NvEncDyn.nv_last_err(fn_err, ctx.encoder)
+    if err_ptr == 0 {
+        return fallback.clone()
+    }
+    let err_buf: [u8; 256] = [0u8; 256]
+    let _ = NvEncDyn.memcpy_from_raw(mut err_buf, err_ptr, 255u64)
+    cstr_buf_to_str(err_buf)
+}
+
+priv fn init_nvenc_encoder(ctx: view LiveCtx, p: HdrEncodeProfile, in_bd: u32) -> i32 needs { NvEncDyn } {
+    let fv = ctx.fns.view_of()
+    let fn_preset = get_u64(fv, FN_GET_PRESET_CONFIG_EX)
+    let fn_init = get_u64(fv, FN_INITIALIZE_ENCODER)
+    let cg = p.codec.codec_guid()
+    let pg = preset_guid(p.preset)
+
+    let preset_buf: Vec<u8> = Vec.filled(SZ_PRESET_CONFIG, 0u8)
+    let ps = preset_buf.slice_mut(0, SZ_PRESET_CONFIG)
+    put_u32(mut ps, OFF_PRESET_VERSION, PRESET_CONFIG_VER)
+    put_u32(mut ps, OFF_PRESET_CFG + OFF_CFG_VERSION, CONFIG_VER)
+    let st_pre = NvEncDyn.nv_get_preset_cfg_ex(
+        fn_preset, ctx.encoder, cg.lo_u64(), cg.hi_u64(),
+        pg.lo_u64(), pg.hi_u64(), p.tuning_info, mut ps
+    )
+    if st_pre != NV_ENC_SUCCESS {
+        return st_pre
+    }
+
+    let cfg_buf: Vec<u8> = Vec.filled(SZ_CONFIG, 0u8)
+    let cs = cfg_buf.slice_mut(0, SZ_CONFIG)
+    for i in 0..SZ_CONFIG { cs[i] = preset_buf[OFF_PRESET_CFG + i] }
+    apply_to_nvenc_config_ex(mut cs, p, in_bd)
+    let cfg_ptr = NvEncDyn.buf_addr(mut cs, 0i32, 0)
+
+    let init_buf: Vec<u8> = Vec.filled(SZ_INIT_PARAMS, 0u8)
+    let is = init_buf.slice_mut(0, SZ_INIT_PARAMS)
+    populate_init_params(mut is, p, cfg_ptr)
+    let st_init = NvEncDyn.nv_init_encoder(fn_init, ctx.encoder, mut is)
+    let _keep = get_u32(cs, 0)
+    st_init
+}
+
+priv fn register_cuda_ptr(ctx: view LiveCtx, dptr: u64, width: u32, height: u32, pitch: u32, fmt: u32) -> (i32, u64) needs { NvEncDyn } {
+    let fn_reg = get_u64(ctx.fns.view_of(), FN_REGISTER_RESOURCE)
+    let reg: Vec<u8> = Vec.filled(SZ_REGISTER_RESOURCE, 0u8)
+    let rs = reg.slice_mut(0, SZ_REGISTER_RESOURCE)
+    put_u32(mut rs, OFF_REG_VERSION, REGISTER_RESOURCE_VER)
+    put_u32(mut rs, OFF_REG_RES_TYPE, RESOURCE_TYPE_CUDADEVICEPTR)
+    put_u32(mut rs, OFF_REG_WIDTH, width)
+    put_u32(mut rs, OFF_REG_HEIGHT, height)
+    put_u32(mut rs, OFF_REG_PITCH, pitch)
+    put_u32(mut rs, OFF_REG_SUBRES, 0u32)
+    put_u64(mut rs, OFF_REG_RES_PTR, dptr)
+    put_u32(mut rs, OFF_REG_FMT, fmt)
+    put_u32(mut rs, OFF_REG_USAGE, BUFFER_USAGE_INPUT_IMAGE)
+    let st = NvEncDyn.nv_register_resource(fn_reg, ctx.encoder, mut rs)
+    let handle = get_u64(rs, OFF_REG_HANDLE)
+    (st, handle)
+}
+
+priv fn fill_abgr10_hdr_image(mut dst: Vec<u8>, pitch: u64, width: u32, height: u32) {
+    let s = dst.slice_mut(0, dst.len())
+    for y in 0..height {
+        let row_off = y.to_u64() * pitch
+        let g10 = ((y * 1023u32) / height) & 0x3ffu32
+        for x in 0..width {
+            let r10 = ((x * 1023u32) / width) & 0x3ffu32
+            let b10 = ((((x + y) * 511u32) / (width + height)) & 0x3ffu32)
+            // A2B10G10R10: R[9:0], G[19:10], B[29:20], A[31:30]=3
+            let px: u32 = r10 | (g10 << 10) | (b10 << 20) | (3u32 << 30)
+            let off = row_off + x.to_u64() * 4
+            s[off] = (px & 0xffu32).to_u8()
+            s[off + 1] = ((px >> 8) & 0xffu32).to_u8()
+            s[off + 2] = ((px >> 16) & 0xffu32).to_u8()
+            s[off + 3] = ((px >> 24) & 0xffu32).to_u8()
+        }
+    }
+}
+
+priv fn fill_argb8_image(mut dst: Vec<u8>, pitch: u64, width: u32, height: u32) {
+    let s = dst.slice_mut(0, dst.len())
+    for y in 0..height {
+        let row_off = y.to_u64() * pitch
+        let g8 = ((y * 255u32) / height).to_u8()
+        for x in 0..width {
+            let r8 = ((x * 255u32) / width).to_u8()
+            let b8 = (((x + y) * 255u32) / (width + height)).to_u8()
+            let off = row_off + x.to_u64() * 4
+            s[off] = b8
+            s[off + 1] = g8
+            s[off + 2] = r8
+            s[off + 3] = 255u8
+        }
+    }
+}
+
+pub struct ZcResult {
+    pub ok: bool,
+    pub mode: str,
+    pub codec: str,
+    pub input_fmt: str,
+    pub out_bit_depth: u32,
+    pub preset: u32,
+    pub multipass: str,
+    pub spatial_aq: bool,
+    pub temporal_aq: bool,
+    pub width: u32,
+    pub height: u32,
+    pub fps: u32,
+    pub bitrate_mbps: u32,
+    pub frames: u32,
+    pub total_bytes: u64,
+    pub enc_stats: LatencyStats,
+    pub p2b_stats: LatencyStats,
+    pub gpu_stats: LatencyStats,
+    pub out_path: str,
+    pub err_op: str,
+    pub err_code: i32,
+}
+
+priv fn fail_zc(
+    move mode: str, p: HdrEncodeProfile, move out_path: str, move op: str, code: i32
+) -> ZcResult {
+    let zero = LatencyStats { count: 0, avg_ms: 0.0, p50_ms: 0.0, p99_ms: 0.0, min_ms: 0.0, max_ms: 0.0 }
+    ZcResult {
+        ok: false, mode, codec: p.codec.name(), input_fmt: nvenc_fmt_name(p.buffer_format),
+        out_bit_depth: p.bit_depth, preset: p.preset, multipass: p.multipass.name(),
+        spatial_aq: p.enable_spatial_aq, temporal_aq: p.enable_temporal_aq,
+        width: p.width, height: p.height, fps: p.fps, bitrate_mbps: p.bitrate_bps / 1_000_000u32,
+        frames: 0, total_bytes: 0, enc_stats: zero, p2b_stats: zero, gpu_stats: zero,
+        out_path, err_op: op, err_code: code,
+    }
+}
+
+pub fn zerocopy_bench_profile(p: HdrEncodeProfile, in_bd: u32, frames: u32, move out_path: str) -> ZcResult needs { NvEncDyn } {
+    let ctx = try { open_live_ctx()? } catch {
+        NvEncError { code, op } => { return fail_zc("zerocopy-bench", p, out_path, op, code) }
+    }
+    let cu = match load_cuda_zc_syms(ctx.cuda_lib) {
+        .Some(s) => s,
+        .None => { close_live_ctx(ctx); return fail_zc("zerocopy-bench", p, out_path, "dlsym(cuda_zc)", -10i32) }
+    }
+
+    let st_init = init_nvenc_encoder(ctx, p, in_bd)
+    if st_init != NV_ENC_SUCCESS {
+        let es = nvenc_err_string(ctx, "nvEncInitializeEncoder")
+        close_live_ctx(ctx)
+        return fail_zc("zerocopy-bench", p, out_path, move es, st_init)
+    }
+
+    let fv = ctx.fns.view_of()
+    let fn_unreg = get_u64(fv, FN_UNREGISTER_RESOURCE)
+    let fn_map = get_u64(fv, FN_MAP_INPUT_RESOURCE)
+    let fn_unmap = get_u64(fv, FN_UNMAP_INPUT_RESOURCE)
+    let fn_cbb = get_u64(fv, FN_CREATE_BITSTREAM_BUFFER)
+    let fn_dbb = get_u64(fv, FN_DESTROY_BITSTREAM_BUFFER)
+    let fn_enc = get_u64(fv, FN_ENCODE_PICTURE)
+    let fn_lbs = get_u64(fv, FN_LOCK_BITSTREAM)
+    let fn_ubs = get_u64(fv, FN_UNLOCK_BITSTREAM)
+
+    // Allocate GPU-resident VRAM surface once before timing
+    let width_bytes = p.width.to_u64() * (if p.buffer_format == FMT_YUV420_10BIT { 2u64 } else { 4u64 })
+    let alloc_h = if p.buffer_format == FMT_YUV420_10BIT { (p.height.to_u64() * 3u64) / 2u64 } else { p.height.to_u64() }
+    let dptr_out: [u64; 1] = [0u64]
+    let pitch_out: [u64; 1] = [0u64]
+    let st_alloc = NvEncDyn.cu_mem_alloc_pitch(cu.mem_alloc_pitch, mut dptr_out, mut pitch_out, width_bytes, alloc_h, 4u32)
+    if st_alloc != 0i32 || dptr_out[0] == 0 {
+        close_live_ctx(ctx)
+        return fail_zc("zerocopy-bench", p, out_path, "cuMemAllocPitch_v2", st_alloc)
+    }
+    let dptr = dptr_out[0]
+    let pitch = pitch_out[0]
+
+    // Upload synthetic HDR/SDR pattern once (outside timed loop!)
+    let total_vram_bytes = pitch * alloc_h
+    let host_img: Vec<u8> = Vec.filled(total_vram_bytes, 0u8)
+    if p.buffer_format == FMT_ABGR10 || p.buffer_format == FMT_ARGB10 {
+        fill_abgr10_hdr_image(mut host_img, pitch, p.width, p.height)
+    } else if p.buffer_format == FMT_ARGB || p.buffer_format == FMT_ABGR {
+        fill_argb8_image(mut host_img, pitch, p.width, p.height)
+    }
+    let st_cp = NvEncDyn.cu_memcpy_htod(cu.memcpy_htod, dptr, host_img.view_of(), total_vram_bytes)
+    if st_cp != 0i32 {
+        let _ = NvEncDyn.cu_mem_free(cu.mem_free, dptr)
+        close_live_ctx(ctx)
+        return fail_zc("zerocopy-bench", p, out_path, "cuMemcpyHtoD_v2", st_cp)
+    }
+
+    let (st_reg, reg_handle) = register_cuda_ptr(ctx, dptr, p.width, p.height, pitch.to_u32(), p.buffer_format)
+    if st_reg != NV_ENC_SUCCESS {
+        let es = nvenc_err_string(ctx, "nvEncRegisterResource")
+        let _ = NvEncDyn.cu_mem_free(cu.mem_free, dptr)
+        close_live_ctx(ctx)
+        return fail_zc("zerocopy-bench", p, out_path, move es, st_reg)
+    }
+
+    let cbb: Vec<u8> = Vec.filled(SZ_CREATE_BITSTREAM_BUF, 0u8)
+    let cbbs = cbb.slice_mut(0, SZ_CREATE_BITSTREAM_BUF)
+    put_u32(mut cbbs, OFF_CBB_VERSION, CREATE_BITSTREAM_BUF_VER)
+    let st_cbb = NvEncDyn.nv_create_bitstream_buf(fn_cbb, ctx.encoder, mut cbbs)
+    if st_cbb != NV_ENC_SUCCESS {
+        let _ = NvEncDyn.nv_unregister_resource(fn_unreg, ctx.encoder, reg_handle)
+        let _ = NvEncDyn.cu_mem_free(cu.mem_free, dptr)
+        close_live_ctx(ctx)
+        return fail_zc("zerocopy-bench", p, out_path, "nvEncCreateBitstreamBuffer", st_cbb)
+    }
+    let bs_handle = get_u64(cbbs, OFF_CBB_HANDLE)
+
+    let fp: u64 = 0u64
+    let is_av1 = match p.codec { .Av1 => true, .Hevc => false }
+    if out_path.len() > 0 {
+        let path_c = to_cstr_bytes(out_path)
+        fp = NvEncDyn.fopen(path_c.view_of(), c"wb")
+        if fp != 0u64 && is_av1 {
+            let ivf_hdr = build_ivf_header(p.width, p.height, p.fps, 1u32, frames)
+            let _ = NvEncDyn.fwrite_buf(ivf_hdr, 1u64, 32u64, fp)
+        }
+    }
+
+    let map_buf: Vec<u8> = Vec.filled(SZ_MAP_INPUT_RES, 0u8)
+    let maps = map_buf.slice_mut(0, SZ_MAP_INPUT_RES)
+    let pic: Vec<u8> = Vec.filled(SZ_PIC_PARAMS, 0u8)
+    let pics = pic.slice_mut(0, SZ_PIC_PARAMS)
+    let lbs: Vec<u8> = Vec.filled(SZ_LOCK_BITSTREAM, 0u8)
+    let lbss = lbs.slice_mut(0, SZ_LOCK_BITSTREAM)
+
+    let warmup: u32 = 2u32
+    let total_iters = frames + warmup
+    let enc_samples: Vec<u64> = Vec.with_capacity(frames.to_u64())
+    let total_bytes: u64 = 0
+    let written_frames: u32 = 0
+
+    for idx in 0..total_iters {
+        for b in 0..64u64 { maps[b] = 0u8 }
+        put_u32(mut maps, OFF_MAP_VERSION, MAP_INPUT_RESOURCE_VER)
+        put_u64(mut maps, OFF_MAP_REG_RES, reg_handle)
+        let t0 = now_monotonic_ns()
+        let st_map = NvEncDyn.nv_map_input_resource(fn_map, ctx.encoder, mut maps)
+        if st_map != NV_ENC_SUCCESS {
+            if fp != 0u64 { let _ = NvEncDyn.fclose(fp) }
+            let _ = NvEncDyn.nv_destroy_bitstream_buf(fn_dbb, ctx.encoder, bs_handle)
+            let _ = NvEncDyn.nv_unregister_resource(fn_unreg, ctx.encoder, reg_handle)
+            let _ = NvEncDyn.cu_mem_free(cu.mem_free, dptr)
+            close_live_ctx(ctx)
+            return fail_zc("zerocopy-bench", p, out_path, "nvEncMapInputResource", st_map)
+        }
+        let mapped = get_u64(maps, OFF_MAP_MAPPED_RES)
+        let mapped_fmt = get_u32(maps, OFF_MAP_MAPPED_FMT)
+
+        for b in 0..128u64 { pics[b] = 0u8 }
+        put_u32(mut pics, OFF_PIC_VERSION, PIC_PARAMS_VER)
+        put_u32(mut pics, OFF_PIC_WIDTH, p.width)
+        put_u32(mut pics, OFF_PIC_HEIGHT, p.height)
+        put_u32(mut pics, OFF_PIC_PITCH, pitch.to_u32())
+        let flags: u32 = if idx == 0 || idx == warmup { PIC_FLAG_FORCEIDR } else { 0u32 }
+        put_u32(mut pics, OFF_PIC_FLAGS, flags)
+        put_u32(mut pics, OFF_PIC_FRAME_IDX, idx)
+        put_u64(mut pics, OFF_PIC_TIMESTAMP, idx.to_u64())
+        put_u64(mut pics, OFF_PIC_INPUT_BUF, mapped)
+        put_u64(mut pics, OFF_PIC_OUT_BITSTREAM, bs_handle)
+        put_u32(mut pics, OFF_PIC_BUF_FMT, mapped_fmt)
+        put_u32(mut pics, OFF_PIC_STRUCT, PIC_STRUCT_FRAME)
+
+        for b in 0..128u64 { lbss[b] = 0u8 }
+        put_u32(mut lbss, OFF_LBS_VERSION, LOCK_BITSTREAM_VER)
+        put_u64(mut lbss, OFF_LBS_OUT_BITSTREAM, bs_handle)
+
+        let st_enc = NvEncDyn.nv_encode_picture(fn_enc, ctx.encoder, mut pics)
+        if st_enc != NV_ENC_SUCCESS {
+            let _ = NvEncDyn.nv_unmap_input_resource(fn_unmap, ctx.encoder, mapped)
+            if fp != 0u64 { let _ = NvEncDyn.fclose(fp) }
+            let _ = NvEncDyn.nv_destroy_bitstream_buf(fn_dbb, ctx.encoder, bs_handle)
+            let _ = NvEncDyn.nv_unregister_resource(fn_unreg, ctx.encoder, reg_handle)
+            let _ = NvEncDyn.cu_mem_free(cu.mem_free, dptr)
+            close_live_ctx(ctx)
+            return fail_zc("zerocopy-bench", p, out_path, "nvEncEncodePicture", st_enc)
+        }
+        let st_lbs = NvEncDyn.nv_lock_bitstream(fn_lbs, ctx.encoder, mut lbss)
+        let t1 = now_monotonic_ns()
+        if st_lbs != NV_ENC_SUCCESS {
+            let _ = NvEncDyn.nv_unmap_input_resource(fn_unmap, ctx.encoder, mapped)
+            if fp != 0u64 { let _ = NvEncDyn.fclose(fp) }
+            let _ = NvEncDyn.nv_destroy_bitstream_buf(fn_dbb, ctx.encoder, bs_handle)
+            let _ = NvEncDyn.nv_unregister_resource(fn_unreg, ctx.encoder, reg_handle)
+            let _ = NvEncDyn.cu_mem_free(cu.mem_free, dptr)
+            close_live_ctx(ctx)
+            return fail_zc("zerocopy-bench", p, out_path, "nvEncLockBitstream", st_lbs)
+        }
+        let sz = get_u32(lbss, OFF_LBS_SIZE_BYTES)
+        let data_ptr = get_u64(lbss, OFF_LBS_DATA_PTR)
+        if idx >= warmup {
+            if fp != 0u64 && data_ptr != 0u64 && sz > 0u32 {
+                if is_av1 {
+                    let fh = build_ivf_frame_header(sz, written_frames.to_u64())
+                    let _ = NvEncDyn.fwrite_buf(fh, 1u64, 12u64, fp)
+                }
+                let _ = NvEncDyn.fwrite_raw(data_ptr, 1u64, sz.to_u64(), fp)
+                written_frames += 1u32
+            }
+            enc_samples.push(if t1 >= t0 { t1 - t0 } else { 0u64 })
+            total_bytes += sz.to_u64()
+        }
+        let _ = NvEncDyn.nv_unlock_bitstream(fn_ubs, ctx.encoder, bs_handle)
+        let _ = NvEncDyn.nv_unmap_input_resource(fn_unmap, ctx.encoder, mapped)
+    }
+
+    if fp != 0u64 {
+        let _ = NvEncDyn.fclose(fp)
+    }
+    let _ = NvEncDyn.nv_destroy_bitstream_buf(fn_dbb, ctx.encoder, bs_handle)
+    let _ = NvEncDyn.nv_unregister_resource(fn_unreg, ctx.encoder, reg_handle)
+    let _ = NvEncDyn.cu_mem_free(cu.mem_free, dptr)
+    close_live_ctx(ctx)
+
+    let enc_stats = compute_latency_stats(enc_samples.view_of())
+    let zero = LatencyStats { count: 0, avg_ms: 0.0, p50_ms: 0.0, p99_ms: 0.0, min_ms: 0.0, max_ms: 0.0 }
+    ZcResult {
+        ok: true, mode: "zerocopy-bench", codec: p.codec.name(), input_fmt: nvenc_fmt_name(p.buffer_format),
+        out_bit_depth: p.bit_depth, preset: p.preset, multipass: p.multipass.name(),
+        spatial_aq: p.enable_spatial_aq, temporal_aq: p.enable_temporal_aq,
+        width: p.width, height: p.height, fps: p.fps, bitrate_mbps: p.bitrate_bps / 1_000_000u32,
+        frames, total_bytes, enc_stats, p2b_stats: zero, gpu_stats: zero,
+        out_path, err_op: "", err_code: 0i32,
+    }
+}
+
+pub fn listen_and_encode(
+    sock_path: str,
+    codec: NvEncCodec,
+    preset: u32,
+    fps: u32,
+    bitrate_mbps: u32,
+    skip_frames: u32,
+    max_frames: u32,
+    spatial_aq: bool,
+    force_out_bd: u32,
+    move out_path: str,
+) -> ZcResult needs { NvEncDyn } {
+    let dummy_p = default_hdr_profile(codec, preset, 3840u32, 2160u32, fps, bitrate_mbps, .Disabled)
+    let sock_c = to_cstr_bytes(sock_path)
+    let lfd = NvEncDyn.ipc_listen(sock_c.view_of())
+    if lfd < 0i32 {
+        return fail_zc("listen", dummy_p, out_path.clone(), "forge_ipc_listen", lfd)
+    }
+    let session_idx: u32 = 0u32
+    let last_res = fail_zc("listen", dummy_p, out_path.clone(), "no_frames", 0i32)
+    while session_idx < 8u32 {
+        session_idx += 1u32
+        let cfd = NvEncDyn.ipc_accept(lfd)
+        if cfd < 0i32 {
+            break
+        }
+
+    let init_msg_buf: Vec<u8> = Vec.filled(128, 0u8)
+    let ims = init_msg_buf.slice_mut(0, 128)
+    let fds: [i32; 16] = [-1i32; 16]
+    let nfds_out: [i32; 1] = [0i32]
+    let n = NvEncDyn.ipc_recv_fds(cfd, mut ims, 128u64, mut fds, 16i32, mut nfds_out)
+    let init = match parse_stream_init(ims) {
+        .Some(v) => v,
+        .None => {
+            for k in 0..nfds_out[0] { NvEncDyn.ipc_close(fds[k.to_u64()]) }
+            NvEncDyn.ipc_close(cfd)
+            NvEncDyn.ipc_close(lfd)
+            let _ = NvEncDyn.ipc_unlink(sock_c.view_of())
+            return fail_zc("listen", dummy_p, out_path.clone(), "parse_stream_init", n)
+        }
+    }
+    let slots = init.slot_count
+    if nfds_out[0].to_u32() < slots * 2u32 {
+        for k in 0..nfds_out[0] { NvEncDyn.ipc_close(fds[k.to_u64()]) }
+        NvEncDyn.ipc_close(cfd)
+        NvEncDyn.ipc_close(lfd)
+        let _ = NvEncDyn.ipc_unlink(sock_c.view_of())
+        return fail_zc("listen", dummy_p, out_path.clone(), "missing_scm_rights_fds", nfds_out[0])
+    }
+    let nvenc_fmt = match vk_format_to_nvenc_fmt(init.vk_format) {
+        .Some(f) => f,
+        .None => {
+            for k in 0..nfds_out[0] { NvEncDyn.ipc_close(fds[k.to_u64()]) }
+            NvEncDyn.ipc_close(cfd)
+            NvEncDyn.ipc_close(lfd)
+            let _ = NvEncDyn.ipc_unlink(sock_c.view_of())
+            return fail_zc("listen", dummy_p, out_path.clone(), "unsupported_vk_format", init.vk_format.to_i32())
+        }
+    }
+    let is_10bit = is_10bit_nvenc_fmt(nvenc_fmt)
+    let in_bd = if is_10bit { 10u32 } else { 8u32 }
+    let out_bd = if force_out_bd >= 8u32 { force_out_bd } else { in_bd }
+    let is_hdr = out_bd >= 10u32
+    let prof = build_zc_profile(
+        codec, preset, init.width, init.height, fps, bitrate_mbps,
+        .Disabled, nvenc_fmt, out_bd, spatial_aq, false, is_hdr
+    )
+
+    let ctx = try { open_live_ctx()? } catch {
+        NvEncError { code, op } => {
+            for k in 0..nfds_out[0] { NvEncDyn.ipc_close(fds[k.to_u64()]) }
+            NvEncDyn.ipc_close(cfd); NvEncDyn.ipc_close(lfd)
+            let _ = NvEncDyn.ipc_unlink(sock_c.view_of())
+            return fail_zc("listen", prof, out_path.clone(), op, code)
+        }
+    }
+    let cu = match load_cuda_zc_syms(ctx.cuda_lib) {
+        .Some(s) => s,
+        .None => {
+            for k in 0..nfds_out[0] { NvEncDyn.ipc_close(fds[k.to_u64()]) }
+            close_live_ctx(ctx); NvEncDyn.ipc_close(cfd); NvEncDyn.ipc_close(lfd)
+            let _ = NvEncDyn.ipc_unlink(sock_c.view_of())
+            return fail_zc("listen", prof, out_path.clone(), "dlsym(cuda_zc)", -10i32)
+        }
+    }
+
+    let st_init = init_nvenc_encoder(ctx, prof, in_bd)
+    if st_init != NV_ENC_SUCCESS {
+        let es = nvenc_err_string(ctx, "nvEncInitializeEncoder")
+        for k in 0..nfds_out[0] { NvEncDyn.ipc_close(fds[k.to_u64()]) }
+        close_live_ctx(ctx); NvEncDyn.ipc_close(cfd); NvEncDyn.ipc_close(lfd)
+        let _ = NvEncDyn.ipc_unlink(sock_c.view_of())
+        return fail_zc("listen", prof, out_path.clone(), move es, st_init)
+    }
+
+    let stream_out: [u64; 1] = [0u64]
+    let st_str = NvEncDyn.cu_stream_create(cu.stream_create, mut stream_out, 0u32)
+    if st_str != 0i32 {
+        for k in 0..nfds_out[0] { NvEncDyn.ipc_close(fds[k.to_u64()]) }
+        close_live_ctx(ctx); NvEncDyn.ipc_close(cfd); NvEncDyn.ipc_close(lfd)
+        let _ = NvEncDyn.ipc_unlink(sock_c.view_of())
+        return fail_zc("listen", prof, out_path.clone(), "cuStreamCreate", st_str)
+    }
+    let cu_stream = stream_out[0]
+
+    // Import all slot VRAM FDs and semaphore FDs (cuImport* takes ownership on success!)
+    let ext_mems: [u64; 8] = [0u64; 8]
+    let ext_sems: [u64; 8] = [0u64; 8]
+    let _dev_ptrs: [u64; 8] = [0u64; 8]
+    let reg_handles: [u64; 8] = [0u64; 8]
+    let mem_desc: Vec<u8> = Vec.filled(SZ_CU_EXT_MEM_HANDLE_DESC, 0u8)
+    let mds = mem_desc.slice_mut(0, SZ_CU_EXT_MEM_HANDLE_DESC)
+    let buf_desc: Vec<u8> = Vec.filled(SZ_CU_EXT_MEM_BUF_DESC, 0u8)
+    let bds = buf_desc.slice_mut(0, SZ_CU_EXT_MEM_BUF_DESC)
+    let sem_desc: Vec<u8> = Vec.filled(SZ_CU_EXT_SEM_HANDLE_DESC, 0u8)
+    let sds = sem_desc.slice_mut(0, SZ_CU_EXT_SEM_HANDLE_DESC)
+
+    for s in 0..slots {
+        let si = s.to_u64()
+        let mfd = fds[si]
+        for b in 0..SZ_CU_EXT_MEM_HANDLE_DESC { mds[b] = 0u8 }
+        put_u32(mut mds, OFF_CEMH_TYPE, CU_EXT_MEM_HANDLE_OPAQUE_FD)
+        put_i32(mut mds, OFF_CEMH_FD, mfd)
+        put_u64(mut mds, OFF_CEMH_SIZE, init.mem_size)
+        put_u32(mut mds, OFF_CEMH_FLAGS, if init.dedicated != 0u32 { CU_EXT_MEM_DEDICATED } else { 0u32 })
+        let om: [u64; 1] = [0u64]
+        let stm = NvEncDyn.cu_import_ext_mem(cu.import_ext_mem, mut om, mds)
+        if stm != 0i32 {
+            NvEncDyn.ipc_close(mfd)
+            let _ = NvEncDyn.cu_stream_destroy(cu.stream_destroy, cu_stream)
+            close_live_ctx(ctx); NvEncDyn.ipc_close(cfd); NvEncDyn.ipc_close(lfd)
+            let _ = NvEncDyn.ipc_unlink(sock_c.view_of())
+            return fail_zc("listen", prof, out_path.clone(), "cuImportExternalMemory", stm)
+        }
+        ext_mems[si] = om[0]
+
+        for b in 0..SZ_CU_EXT_MEM_BUF_DESC { bds[b] = 0u8 }
+        put_u64(mut bds, OFF_CEMB_OFFSET, init.mem_offset)
+        put_u64(mut bds, OFF_CEMB_SIZE, init.mem_size - init.mem_offset)
+        let dp: [u64; 1] = [0u64]
+        let stp = NvEncDyn.cu_ext_mem_get_buf(cu.ext_mem_get_buf, mut dp, om[0], bds)
+        if stp != 0i32 {
+            let _ = NvEncDyn.cu_stream_destroy(cu.stream_destroy, cu_stream)
+            close_live_ctx(ctx); NvEncDyn.ipc_close(cfd); NvEncDyn.ipc_close(lfd)
+            let _ = NvEncDyn.ipc_unlink(sock_c.view_of())
+            return fail_zc("listen", prof, out_path.clone(), "cuExternalMemoryGetMappedBuffer", stp)
+        }
+        _dev_ptrs[si] = dp[0]
+
+        let (strg, rh) = register_cuda_ptr(ctx, dp[0], init.width, init.height, init.pitch, nvenc_fmt)
+        if strg != NV_ENC_SUCCESS {
+            let es = nvenc_err_string(ctx, "nvEncRegisterResource")
+            let _ = NvEncDyn.cu_stream_destroy(cu.stream_destroy, cu_stream)
+            close_live_ctx(ctx); NvEncDyn.ipc_close(cfd); NvEncDyn.ipc_close(lfd)
+            let _ = NvEncDyn.ipc_unlink(sock_c.view_of())
+            return fail_zc("listen", prof, out_path.clone(), move es, strg)
+        }
+        reg_handles[si] = rh
+
+        let sfd = fds[slots.to_u64() + si]
+        for b in 0..SZ_CU_EXT_SEM_HANDLE_DESC { sds[b] = 0u8 }
+        put_u32(mut sds, OFF_CESH_TYPE, CU_EXT_SEM_HANDLE_OPAQUE_FD)
+        put_i32(mut sds, OFF_CESH_FD, sfd)
+        let os: [u64; 1] = [0u64]
+        let sts = NvEncDyn.cu_import_ext_sem(cu.import_ext_sem, mut os, sds)
+        if sts != 0i32 {
+            NvEncDyn.ipc_close(sfd)
+            let _ = NvEncDyn.cu_stream_destroy(cu.stream_destroy, cu_stream)
+            close_live_ctx(ctx); NvEncDyn.ipc_close(cfd); NvEncDyn.ipc_close(lfd)
+            let _ = NvEncDyn.ipc_unlink(sock_c.view_of())
+            return fail_zc("listen", prof, out_path.clone(), "cuImportExternalSemaphore", sts)
+        }
+        ext_sems[si] = os[0]
+    }
+
+    let fv = ctx.fns.view_of()
+    let fn_unreg = get_u64(fv, FN_UNREGISTER_RESOURCE)
+    let fn_map = get_u64(fv, FN_MAP_INPUT_RESOURCE)
+    let fn_unmap = get_u64(fv, FN_UNMAP_INPUT_RESOURCE)
+    let fn_cbb = get_u64(fv, FN_CREATE_BITSTREAM_BUFFER)
+    let fn_dbb = get_u64(fv, FN_DESTROY_BITSTREAM_BUFFER)
+    let fn_enc = get_u64(fv, FN_ENCODE_PICTURE)
+    let fn_lbs = get_u64(fv, FN_LOCK_BITSTREAM)
+    let fn_ubs = get_u64(fv, FN_UNLOCK_BITSTREAM)
+
+    let cbb: Vec<u8> = Vec.filled(SZ_CREATE_BITSTREAM_BUF, 0u8)
+    let cbbs = cbb.slice_mut(0, SZ_CREATE_BITSTREAM_BUF)
+    put_u32(mut cbbs, OFF_CBB_VERSION, CREATE_BITSTREAM_BUF_VER)
+    let st_cbb = NvEncDyn.nv_create_bitstream_buf(fn_cbb, ctx.encoder, mut cbbs)
+    if st_cbb != NV_ENC_SUCCESS {
+        let _ = NvEncDyn.cu_stream_destroy(cu.stream_destroy, cu_stream)
+        close_live_ctx(ctx); NvEncDyn.ipc_close(cfd); NvEncDyn.ipc_close(lfd)
+        let _ = NvEncDyn.ipc_unlink(sock_c.view_of())
+        return fail_zc("listen", prof, out_path.clone(), "nvEncCreateBitstreamBuffer", st_cbb)
+    }
+    let bs_handle = get_u64(cbbs, OFF_CBB_HANDLE)
+
+    let fp: u64 = 0u64
+    let is_av1 = match codec { .Av1 => true, .Hevc => false }
+    if out_path.len() > 0 {
+        let path_c = to_cstr_bytes(out_path)
+        fp = NvEncDyn.fopen(path_c.view_of(), c"wb")
+        if fp != 0u64 && is_av1 {
+            let ivf_hdr = build_ivf_header(init.width, init.height, fps, 1u32, max_frames)
+            let _ = NvEncDyn.fwrite_buf(ivf_hdr, 1u64, 32u64, fp)
+        }
+    }
+
+    let frame_buf: Vec<u8> = Vec.filled(64, 0u8)
+    let fbs = frame_buf.slice_mut(0, 64)
+    let dummy_fds: [i32; 4] = [-1i32; 4]
+    let wait_params: Vec<u8> = Vec.filled(SZ_CU_EXT_SEM_WAIT_PARAMS, 0u8)
+    let map_buf: Vec<u8> = Vec.filled(SZ_MAP_INPUT_RES, 0u8)
+    let maps = map_buf.slice_mut(0, SZ_MAP_INPUT_RES)
+    let pic: Vec<u8> = Vec.filled(SZ_PIC_PARAMS, 0u8)
+    let pics = pic.slice_mut(0, SZ_PIC_PARAMS)
+    let lbs: Vec<u8> = Vec.filled(SZ_LOCK_BITSTREAM, 0u8)
+    let lbss = lbs.slice_mut(0, SZ_LOCK_BITSTREAM)
+
+    let enc_samples: Vec<u64> = Vec.with_capacity(max_frames.to_u64())
+    let p2b_samples: Vec<u64> = Vec.with_capacity(max_frames.to_u64())
+    let gpu_samples: Vec<u64> = Vec.with_capacity(max_frames.to_u64())
+    let total_bytes: u64 = 0
+    let frames_done: u32 = 0
+    let written_out: u32 = 0
+
+    let _ = NvEncDyn.ipc_send_ready(cfd)
+    while frames_done < max_frames {
+        let rn = NvEncDyn.ipc_recv_fds(cfd, mut fbs, 64u64, mut dummy_fds, 4i32, mut nfds_out)
+        if rn <= 0i32 { break }
+        for k in 0..nfds_out[0] { NvEncDyn.ipc_close(dummy_fds[k.to_u64()]) }
+        let fm = match parse_frame_msg(fbs) {
+            .Some(v) => v,
+            .None => { continue }
+        }
+        if fm.slot_idx >= slots { continue }
+        let si = fm.slot_idx.to_u64()
+
+        // Wait on Vulkan export semaphore (GPU-side wait, host sync ensures surface is ready for NVENC)
+        let sem_arr: [u64; 1] = [ext_sems[si]]
+        let _ = NvEncDyn.cu_wait_ext_sem_async(cu.wait_ext_sem_async, sem_arr, wait_params.view_of(), 1u32, cu_stream)
+        let _ = NvEncDyn.cu_stream_sync(cu.stream_sync, cu_stream)
+
+        let t0 = now_monotonic_ns()
+        for b in 0..64u64 { maps[b] = 0u8 }
+        put_u32(mut maps, OFF_MAP_VERSION, MAP_INPUT_RESOURCE_VER)
+        put_u64(mut maps, OFF_MAP_REG_RES, reg_handles[si])
+        if NvEncDyn.nv_map_input_resource(fn_map, ctx.encoder, mut maps) != NV_ENC_SUCCESS { break }
+        let mapped = get_u64(maps, OFF_MAP_MAPPED_RES)
+        let mapped_fmt = get_u32(maps, OFF_MAP_MAPPED_FMT)
+
+        for b in 0..128u64 { pics[b] = 0u8 }
+        put_u32(mut pics, OFF_PIC_VERSION, PIC_PARAMS_VER)
+        put_u32(mut pics, OFF_PIC_WIDTH, init.width)
+        put_u32(mut pics, OFF_PIC_HEIGHT, init.height)
+        put_u32(mut pics, OFF_PIC_PITCH, init.pitch)
+        put_u32(mut pics, OFF_PIC_FLAGS, if frames_done == 0u32 || frames_done == skip_frames { PIC_FLAG_FORCEIDR } else { 0u32 })
+        put_u32(mut pics, OFF_PIC_FRAME_IDX, frames_done)
+        put_u64(mut pics, OFF_PIC_TIMESTAMP, fm.frame_seq)
+        put_u64(mut pics, OFF_PIC_INPUT_BUF, mapped)
+        put_u64(mut pics, OFF_PIC_OUT_BITSTREAM, bs_handle)
+        put_u32(mut pics, OFF_PIC_BUF_FMT, mapped_fmt)
+        put_u32(mut pics, OFF_PIC_STRUCT, PIC_STRUCT_FRAME)
+
+        for b in 0..128u64 { lbss[b] = 0u8 }
+        put_u32(mut lbss, OFF_LBS_VERSION, LOCK_BITSTREAM_VER)
+        put_u64(mut lbss, OFF_LBS_OUT_BITSTREAM, bs_handle)
+
+        let st_enc = NvEncDyn.nv_encode_picture(fn_enc, ctx.encoder, mut pics)
+        if st_enc != NV_ENC_SUCCESS {
+            let _ = NvEncDyn.nv_unmap_input_resource(fn_unmap, ctx.encoder, mapped)
+            break
+        }
+        let st_lbs = NvEncDyn.nv_lock_bitstream(fn_lbs, ctx.encoder, mut lbss)
+        let t1 = now_monotonic_ns()
+        if st_lbs != NV_ENC_SUCCESS {
+            let _ = NvEncDyn.nv_unmap_input_resource(fn_unmap, ctx.encoder, mapped)
+            break
+        }
+        let sz = get_u32(lbss, OFF_LBS_SIZE_BYTES)
+        let data_ptr = get_u64(lbss, OFF_LBS_DATA_PTR)
+        if fp != 0u64 && data_ptr != 0u64 && sz > 0u32 && frames_done >= skip_frames && written_out < 600u32 {
+            if is_av1 {
+                let fh = build_ivf_frame_header(sz, written_out.to_u64())
+                let _ = NvEncDyn.fwrite_buf(fh, 1u64, 12u64, fp)
+            }
+            let _ = NvEncDyn.fwrite_raw(data_ptr, 1u64, sz.to_u64(), fp)
+            written_out += 1u32
+        }
+        let _ = NvEncDyn.nv_unlock_bitstream(fn_ubs, ctx.encoder, bs_handle)
+        let _ = NvEncDyn.nv_unmap_input_resource(fn_unmap, ctx.encoder, mapped)
+
+        total_bytes += sz.to_u64()
+        enc_samples.push(if t1 >= t0 { t1 - t0 } else { 0u64 })
+        if fm.present_ns > 0u64 && t1 >= fm.present_ns {
+            p2b_samples.push(t1 - fm.present_ns)
+        }
+        if fm.copy_submit_ns > 0u64 && t1 >= fm.copy_submit_ns {
+            gpu_samples.push(t1 - fm.copy_submit_ns)
+        }
+        frames_done += 1u32
+    }
+
+    if fp != 0u64 {
+        if is_av1 {
+            let _ = NvEncDyn.fseek(fp, 24i64, 0i32)
+            let wf = written_out
+            let fc: [u8; 4] = [
+                (wf & 0xffu32).to_u8(),
+                ((wf >> 8) & 0xffu32).to_u8(),
+                ((wf >> 16) & 0xffu32).to_u8(),
+                ((wf >> 24) & 0xffu32).to_u8(),
+            ]
+            let _ = NvEncDyn.fwrite_buf(fc, 1u64, 4u64, fp)
+        }
+        let _ = NvEncDyn.fclose(fp)
+    }
+
+    let _ = NvEncDyn.nv_destroy_bitstream_buf(fn_dbb, ctx.encoder, bs_handle)
+    for s in 0..slots {
+        let si = s.to_u64()
+        if reg_handles[si] != 0u64 { let _ = NvEncDyn.nv_unregister_resource(fn_unreg, ctx.encoder, reg_handles[si]) }
+        if ext_sems[si] != 0u64 { let _ = NvEncDyn.cu_destroy_ext_sem(cu.destroy_ext_sem, ext_sems[si]) }
+        if ext_mems[si] != 0u64 { let _ = NvEncDyn.cu_destroy_ext_mem(cu.destroy_ext_mem, ext_mems[si]) }
+    }
+    let _ = NvEncDyn.cu_stream_destroy(cu.stream_destroy, cu_stream)
+    close_live_ctx(ctx)
+    NvEncDyn.ipc_close(cfd)
+
+    last_res = ZcResult {
+        ok: frames_done > 0u32, mode: "listen", codec: codec.name(), input_fmt: nvenc_fmt_name(nvenc_fmt),
+        out_bit_depth: out_bd, preset, multipass: "disabled",
+        spatial_aq, temporal_aq: false,
+        width: init.width, height: init.height, fps, bitrate_mbps,
+        frames: frames_done, total_bytes,
+        enc_stats: compute_latency_stats(enc_samples.view_of()),
+        p2b_stats: compute_latency_stats(p2b_samples.view_of()),
+        gpu_stats: compute_latency_stats(gpu_samples.view_of()),
+        out_path: out_path.clone(), err_op: if frames_done > 0u32 { "" } else { "no_frames" }, err_code: 0i32,
+    }
+    if frames_done >= 30u32 || frames_done >= max_frames {
+        break
+    }
+    }
+    NvEncDyn.ipc_close(lfd)
+    let _ = NvEncDyn.ipc_unlink(sock_c.view_of())
+    last_res
+}

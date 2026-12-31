@@ -196,3 +196,11 @@ Tested directly on Forge with Blood `0.0.26` (`~/.blood/toolchains/v0.0.26/blood
 | Stage 2B VRAM & FIFO Engine | `kernel/vram-fifo/` | `7,432 B` `.o_shipped` · `4/4` tests · 0 lint · 0 `objtool` | 32,607 MiB buddy allocator, 5-level GMMU, 64 TSG / 256 channel / GPFIFO (`guess:` bits tagged) |
 | Stage 3 Blood Vulkan Present Layer | `userspace/vk-forge-present/` | `87K` `.so` (only `libc.so.6`) · `8/8` tests | 11/11 `vk*` exports, `dlopen` smoke pass, **~350 ns** zero-alloc hot present |
 | Stage 3 Direct Blackwell NVENC 10-bit HDR | `userspace/forge-nvenc/` | `162K` binary (only `libc.so.6`) · `5/5` tests | **Live RTX 5090 4K P010 10-bit HDR (3 NVENC engines):** AV1 Main10 P1 **2.673 ms/frame** (~374 FPS), P2 `2.768 ms`, P3 `3.412 ms`, P4 `3.836 ms`; HEVC Main10 P1 **2.684 ms/frame** — proving native Main10 HDR works directly on Blackwell, bypassing Sunshine's broken `cuda::cuda_t` 8-bit fallback! |
+
+---
+
+## 8. Stage 3 Complete — Zero-Copy Blood Vulkan->NVENC 10-bit HDR Engine (2026-12-31)
+
+- `userspace/vk-forge-present/` (`119 KB`, `libc.so.6` only, `9/9` tests): exports `DEVICE_LOCAL` `VK_IMAGE_TILING_LINEAR` + `OPAQUE_FD` VRAM images and binary semaphores over `/tmp/forge-present.sock` (compatible with Steam `pressure-vessel`). Uses `ext_ptrs[256]`, `FORGE_PRESENT_MIN_W`, zero-timeout fence checks, and a 1-byte `poll()` init-ready handshake (`vkcube` 240 Hz `p2b_p50=8.621 ms`, jitter `0.040 ms`).
+- `userspace/forge-nvenc/` (`219 KB`, `libc.so.6` only, `8/8` tests): pure Blood dynamic CUDA/NVENC loader with 91-LOC `ipc_recv.c` (`AF_UNIX SOCK_SEQPACKET` + `SCM_RIGHTS`), swapchain reconnect loop, `--skip-frames`, and IVF/Annex-B output. Live 4K `ABGR10 -> yuv420p10le bt2020nc smpte2084`: AV1 **`1.580 ms`**, HEVC Main 10 **`1.589 ms`** (`P1`, `aq=off`). Live Cyberpunk 2077 (`cp2077_ian`): `3,000` frames at `2.264 ms` avg encode (`157.76 FPS`, +3.0% vs Stock NvFBC), plus a verified 6,100-frame Night City clip (`cp2077-blood-zerocopy-10bit-av1.mp4`).
+- Full report: [docs/FORGE-NV-BLOOD-REPORT.md](docs/FORGE-NV-BLOOD-REPORT.md).

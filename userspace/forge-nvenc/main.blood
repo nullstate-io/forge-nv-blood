@@ -1,4 +1,4 @@
-/// CLI for `forge-nvenc`: direct Blackwell NVENC 10-bit HDR probe & synthetic benchmark (JSON).
+/// CLI for `forge-nvenc`: direct Blackwell NVENC 10-bit HDR probe, zero-copy bench & live listener (JSON).
 namespace forge_nvenc
 
 priv fn json_esc(s: str) -> str {
@@ -43,6 +43,17 @@ priv fn bench_json(r: BenchResult) -> str {
     }
 }
 
+priv fn zc_json(r: ZcResult) -> str {
+    let ok = if r.ok { "true" } else { "false" }
+    let saq = if r.spatial_aq { "true" } else { "false" }
+    let taq = if r.temporal_aq { "true" } else { "false" }
+    if r.ok {
+        "{\"ok\":$ok,\"mode\":\"${r.mode}\",\"codec\":\"${r.codec}\",\"input_fmt\":\"${r.input_fmt}\",\"out_bit_depth\":${r.out_bit_depth},\"preset\":\"P${r.preset}\",\"multipass\":\"${r.multipass}\",\"spatial_aq\":$saq,\"temporal_aq\":$taq,\"width\":${r.width},\"height\":${r.height},\"fps\":${r.fps},\"bitrate_mbps\":${r.bitrate_mbps},\"frames\":${r.frames},\"total_bytes\":${r.total_bytes},\"encode_avg_ms\":${fmt_ms(r.enc_stats.avg_ms)},\"encode_p50_ms\":${fmt_ms(r.enc_stats.p50_ms)},\"encode_p99_ms\":${fmt_ms(r.enc_stats.p99_ms)},\"encode_max_ms\":${fmt_ms(r.enc_stats.max_ms)},\"p2b_avg_ms\":${fmt_ms(r.p2b_stats.avg_ms)},\"p2b_p50_ms\":${fmt_ms(r.p2b_stats.p50_ms)},\"p2b_p99_ms\":${fmt_ms(r.p2b_stats.p99_ms)},\"p2b_max_ms\":${fmt_ms(r.p2b_stats.max_ms)},\"gpu_copy_enc_avg_ms\":${fmt_ms(r.gpu_stats.avg_ms)},\"gpu_copy_enc_p99_ms\":${fmt_ms(r.gpu_stats.p99_ms)},\"out\":\"${json_esc(r.out_path)}\"}"
+    } else {
+        "{\"ok\":$ok,\"mode\":\"${r.mode}\",\"codec\":\"${r.codec}\",\"input_fmt\":\"${r.input_fmt}\",\"out_bit_depth\":${r.out_bit_depth},\"preset\":\"P${r.preset}\",\"err_op\":\"${json_esc(r.err_op)}\",\"err_code\":${r.err_code}}"
+    }
+}
+
 priv fn parse_u32_simple(s: str, fallback: u32) -> u32 {
     let bytes = std.bytes.of_str(s)
     if bytes.len() == 0 { return fallback }
@@ -60,39 +71,66 @@ priv fn write_line(s: str) needs { std.sys.Stdio } {
 }
 
 priv fn run_cli(args: [str]) -> u8 needs { NvEncDyn, std.sys.Stdio } {
-    let do_bench = false
+    let mode = "probe"
     let frames: u32 = 30u32
+    let max_frames: u32 = 120u32
+    let skip_frames: u32 = 0u32
     let width: u32 = 3840u32
     let height: u32 = 2160u32
-    let fps: u32 = 60u32
-    let bitrate_mbps: u32 = 60u32
+    let fps: u32 = 120u32
+    let bitrate_mbps: u32 = 80u32
+    let preset: u32 = 1u32
+    let codec_str = "av1"
+    let mp_str = "disabled"
+    let fmt_str = "abgr10"
+    let out_bd: u32 = 0u32
+    let in_bd_opt: u32 = 0u32
+    let spatial_aq = true
+    let temporal_aq = false
+    let out_path = ""
+    let sock_path = "/tmp/forge-present.sock"
+
     let i: u64 = 0
     while i < args.len() {
         let a = args[i]
-        if a == "--bench" {
-            do_bench = true
-        } else if a == "--probe" {
-            do_bench = false
-        } else if a == "--frames" && i + 1 < args.len() {
-            frames = parse_u32_simple(args[i + 1], 30u32)
-            i += 1
-        } else if a == "--width" && i + 1 < args.len() {
-            width = parse_u32_simple(args[i + 1], 3840u32)
-            i += 1
-        } else if a == "--height" && i + 1 < args.len() {
-            height = parse_u32_simple(args[i + 1], 2160u32)
-            i += 1
-        } else if a == "--fps" && i + 1 < args.len() {
-            fps = parse_u32_simple(args[i + 1], 60u32)
-            i += 1
-        } else if a == "--bitrate" && i + 1 < args.len() {
-            bitrate_mbps = parse_u32_simple(args[i + 1], 60u32)
+        if a == "--bench" { mode = "bench" }
+        else if a == "--probe" { mode = "probe" }
+        else if a == "--zerocopy-bench" { mode = "zc-bench" }
+        else if a == "--listen" && i + 1 < args.len() { mode = "listen"; sock_path = args[i + 1].clone(); i += 1 }
+        else if a == "--frames" && i + 1 < args.len() { frames = parse_u32_simple(args[i + 1], 30u32); i += 1 }
+        else if a == "--max-frames" && i + 1 < args.len() { max_frames = parse_u32_simple(args[i + 1], 120u32); i += 1 }
+        else if a == "--skip-frames" && i + 1 < args.len() { skip_frames = parse_u32_simple(args[i + 1], 0u32); i += 1 }
+        else if a == "--width" && i + 1 < args.len() { width = parse_u32_simple(args[i + 1], 3840u32); i += 1 }
+        else if a == "--height" && i + 1 < args.len() { height = parse_u32_simple(args[i + 1], 2160u32); i += 1 }
+        else if a == "--fps" && i + 1 < args.len() { fps = parse_u32_simple(args[i + 1], 120u32); i += 1 }
+        else if a == "--bitrate" && i + 1 < args.len() { bitrate_mbps = parse_u32_simple(args[i + 1], 80u32); i += 1 }
+        else if a == "--preset" && i + 1 < args.len() { preset = parse_u32_simple(args[i + 1], 1u32); i += 1 }
+        else if a == "--codec" && i + 1 < args.len() { codec_str = args[i + 1].clone(); i += 1 }
+        else if a == "--multipass" && i + 1 < args.len() { mp_str = args[i + 1].clone(); i += 1 }
+        else if a == "--in-fmt" && i + 1 < args.len() { fmt_str = args[i + 1].clone(); i += 1 }
+        else if a == "--out-bd" && i + 1 < args.len() { out_bd = parse_u32_simple(args[i + 1], 10u32); i += 1 }
+        else if a == "--in-bd" && i + 1 < args.len() { in_bd_opt = parse_u32_simple(args[i + 1], 0u32); i += 1 }
+        else if a == "--aq" && i + 1 < args.len() {
+            let aq = args[i + 1]
+            if aq == "off" { spatial_aq = false; temporal_aq = false }
+            else if aq == "spatial" { spatial_aq = true; temporal_aq = false }
+            else if aq == "both" { spatial_aq = true; temporal_aq = true }
             i += 1
         }
+        else if a == "--out" && i + 1 < args.len() { out_path = args[i + 1].clone(); i += 1 }
         i += 1
     }
 
-    if !do_bench {
+    let codec: NvEncCodec = if codec_str == "hevc" { .Hevc } else { .Av1 }
+    let mp: MultiPassMode = if mp_str == "quarter_res" { .QuarterRes } else if mp_str == "full_res" { .FullRes } else { .Disabled }
+    let buf_fmt = if fmt_str == "argb" { FMT_ARGB }
+        else if fmt_str == "abgr" { FMT_ABGR }
+        else if fmt_str == "argb10" { FMT_ARGB10 }
+        else if fmt_str == "p010" { FMT_YUV420_10BIT }
+        else { FMT_ABGR10 }
+    let in_bd = if in_bd_opt > 0u32 { in_bd_opt } else if is_10bit_nvenc_fmt(buf_fmt) { 10u32 } else { 8u32 }
+
+    if mode == "probe" {
         let rep = try { probe_hardware()? } catch {
             NvEncError { code, op } => {
                 write_line("{\"ok\":false,\"mode\":\"probe\",\"err_op\":\"${json_esc(op)}\",\"err_code\":$code}")
@@ -104,12 +142,27 @@ priv fn run_cli(args: [str]) -> u8 needs { NvEncDyn, std.sys.Stdio } {
         return 0u8
     }
 
+    if mode == "zc-bench" {
+        let eff_out_bd = if out_bd >= 8u32 { out_bd } else { 10u32 }
+        let is_hdr = eff_out_bd >= 10u32
+        let prof = build_zc_profile(codec, preset, width, height, fps, bitrate_mbps, mp, buf_fmt, eff_out_bd, spatial_aq, temporal_aq, is_hdr)
+        let r = zerocopy_bench_profile(prof, in_bd, frames, move out_path)
+        write_line(zc_json(r))
+        return if r.ok { 0u8 } else { 1u8 }
+    }
+
+    if mode == "listen" {
+        let r = listen_and_encode(sock_path, codec, preset, fps, bitrate_mbps, skip_frames, max_frames, spatial_aq, out_bd, move out_path)
+        write_line(zc_json(r))
+        return if r.ok { 0u8 } else { 1u8 }
+    }
+
     let results: Vec<str> = Vec.with_capacity(8)
     let any_fail = false
     for c_idx in 0..2 {
-        let codec: NvEncCodec = if c_idx == 0 { .Hevc } else { .Av1 }
-        for preset in 1u32..5u32 {
-            let prof = default_hdr_profile(codec, preset, width, height, fps, bitrate_mbps, .Disabled)
+        let c: NvEncCodec = if c_idx == 0 { .Hevc } else { .Av1 }
+        for pr in 1u32..5u32 {
+            let prof = default_hdr_profile(c, pr, width, height, fps, bitrate_mbps, .Disabled)
             let r = bench_profile(prof, frames)
             if !r.ok { any_fail = true }
             results.push(bench_json(r))

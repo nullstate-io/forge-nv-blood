@@ -65,7 +65,7 @@ priv fn bench_swapchain_cycle() -> u32 {
 }
 
 @budget(max_heap_allocs: 0)
-priv fn bench_hot_present_no_dispatch() -> i32 needs { std.Unsafe, Anchor, VkDispatch } {
+priv fn bench_hot_present_no_dispatch() -> i32 needs { std.Unsafe, Anchor, VkDispatch, CapIpc, VkCap } {
     queue_present_impl(0u64, 0u64)
 }
 
@@ -217,9 +217,13 @@ test "vkQueuePresentKHR hot path is zero-alloc and records stats safely without 
             reset_layer_state_for_test()
             register_swapchain_for_test(0xBEEFu64, 3840u32, 2160u32, 44i32, 0i32, 2i32, 3u32)
             provide { VkDispatch } {
-                assert bench_hot_present_no_dispatch() == VK_SUCCESS
-                assert bench_hot_present_no_dispatch() == VK_SUCCESS
-                assert bench_hot_present_no_dispatch() == VK_SUCCESS
+                provide { CapIpc } {
+                    provide { VkCap } {
+                        assert bench_hot_present_no_dispatch() == VK_SUCCESS
+                        assert bench_hot_present_no_dispatch() == VK_SUCCESS
+                        assert bench_hot_present_no_dispatch() == VK_SUCCESS
+                    }
+                }
             }
             assert get_stats_impl(mut stats) == VK_SUCCESS
         }
@@ -234,4 +238,17 @@ test "vkQueuePresentKHR hot path is zero-alloc and records stats safely without 
     assert stats.max_ns >= stats.min_ns
     assert stats.p99_ns >= stats.p50_ns
     assert stats.one_pct_low_ns >= stats.p50_ns
+}
+
+test "encode_stream_init_msg and encode_frame_msg match forge-nvenc wire format" {
+    let ibuf: [u8; 64] = [0u8; 64]
+    encode_stream_init_msg(mut ibuf, 3840u32, 2160u32, 15360u32, 44u32, 0u32, 3u32, 33177600u64, 0u64, 1u32)
+    assert ibuf[0] == 0x53u8 && ibuf[1] == 0x47u8 && ibuf[2] == 0x52u8 && ibuf[3] == 0x46u8
+    assert ibuf[4] == 1u8
+    assert ibuf[8] == 0x00u8 && ibuf[9] == 0x0fu8 // 3840
+    assert ibuf[28] == 3u8
+    let fbuf: [u8; 48] = [0u8; 48]
+    encode_frame_msg(mut fbuf, 2u32, 99u64, 1000u64, 1200u64, 100u64, 3840u32, 2160u32)
+    assert fbuf[0] == 0x46u8 && fbuf[1] == 0x47u8 && fbuf[2] == 0x52u8 && fbuf[3] == 0x46u8
+    assert fbuf[4] == 2u8 && fbuf[8] == 99u8
 }

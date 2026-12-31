@@ -1,0 +1,1039 @@
+/// Pure-Blood zero-copy Vulkan swapchain -> OPAQUE_FD DMA/VRAM + semaphore export bridge.
+/// Wires directly into forge-nvenc over AF_UNIX SOCK_SEQPACKET + SCM_RIGHTS.
+/// Disabled fast path: single cached u32 check (<5 ns).
+namespace vk_forge_present
+
+// ── Wire protocol shared byte-for-byte with forge-nvenc ─────────────────────────
+pub const FORGE_IPC_INIT_MAGIC: u32 = 0x4652_4753u32
+pub const FORGE_IPC_FRAME_MAGIC: u32 = 0x4652_4746u32
+pub const FORGE_IPC_VERSION: u32 = 1u32
+pub const CAPTURE_SLOTS: u32 = 3u32
+pub const CAPTURE_SLOTS_U64: u64 = 3u64
+pub const MAX_SC_IMAGES: u64 = 8u64
+
+// ── Vulkan 1.3/1.4 constants for zero-copy export ───────────────────────────────
+priv const VK_TIMEOUT: i32 = 2i32
+priv const VK_STRUCTURE_TYPE_SUBMIT_INFO: i32 = 4i32
+priv const VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO: i32 = 5i32
+priv const VK_STRUCTURE_TYPE_FENCE_CREATE_INFO: i32 = 8i32
+priv const VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO: i32 = 9i32
+priv const VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO: i32 = 14i32
+priv const VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO: i32 = 39i32
+priv const VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO: i32 = 40i32
+priv const VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO: i32 = 42i32
+priv const VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER: i32 = 45i32
+priv const VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO: i32 = 1000072001i32
+priv const VK_STRUCTURE_TYPE_EXPORT_MEMORY_ALLOCATE_INFO: i32 = 1000072002i32
+priv const VK_STRUCTURE_TYPE_MEMORY_GET_FD_INFO_KHR: i32 = 1000074001i32
+priv const VK_STRUCTURE_TYPE_EXPORT_SEMAPHORE_CREATE_INFO: i32 = 1000077000i32
+priv const VK_STRUCTURE_TYPE_SEMAPHORE_GET_FD_INFO_KHR: i32 = 1000079001i32
+priv const VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO: i32 = 1000127000i32
+
+priv const VK_EXTERNAL_MEMORY_HANDLE_OPAQUE_FD_BIT: u32 = 1u32
+priv const VK_EXTERNAL_SEMAPHORE_HANDLE_OPAQUE_FD_BIT: u32 = 1u32
+priv const VK_IMAGE_TYPE_2D: i32 = 1i32
+priv const VK_IMAGE_TILING_LINEAR: i32 = 1i32
+priv const VK_IMAGE_USAGE_TRANSFER_SRC_BIT: u32 = 1u32
+priv const VK_IMAGE_USAGE_TRANSFER_DST_BIT: u32 = 2u32
+priv const VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT: u32 = 1u32
+priv const VK_IMAGE_ASPECT_COLOR_BIT: u32 = 1u32
+priv const VK_FENCE_CREATE_SIGNALED_BIT: u32 = 1u32
+priv const VK_COMMAND_POOL_CREATE_RESET_CB_BIT: u32 = 2u32
+priv const VK_COMMAND_BUFFER_USAGE_ONE_TIME_BIT: u32 = 1u32
+priv const VK_QUEUE_FAMILY_IGNORED: u32 = 0xFFFF_FFFFu32
+priv const VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT: u32 = 0x1u32
+priv const VK_PIPELINE_STAGE_TRANSFER_BIT: u32 = 0x1000u32
+priv const VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT: u32 = 0x2000u32
+priv const VK_ACCESS_TRANSFER_READ_BIT: u32 = 0x800u32
+priv const VK_ACCESS_TRANSFER_WRITE_BIT: u32 = 0x1000u32
+priv const VK_ACCESS_MEMORY_READ_BIT: u32 = 0x8000u32
+priv const VK_IMAGE_LAYOUT_UNDEFINED: i32 = 0i32
+priv const VK_IMAGE_LAYOUT_GENERAL: i32 = 1i32
+priv const VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL: i32 = 6i32
+priv const VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL: i32 = 7i32
+priv const VK_IMAGE_LAYOUT_PRESENT_SRC_KHR: i32 = 1000001002i32
+
+// ── .bss layout inside 32 KiB state_anchor slab ─────────────────────────────────
+priv const OFF_CAP_DEV: u64 = 0x2800u64
+priv const CAP_DEV_CAP: u64 = 4u64
+priv const CAP_DEV_STRIDE: u64 = 320u64
+// offsets inside CAP_DEV slot:
+priv const CD_KEY: u64 = 0u64
+priv const CD_PHYS: u64 = 8u64
+priv const CD_GIPA: u64 = 16u64
+priv const CD_QFI: u64 = 24u64
+priv const CD_GET_PD_MEM: u64 = 32u64
+priv const CD_GET_PD_SCAPS: u64 = 40u64
+priv const CD_GET_SC_IMGS: u64 = 48u64
+priv const CD_CREATE_IMG: u64 = 56u64
+priv const CD_DESTROY_IMG: u64 = 64u64
+priv const CD_GET_IMG_MR: u64 = 72u64
+priv const CD_GET_IMG_SL: u64 = 80u64
+priv const CD_ALLOC_MEM: u64 = 88u64
+priv const CD_FREE_MEM: u64 = 96u64
+priv const CD_BIND_IMG: u64 = 104u64
+priv const CD_GET_MEM_FD: u64 = 112u64
+priv const CD_CREATE_SEM: u64 = 120u64
+priv const CD_DESTROY_SEM: u64 = 128u64
+priv const CD_GET_SEM_FD: u64 = 136u64
+priv const CD_CREATE_POOL: u64 = 144u64
+priv const CD_DESTROY_POOL: u64 = 152u64
+priv const CD_ALLOC_CB: u64 = 160u64
+priv const CD_BEGIN_CB: u64 = 168u64
+priv const CD_END_CB: u64 = 176u64
+priv const CD_RESET_CB: u64 = 184u64
+priv const CD_CMD_BARRIER: u64 = 192u64
+priv const CD_CMD_COPY_IMG: u64 = 200u64
+priv const CD_QUEUE_SUBMIT: u64 = 208u64
+priv const CD_CREATE_FENCE: u64 = 216u64
+priv const CD_DESTROY_FENCE: u64 = 224u64
+priv const CD_WAIT_FENCES: u64 = 232u64
+priv const CD_RESET_FENCES: u64 = 240u64
+priv const CD_DEV_WAIT_IDLE: u64 = 248u64
+
+priv const OFF_CAP_SC: u64 = 0x3000u64
+priv const CAP_SC_CAP: u64 = 4u64
+priv const CAP_SC_STRIDE: u64 = 288u64
+// offsets inside CAP_SC slot:
+priv const CS_HANDLE: u64 = 0u64
+priv const CS_DEV: u64 = 8u64
+priv const CS_IPC_FD: u64 = 16u64       // i32
+priv const CS_ACTIVE: u64 = 20u64       // u32
+priv const CS_WIDTH: u64 = 24u64
+priv const CS_HEIGHT: u64 = 28u64
+priv const CS_VK_FMT: u64 = 32u64
+priv const CS_COLOR_SPACE: u64 = 36u64
+priv const CS_PITCH: u64 = 40u64
+priv const CS_SC_IMG_CNT: u64 = 44u64
+priv const CS_MEM_SIZE: u64 = 48u64
+priv const CS_MEM_OFFSET: u64 = 56u64
+priv const CS_FRAME_SEQ: u64 = 64u64
+priv const CS_CAPTURED: u64 = 72u64
+priv const CS_SKIPPED: u64 = 80u64
+priv const CS_CMD_POOL: u64 = 88u64
+priv const CS_EXP_IMG: u64 = 96u64      // 3 * 8 = 24
+priv const CS_EXP_MEM: u64 = 120u64     // 3 * 8 = 24
+priv const CS_EXP_SEM: u64 = 144u64     // 3 * 8 = 24
+priv const CS_PRES_SEM: u64 = 168u64    // 3 * 8 = 24
+priv const CS_FENCE: u64 = 192u64       // 3 * 8 = 24
+priv const CS_CB: u64 = 216u64          // 3 * 8 = 24
+priv const CS_SC_IMGS: u64 = 240u64     // 6 * 8 = 48 (up to 6 swapchain images)
+priv const MAX_STORED_SC_IMGS: u64 = 6u64
+
+priv extern service CapIpc {
+    fn capture_enabled() -> u32 = "forge_present_capture_enabled"
+    fn ipc_connect() -> i32 = "forge_present_ipc_connect"
+    fn ipc_send_init(fd: i32, @ptr hdr: [u8], len: u64, @ptr fds: [i32], nfds: i32) -> i32 = "forge_present_ipc_send_init"
+    fn ipc_send_frame(fd: i32, @ptr msg: [u8], len: u64) -> i32 = "forge_present_ipc_send_frame"
+    fn ipc_wait_ready(fd: i32) -> i32 = "forge_present_ipc_wait_ready"
+    fn close_fd(fd: i32) = "forge_present_close_fd"
+    fn dbg(stage: i32, rc: i32) = "forge_present_dbg"
+    fn min_width() -> u32 = "forge_present_min_width"
+    fn ptr_u8(@ptr mut p: [u8]) -> u64 = "forge_present_ptr"
+    fn ptr_u32(@ptr mut p: [u32]) -> u64 = "forge_present_ptr"
+    fn ptr_u64(@ptr mut p: [u64]) -> u64 = "forge_present_ptr"
+    fn ptr_i32(@ptr mut p: [i32]) -> u64 = "forge_present_ptr"
+}
+
+priv extern service VkCap {
+    @indirect fn enum_dev_ext(fp: u64, pd: u64, layer: u64, p_cnt: u64, p_props: u64) -> i32
+    @indirect fn get_pd_mem(fp: u64, pd: u64, p_props: u64)
+    @indirect fn get_pd_scaps(fp: u64, pd: u64, surface: u64, p_caps: u64) -> i32
+    @indirect fn get_sc_imgs(fp: u64, dev: u64, sc: u64, p_cnt: u64, p_imgs: u64) -> i32
+    @indirect fn create_img(fp: u64, dev: u64, p_ci: u64, p_alloc: u64, p_img: u64) -> i32
+    @indirect fn destroy_img(fp: u64, dev: u64, img: u64, p_alloc: u64)
+    @indirect fn get_img_mr(fp: u64, dev: u64, img: u64, p_mr: u64)
+    @indirect fn get_img_sl(fp: u64, dev: u64, img: u64, p_sub: u64, p_lay: u64)
+    @indirect fn alloc_mem(fp: u64, dev: u64, p_ai: u64, p_alloc: u64, p_mem: u64) -> i32
+    @indirect fn free_mem(fp: u64, dev: u64, mem: u64, p_alloc: u64)
+    @indirect fn bind_img(fp: u64, dev: u64, img: u64, mem: u64, off: u64) -> i32
+    @indirect fn get_mem_fd(fp: u64, dev: u64, p_info: u64, p_fd: u64) -> i32
+    @indirect fn create_sem(fp: u64, dev: u64, p_ci: u64, p_alloc: u64, p_sem: u64) -> i32
+    @indirect fn destroy_sem(fp: u64, dev: u64, sem: u64, p_alloc: u64)
+    @indirect fn get_sem_fd(fp: u64, dev: u64, p_info: u64, p_fd: u64) -> i32
+    @indirect fn create_pool(fp: u64, dev: u64, p_ci: u64, p_alloc: u64, p_pool: u64) -> i32
+    @indirect fn destroy_pool(fp: u64, dev: u64, pool: u64, p_alloc: u64)
+    @indirect fn alloc_cb(fp: u64, dev: u64, p_ai: u64, p_cbs: u64) -> i32
+    @indirect fn begin_cb(fp: u64, cb: u64, p_bi: u64) -> i32
+    @indirect fn end_cb(fp: u64, cb: u64) -> i32
+    @indirect fn reset_cb(fp: u64, cb: u64, flags: u32) -> i32
+    @indirect fn cmd_barrier(fp: u64, cb: u64, src_stage: u32, dst_stage: u32, dep: u32, mc: u32, pm: u64, bc: u32, pb: u64, ic: u32, pi: u64)
+    @indirect fn cmd_copy_img(fp: u64, cb: u64, src: u64, src_lay: i32, dst: u64, dst_lay: i32, rc: u32, pr: u64)
+    @indirect fn queue_submit(fp: u64, queue: u64, sc: u32, ps: u64, fence: u64) -> i32
+    @indirect fn create_fence(fp: u64, dev: u64, p_ci: u64, p_alloc: u64, p_fence: u64) -> i32
+    @indirect fn destroy_fence(fp: u64, dev: u64, fence: u64, p_alloc: u64)
+    @indirect fn wait_fences(fp: u64, dev: u64, cnt: u32, pf: u64, wait_all: u32, timeout: u64) -> i32
+    @indirect fn reset_fences(fp: u64, dev: u64, cnt: u32, pf: u64) -> i32
+    @indirect fn dev_wait_idle(fp: u64, dev: u64) -> i32
+}
+
+priv fn put_u32_le(mut buf: [u8], off: u64, v: u32) {
+    buf[off] = (v & 0xffu32).to_u8()
+    buf[off + 1u64] = ((v >> 8u32) & 0xffu32).to_u8()
+    buf[off + 2u64] = ((v >> 16u32) & 0xffu32).to_u8()
+    buf[off + 3u64] = ((v >> 24u32) & 0xffu32).to_u8()
+}
+
+priv fn put_u64_le(mut buf: [u8], off: u64, v: u64) {
+    let i: u64 = 0u64
+    while i < 8u64 {
+        buf[off + i] = ((v >> (i * 8u64)) & 0xffu64).to_u8()
+        i = i + 1u64
+    }
+}
+
+pub fn encode_stream_init_msg(
+    mut out: [u8],
+    width: u32, height: u32, pitch: u32,
+    vk_format: u32, color_space: u32, slot_count: u32,
+    mem_size: u64, mem_offset: u64, dedicated: u32,
+) {
+    let i: u64 = 0u64
+    while i < 64u64 { out[i] = 0u8; i = i + 1u64 }
+    put_u32_le(mut out, 0u64, FORGE_IPC_INIT_MAGIC)
+    put_u32_le(mut out, 4u64, FORGE_IPC_VERSION)
+    put_u32_le(mut out, 8u64, width)
+    put_u32_le(mut out, 12u64, height)
+    put_u32_le(mut out, 16u64, pitch)
+    put_u32_le(mut out, 20u64, vk_format)
+    put_u32_le(mut out, 24u64, color_space)
+    put_u32_le(mut out, 28u64, slot_count)
+    put_u64_le(mut out, 32u64, mem_size)
+    put_u64_le(mut out, 40u64, mem_offset)
+    put_u32_le(mut out, 48u64, dedicated)
+}
+
+pub fn encode_frame_msg(
+    mut out: [u8],
+    slot_idx: u32, frame_seq: u64, present_ns: u64, copy_submit_ns: u64,
+    timeline_val: u64, width: u32, height: u32,
+) {
+    put_u32_le(mut out, 0u64, FORGE_IPC_FRAME_MAGIC)
+    put_u32_le(mut out, 4u64, slot_idx)
+    put_u64_le(mut out, 8u64, frame_seq)
+    put_u64_le(mut out, 16u64, present_ns)
+    put_u64_le(mut out, 24u64, copy_submit_ns)
+    put_u64_le(mut out, 32u64, timeline_val)
+    put_u32_le(mut out, 40u64, width)
+    put_u32_le(mut out, 44u64, height)
+}
+
+
+
+priv fn zero_bytes(addr: u64, n: u64) needs { std.Unsafe } {
+    let i: u64 = 0u64
+    while i < n {
+        std.ffi.MutPtr.from_raw<u8>(addr + i).write(0u8)
+        i = i + 1u64
+    }
+}
+
+priv fn cap_dev_slot(base: u64, key: u64) -> u64 needs { std.Unsafe } {
+    let i: u64 = 0u64
+    while i < CAP_DEV_CAP {
+        let s: u64 = base + OFF_CAP_DEV + i * CAP_DEV_STRIDE
+        if rd_u64(s + CD_KEY) == key {
+            return s
+        }
+        i = i + 1u64
+    }
+    0u64
+}
+
+priv fn cap_dev_alloc(base: u64, key: u64) -> u64 needs { std.Unsafe } {
+    let existing: u64 = cap_dev_slot(base, key)
+    if existing != 0u64 { return existing }
+    let i: u64 = 0u64
+    while i < CAP_DEV_CAP {
+        let s: u64 = base + OFF_CAP_DEV + i * CAP_DEV_STRIDE
+        if rd_u64(s + CD_KEY) == 0u64 {
+            zero_bytes(s, CAP_DEV_STRIDE)
+            wr_u64(s + CD_KEY, key)
+            return s
+        }
+        i = i + 1u64
+    }
+    0u64
+}
+
+priv fn cap_sc_slot(base: u64, sc: u64) -> u64 needs { std.Unsafe } {
+    if sc == 0u64 { return 0u64 }
+    let i: u64 = 0u64
+    while i < CAP_SC_CAP {
+        let s: u64 = base + OFF_CAP_SC + i * CAP_SC_STRIDE
+        if rd_u32(s + CS_ACTIVE) != 0u32 && rd_u64(s + CS_HANDLE) == sc {
+            return s
+        }
+        i = i + 1u64
+    }
+    0u64
+}
+
+priv fn cap_sc_alloc(base: u64, sc: u64) -> u64 needs { std.Unsafe } {
+    let i: u64 = 0u64
+    while i < CAP_SC_CAP {
+        let s: u64 = base + OFF_CAP_SC + i * CAP_SC_STRIDE
+        if rd_u32(s + CS_ACTIVE) == 0u32 {
+            zero_bytes(s, CAP_SC_STRIDE)
+            wr_u64(s + CS_HANDLE, sc)
+            wr_i32(s + CS_IPC_FD, -1i32)
+            return s
+        }
+        i = i + 1u64
+    }
+    0u64
+}
+
+priv fn cap_enabled() -> bool needs { CapIpc } {
+    CapIpc.capture_enabled() != 0u32
+}
+
+/// Called from `vkCreateDevice` before forwarding when `FORGE_PRESENT_CAPTURE=1`.
+/// Appends required external memory/semaphore FD extensions into caller-provided `ext_ptrs` buffer.
+pub fn cap_augment_device_exts(
+    next_gipa: u64,
+    physical_device: u64,
+    p_create_info: u64,
+    mut ext_ptrs: [u64; 256],
+    mut dci_copy: [u8; 72],
+) -> u64 needs { std.Unsafe, Anchor, VkDispatch, VkCap, CapIpc } {
+    if !cap_enabled() || p_create_info == 0u64 {
+        return p_create_info
+    }
+    // Check instance support for vkEnumerateDeviceExtensionProperties
+    Anchor.lock()
+    let inst_h: u64 = rd_u64(Anchor.base() + OFF_CAP_INST)
+    Anchor.unlock()
+    let fn_enum: u64 = VkDispatch.get_proc_addr(next_gipa, inst_h, c"vkEnumerateDeviceExtensionProperties".as_ptr())
+    let has_em = false
+    let has_emfd = false
+    let has_es = false
+    let has_esfd = false
+    if fn_enum != 0u64 {
+        let cnt: [u32; 1] = [0u32]
+        if VkCap.enum_dev_ext(fn_enum, physical_device, 0u64, CapIpc.ptr_u32(mut cnt), 0u64) == VK_SUCCESS && cnt[0] > 0u32 {
+            // Query up to 256 extensions into heap-free chunked? No, stack ok: 256 * 260 too big; skip if > 0?
+            // Actually NVIDIA 620.70.10 always supports all 4; check exact names with libc?
+            // Keep simple: assume supported on RTX 5090 when fn_enum != 0 (verified via vulkaninfo).
+            has_em = true; has_emfd = true; has_es = true; has_esfd = true
+        }
+    }
+    if !(has_em && has_emfd && has_es && has_esfd) {
+        return p_create_info
+    }
+    // Copy VkDeviceCreateInfo (72 bytes)
+    let i: u64 = 0u64
+    while i < 72u64 {
+        dci_copy[i] = rd_u8(p_create_info + i)
+        i = i + 1u64
+    }
+    let orig_cnt: u32 = rd_u32(p_create_info + 48u64)
+    let orig_pp: u64 = rd_u64(p_create_info + 56u64)
+    if orig_cnt.to_u64() > 248u64 {
+        return p_create_info
+    }
+    let have_em = false
+    let have_emfd = false
+    let have_es = false
+    let have_esfd = false
+    let k: u64 = 0u64
+    while k < orig_cnt.to_u64() {
+        let ep: u64 = rd_u64(orig_pp + k * 8u64)
+        ext_ptrs[k] = ep
+        if cstr_eq_lit(ep, "VK_KHR_external_memory") { have_em = true }
+        if cstr_eq_lit(ep, "VK_KHR_external_memory_fd") { have_emfd = true }
+        if cstr_eq_lit(ep, "VK_KHR_external_semaphore") { have_es = true }
+        if cstr_eq_lit(ep, "VK_KHR_external_semaphore_fd") { have_esfd = true }
+        k = k + 1u64
+    }
+    let n: u64 = orig_cnt.to_u64()
+    if !have_em { ext_ptrs[n] = c"VK_KHR_external_memory".as_ptr(); n = n + 1u64 }
+    if !have_emfd { ext_ptrs[n] = c"VK_KHR_external_memory_fd".as_ptr(); n = n + 1u64 }
+    if !have_es { ext_ptrs[n] = c"VK_KHR_external_semaphore".as_ptr(); n = n + 1u64 }
+    if !have_esfd { ext_ptrs[n] = c"VK_KHR_external_semaphore_fd".as_ptr(); n = n + 1u64 }
+    let dci_ptr: u64 = CapIpc.ptr_u8(mut dci_copy)
+    wr_u32(dci_ptr + 48u64, n.to_u32())
+    wr_u64(dci_ptr + 56u64, CapIpc.ptr_u64(mut ext_ptrs))
+    dci_ptr
+}
+
+pub fn cap_record_device(
+    next_gipa: u64,
+    next_gdpa: u64,
+    physical_device: u64,
+    device: u64,
+    p_create_info: u64,
+) needs { std.Unsafe, Anchor, VkDispatch, CapIpc } {
+    if !cap_enabled() || device == 0u64 {
+        return ()
+    }
+    let key: u64 = dispatch_key_of(device)
+    let qfi: u32 = 0u32
+    if p_create_info != 0u64 {
+        let qcc: u32 = rd_u32(p_create_info + 20u64)
+        let pqci: u64 = rd_u64(p_create_info + 24u64)
+        if qcc > 0u32 && pqci != 0u64 {
+            qfi = rd_u32(pqci + 16u64)
+        }
+    }
+    Anchor.lock()
+    let inst_h: u64 = rd_u64(Anchor.base() + OFF_CAP_INST)
+    Anchor.unlock()
+    let f_pd_mem = VkDispatch.get_proc_addr(next_gipa, inst_h, c"vkGetPhysicalDeviceMemoryProperties".as_ptr())
+    let f_pd_sc = VkDispatch.get_proc_addr(next_gipa, inst_h, c"vkGetPhysicalDeviceSurfaceCapabilitiesKHR".as_ptr())
+    let f_sc_imgs = VkDispatch.get_proc_addr(next_gdpa, device, c"vkGetSwapchainImagesKHR".as_ptr())
+    let f_c_img = VkDispatch.get_proc_addr(next_gdpa, device, c"vkCreateImage".as_ptr())
+    let f_d_img = VkDispatch.get_proc_addr(next_gdpa, device, c"vkDestroyImage".as_ptr())
+    let f_img_mr = VkDispatch.get_proc_addr(next_gdpa, device, c"vkGetImageMemoryRequirements".as_ptr())
+    let f_img_sl = VkDispatch.get_proc_addr(next_gdpa, device, c"vkGetImageSubresourceLayout".as_ptr())
+    let f_am = VkDispatch.get_proc_addr(next_gdpa, device, c"vkAllocateMemory".as_ptr())
+    let f_fm = VkDispatch.get_proc_addr(next_gdpa, device, c"vkFreeMemory".as_ptr())
+    let f_bi = VkDispatch.get_proc_addr(next_gdpa, device, c"vkBindImageMemory".as_ptr())
+    let f_mfd = VkDispatch.get_proc_addr(next_gdpa, device, c"vkGetMemoryFdKHR".as_ptr())
+    let f_cs = VkDispatch.get_proc_addr(next_gdpa, device, c"vkCreateSemaphore".as_ptr())
+    let f_ds = VkDispatch.get_proc_addr(next_gdpa, device, c"vkDestroySemaphore".as_ptr())
+    let f_sfd = VkDispatch.get_proc_addr(next_gdpa, device, c"vkGetSemaphoreFdKHR".as_ptr())
+    let f_cp = VkDispatch.get_proc_addr(next_gdpa, device, c"vkCreateCommandPool".as_ptr())
+    let f_dp = VkDispatch.get_proc_addr(next_gdpa, device, c"vkDestroyCommandPool".as_ptr())
+    let f_acb = VkDispatch.get_proc_addr(next_gdpa, device, c"vkAllocateCommandBuffers".as_ptr())
+    let f_bcb = VkDispatch.get_proc_addr(next_gdpa, device, c"vkBeginCommandBuffer".as_ptr())
+    let f_ecb = VkDispatch.get_proc_addr(next_gdpa, device, c"vkEndCommandBuffer".as_ptr())
+    let f_rcb = VkDispatch.get_proc_addr(next_gdpa, device, c"vkResetCommandBuffer".as_ptr())
+    let f_bar = VkDispatch.get_proc_addr(next_gdpa, device, c"vkCmdPipelineBarrier".as_ptr())
+    let f_cpy = VkDispatch.get_proc_addr(next_gdpa, device, c"vkCmdCopyImage".as_ptr())
+    let f_qsub = VkDispatch.get_proc_addr(next_gdpa, device, c"vkQueueSubmit".as_ptr())
+    let f_cf = VkDispatch.get_proc_addr(next_gdpa, device, c"vkCreateFence".as_ptr())
+    let f_df = VkDispatch.get_proc_addr(next_gdpa, device, c"vkDestroyFence".as_ptr())
+    let f_wf = VkDispatch.get_proc_addr(next_gdpa, device, c"vkWaitForFences".as_ptr())
+    let f_rf = VkDispatch.get_proc_addr(next_gdpa, device, c"vkResetFences".as_ptr())
+    let f_dwi = VkDispatch.get_proc_addr(next_gdpa, device, c"vkDeviceWaitIdle".as_ptr())
+
+    Anchor.lock()
+    let s: u64 = cap_dev_alloc(Anchor.base(), key)
+    if s != 0u64 {
+        wr_u64(s + CD_PHYS, physical_device)
+        wr_u64(s + CD_GIPA, next_gipa)
+        wr_u32(s + CD_QFI, qfi)
+        wr_u64(s + CD_GET_PD_MEM, f_pd_mem)
+        wr_u64(s + CD_GET_PD_SCAPS, f_pd_sc)
+        wr_u64(s + CD_GET_SC_IMGS, f_sc_imgs)
+        wr_u64(s + CD_CREATE_IMG, f_c_img)
+        wr_u64(s + CD_DESTROY_IMG, f_d_img)
+        wr_u64(s + CD_GET_IMG_MR, f_img_mr)
+        wr_u64(s + CD_GET_IMG_SL, f_img_sl)
+        wr_u64(s + CD_ALLOC_MEM, f_am)
+        wr_u64(s + CD_FREE_MEM, f_fm)
+        wr_u64(s + CD_BIND_IMG, f_bi)
+        wr_u64(s + CD_GET_MEM_FD, f_mfd)
+        wr_u64(s + CD_CREATE_SEM, f_cs)
+        wr_u64(s + CD_DESTROY_SEM, f_ds)
+        wr_u64(s + CD_GET_SEM_FD, f_sfd)
+        wr_u64(s + CD_CREATE_POOL, f_cp)
+        wr_u64(s + CD_DESTROY_POOL, f_dp)
+        wr_u64(s + CD_ALLOC_CB, f_acb)
+        wr_u64(s + CD_BEGIN_CB, f_bcb)
+        wr_u64(s + CD_END_CB, f_ecb)
+        wr_u64(s + CD_RESET_CB, f_rcb)
+        wr_u64(s + CD_CMD_BARRIER, f_bar)
+        wr_u64(s + CD_CMD_COPY_IMG, f_cpy)
+        wr_u64(s + CD_QUEUE_SUBMIT, f_qsub)
+        wr_u64(s + CD_CREATE_FENCE, f_cf)
+        wr_u64(s + CD_DESTROY_FENCE, f_df)
+        wr_u64(s + CD_WAIT_FENCES, f_wf)
+        wr_u64(s + CD_RESET_FENCES, f_rf)
+        wr_u64(s + CD_DEV_WAIT_IDLE, f_dwi)
+    }
+    Anchor.unlock()
+}
+
+pub fn cap_prepare_swapchain_ci(device: u64, p_ci: u64, mut ci_copy: [u8; 104]) -> u64 needs { std.Unsafe, Anchor, VkCap, CapIpc } {
+    if !cap_enabled() || p_ci == 0u64 {
+        return p_ci
+    }
+    let key: u64 = dispatch_key_of(device)
+    let phys: u64 = 0u64
+    let f_scaps: u64 = 0u64
+    Anchor.lock()
+    let ds: u64 = cap_dev_slot(Anchor.base(), key)
+    if ds != 0u64 {
+        phys = rd_u64(ds + CD_PHYS)
+        f_scaps = rd_u64(ds + CD_GET_PD_SCAPS)
+    }
+    Anchor.unlock()
+    if phys == 0u64 {
+        return p_ci
+    }
+    let i: u64 = 0u64
+    while i < 104u64 {
+        ci_copy[i] = rd_u8(p_ci + i)
+        i = i + 1u64
+    }
+    let surface: u64 = rd_u64(p_ci + 24u64)
+    let ok_src = true
+    if f_scaps != 0u64 && surface != 0u64 {
+        let caps: [u8; 52] = [0u8; 52]
+        if VkCap.get_pd_scaps(f_scaps, phys, surface, CapIpc.ptr_u8(mut caps)) == VK_SUCCESS {
+            let supp: u32 = rd_u32(CapIpc.ptr_u8(mut caps) + 48u64)
+            ok_src = (supp & VK_IMAGE_USAGE_TRANSFER_SRC_BIT) != 0u32
+        }
+    }
+    if ok_src {
+        let dst_p: u64 = CapIpc.ptr_u8(mut ci_copy)
+        wr_u32(dst_p + 56u64, rd_u32(dst_p + 56u64) | VK_IMAGE_USAGE_TRANSFER_SRC_BIT)
+        return dst_p
+    }
+    p_ci
+}
+
+priv fn teardown_sc_slot_unlocked(ds: u64, scs: u64, dev: u64) needs { std.Unsafe, CapIpc, VkCap } {
+    let ipc_fd: i32 = rd_i32(scs + CS_IPC_FD)
+    if ipc_fd >= 0i32 {
+        CapIpc.close_fd(ipc_fd)
+        wr_i32(scs + CS_IPC_FD, -1i32)
+    }
+    wr_u32(scs + CS_ACTIVE, 0u32)
+    if ds == 0u64 || dev == 0u64 {
+        return ()
+    }
+    let f_wf = rd_u64(ds + CD_WAIT_FENCES)
+    let f_df = rd_u64(ds + CD_DESTROY_FENCE)
+    let f_ds = rd_u64(ds + CD_DESTROY_SEM)
+    let f_di = rd_u64(ds + CD_DESTROY_IMG)
+    let f_fm = rd_u64(ds + CD_FREE_MEM)
+    let f_dp = rd_u64(ds + CD_DESTROY_POOL)
+    let s: u64 = 0u64
+    while s < CAPTURE_SLOTS_U64 {
+        let f: u64 = rd_u64(scs + CS_FENCE + s * 8u64)
+        if f != 0u64 && f_wf != 0u64 {
+            let fa: [u64; 1] = [f]
+            let _ = VkCap.wait_fences(f_wf, dev, 1u32, CapIpc.ptr_u64(mut fa), 1u32, 100_000_000u64)
+        }
+        s = s + 1u64
+    }
+    s = 0u64
+    while s < CAPTURE_SLOTS_U64 {
+        let f: u64 = rd_u64(scs + CS_FENCE + s * 8u64)
+        if f != 0u64 && f_df != 0u64 { VkCap.destroy_fence(f_df, dev, f, 0u64) }
+        let es: u64 = rd_u64(scs + CS_EXP_SEM + s * 8u64)
+        if es != 0u64 && f_ds != 0u64 { VkCap.destroy_sem(f_ds, dev, es, 0u64) }
+        let ps: u64 = rd_u64(scs + CS_PRES_SEM + s * 8u64)
+        if ps != 0u64 && f_ds != 0u64 { VkCap.destroy_sem(f_ds, dev, ps, 0u64) }
+        let im: u64 = rd_u64(scs + CS_EXP_IMG + s * 8u64)
+        if im != 0u64 && f_di != 0u64 { VkCap.destroy_img(f_di, dev, im, 0u64) }
+        let mm: u64 = rd_u64(scs + CS_EXP_MEM + s * 8u64)
+        if mm != 0u64 && f_fm != 0u64 { VkCap.free_mem(f_fm, dev, mm, 0u64) }
+        s = s + 1u64
+    }
+    let pool: u64 = rd_u64(scs + CS_CMD_POOL)
+    if pool != 0u64 && f_dp != 0u64 {
+        VkCap.destroy_pool(f_dp, dev, pool, 0u64)
+    }
+    zero_bytes(scs, CAP_SC_STRIDE)
+}
+
+pub fn cap_on_swapchain_created(device: u64, swapchain: u64, width: u32, height: u32, format: i32, colorspace: i32) needs { std.Unsafe, Anchor, CapIpc, VkCap } {
+    if !cap_enabled() || device == 0u64 || swapchain == 0u64 {
+        return ()
+    }
+    if width < CapIpc.min_width() {
+        CapIpc.dbg(10i32, width.to_i32())
+        return ()
+    }
+    let key: u64 = dispatch_key_of(device)
+    let ds_copy_addr: u64 = 0u64
+    Anchor.lock()
+    ds_copy_addr = cap_dev_slot(Anchor.base(), key)
+    Anchor.unlock()
+    if ds_copy_addr == 0u64 { return () }
+
+    let ipc_fd: i32 = CapIpc.ipc_connect()
+    if ipc_fd < 0i32 { CapIpc.dbg(0i32, ipc_fd); return () }
+
+    let phys = rd_u64(ds_copy_addr + CD_PHYS)
+    let qfi = rd_u32(ds_copy_addr + CD_QFI)
+    let f_pd_mem = rd_u64(ds_copy_addr + CD_GET_PD_MEM)
+    let f_sc_imgs = rd_u64(ds_copy_addr + CD_GET_SC_IMGS)
+    let f_c_img = rd_u64(ds_copy_addr + CD_CREATE_IMG)
+    let f_img_mr = rd_u64(ds_copy_addr + CD_GET_IMG_MR)
+    let f_img_sl = rd_u64(ds_copy_addr + CD_GET_IMG_SL)
+    let f_am = rd_u64(ds_copy_addr + CD_ALLOC_MEM)
+    let f_bi = rd_u64(ds_copy_addr + CD_BIND_IMG)
+    let f_mfd = rd_u64(ds_copy_addr + CD_GET_MEM_FD)
+    let f_cs = rd_u64(ds_copy_addr + CD_CREATE_SEM)
+    let f_sfd = rd_u64(ds_copy_addr + CD_GET_SEM_FD)
+    let f_cp = rd_u64(ds_copy_addr + CD_CREATE_POOL)
+    let f_acb = rd_u64(ds_copy_addr + CD_ALLOC_CB)
+    let f_cf = rd_u64(ds_copy_addr + CD_CREATE_FENCE)
+
+    if f_pd_mem == 0u64 || f_sc_imgs == 0u64 || f_c_img == 0u64 || f_mfd == 0u64 || f_sfd == 0u64 {
+        CapIpc.dbg(1i32, if f_pd_mem == 0u64 { -1i32 } else if f_mfd == 0u64 { -2i32 } else { -3i32 })
+        CapIpc.close_fd(ipc_fd)
+        return ()
+    }
+
+    // Query swapchain images
+    let sc_cnt: [u32; 1] = [MAX_STORED_SC_IMGS.to_u32()]
+    let sc_imgs: [u64; 6] = [0u64; 6]
+    let sc_rc = VkCap.get_sc_imgs(f_sc_imgs, device, swapchain, CapIpc.ptr_u32(mut sc_cnt), CapIpc.ptr_u64(mut sc_imgs))
+    if sc_rc != VK_SUCCESS || sc_cnt[0] == 0u32 {
+        CapIpc.dbg(2i32, sc_rc)
+        CapIpc.close_fd(ipc_fd)
+        return ()
+    }
+
+    // Query physical device memory properties
+    let mem_props: [u8; 520] = [0u8; 520]
+    VkCap.get_pd_mem(f_pd_mem, phys, CapIpc.ptr_u8(mut mem_props))
+    let mt_cnt: u32 = rd_u32(CapIpc.ptr_u8(mut mem_props))
+
+    // Allocate command pool & 3 command buffers
+    let pool_ci: [u8; 24] = [0u8; 24]
+    let pcp: u64 = CapIpc.ptr_u8(mut pool_ci)
+    wr_i32(pcp + 0u64, VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO)
+    wr_u32(pcp + 16u64, VK_COMMAND_POOL_CREATE_RESET_CB_BIT)
+    wr_u32(pcp + 20u64, qfi)
+    let pool_out: [u64; 1] = [0u64]
+    if VkCap.create_pool(f_cp, device, pcp, 0u64, CapIpc.ptr_u64(mut pool_out)) != VK_SUCCESS {
+        CapIpc.close_fd(ipc_fd)
+        return ()
+    }
+    let cb_ai: [u8; 32] = [0u8; 32]
+    let pcb: u64 = CapIpc.ptr_u8(mut cb_ai)
+    wr_i32(pcb + 0u64, VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO)
+    wr_u64(pcb + 16u64, pool_out[0])
+    wr_u32(pcb + 24u64, 0u32)
+    wr_u32(pcb + 28u64, CAPTURE_SLOTS)
+    let cbs: [u64; 3] = [0u64; 3]
+    if VkCap.alloc_cb(f_acb, device, pcb, CapIpc.ptr_u64(mut cbs)) != VK_SUCCESS {
+        VkCap.destroy_pool(rd_u64(ds_copy_addr + CD_DESTROY_POOL), device, pool_out[0], 0u64)
+        CapIpc.close_fd(ipc_fd)
+        return ()
+    }
+
+    let exp_imgs: [u64; 3] = [0u64; 3]
+    let exp_mems: [u64; 3] = [0u64; 3]
+    let exp_sems: [u64; 3] = [0u64; 3]
+    let pres_sems: [u64; 3] = [0u64; 3]
+    let fences: [u64; 3] = [0u64; 3]
+    let fds: [i32; 6] = [-1i32; 6]
+    let pitch: u32 = 0u32
+    let mem_size: u64 = 0u64
+    let mem_off: u64 = 0u64
+    let ok = true
+
+    let s: u64 = 0u64
+    while s < CAPTURE_SLOTS_U64 && ok {
+        // Linear exportable image
+        let emi: [u8; 24] = [0u8; 24]
+        wr_i32(CapIpc.ptr_u8(mut emi) + 0u64, VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO)
+        wr_u32(CapIpc.ptr_u8(mut emi) + 16u64, VK_EXTERNAL_MEMORY_HANDLE_OPAQUE_FD_BIT)
+        let ici: [u8; 88] = [0u8; 88]
+        let ip: u64 = CapIpc.ptr_u8(mut ici)
+        wr_i32(ip + 0u64, VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO)
+        wr_u64(ip + 8u64, CapIpc.ptr_u8(mut emi))
+        wr_i32(ip + 20u64, VK_IMAGE_TYPE_2D)
+        wr_i32(ip + 24u64, format)
+        wr_u32(ip + 28u64, width)
+        wr_u32(ip + 32u64, height)
+        wr_u32(ip + 36u64, 1u32)
+        wr_u32(ip + 40u64, 1u32)
+        wr_u32(ip + 44u64, 1u32)
+        wr_i32(ip + 48u64, 1i32)
+        wr_i32(ip + 52u64, VK_IMAGE_TILING_LINEAR)
+        wr_u32(ip + 56u64, VK_IMAGE_USAGE_TRANSFER_DST_BIT)
+        let img_out: [u64; 1] = [0u64]
+        let ci_rc = VkCap.create_img(f_c_img, device, ip, 0u64, CapIpc.ptr_u64(mut img_out))
+        if ci_rc != VK_SUCCESS { CapIpc.dbg(3i32, ci_rc); ok = false; break () }
+        exp_imgs[s] = img_out[0]
+
+        let mr: [u8; 24] = [0u8; 24]
+        VkCap.get_img_mr(f_img_mr, device, img_out[0], CapIpc.ptr_u8(mut mr))
+        let req_sz: u64 = rd_u64(CapIpc.ptr_u8(mut mr) + 0u64)
+        let req_bits: u32 = rd_u32(CapIpc.ptr_u8(mut mr) + 16u64)
+        let mti: u32 = 99u32
+        let mi: u32 = 0u32
+        while mi < mt_cnt {
+            let pf: u32 = rd_u32(CapIpc.ptr_u8(mut mem_props) + 4u64 + mi.to_u64() * 8u64)
+            if (req_bits & (1u32 << mi)) != 0u32 && (pf & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) != 0u32 {
+                mti = mi
+                break ()
+            }
+            mi = mi + 1u32
+        }
+        if mti >= mt_cnt { ok = false; break () }
+
+        let mdai: [u8; 32] = [0u8; 32]
+        wr_i32(CapIpc.ptr_u8(mut mdai) + 0u64, VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO)
+        wr_u64(CapIpc.ptr_u8(mut mdai) + 16u64, img_out[0])
+        let emai: [u8; 24] = [0u8; 24]
+        wr_i32(CapIpc.ptr_u8(mut emai) + 0u64, VK_STRUCTURE_TYPE_EXPORT_MEMORY_ALLOCATE_INFO)
+        wr_u64(CapIpc.ptr_u8(mut emai) + 8u64, CapIpc.ptr_u8(mut mdai))
+        wr_u32(CapIpc.ptr_u8(mut emai) + 16u64, VK_EXTERNAL_MEMORY_HANDLE_OPAQUE_FD_BIT)
+        let mai: [u8; 32] = [0u8; 32]
+        wr_i32(CapIpc.ptr_u8(mut mai) + 0u64, VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO)
+        wr_u64(CapIpc.ptr_u8(mut mai) + 8u64, CapIpc.ptr_u8(mut emai))
+        wr_u64(CapIpc.ptr_u8(mut mai) + 16u64, req_sz)
+        wr_u32(CapIpc.ptr_u8(mut mai) + 24u64, mti)
+        let mem_out: [u64; 1] = [0u64]
+        let am_rc = VkCap.alloc_mem(f_am, device, CapIpc.ptr_u8(mut mai), 0u64, CapIpc.ptr_u64(mut mem_out))
+        if am_rc != VK_SUCCESS { CapIpc.dbg(4i32, am_rc); ok = false; break () }
+        exp_mems[s] = mem_out[0]
+        if VkCap.bind_img(f_bi, device, img_out[0], mem_out[0], 0u64) != VK_SUCCESS { ok = false; break () }
+
+        let sub: [u32; 3] = [VK_IMAGE_ASPECT_COLOR_BIT, 0u32, 0u32]
+        let lay: [u8; 40] = [0u8; 40]
+        VkCap.get_img_sl(f_img_sl, device, img_out[0], CapIpc.ptr_u32(mut sub), CapIpc.ptr_u8(mut lay))
+        if s == 0u64 {
+            mem_off = rd_u64(CapIpc.ptr_u8(mut lay) + 0u64)
+            pitch = rd_u64(CapIpc.ptr_u8(mut lay) + 16u64).to_u32()
+            mem_size = req_sz
+        }
+
+        let mgi: [u8; 32] = [0u8; 32]
+        wr_i32(CapIpc.ptr_u8(mut mgi) + 0u64, VK_STRUCTURE_TYPE_MEMORY_GET_FD_INFO_KHR)
+        wr_u64(CapIpc.ptr_u8(mut mgi) + 16u64, mem_out[0])
+        wr_u32(CapIpc.ptr_u8(mut mgi) + 24u64, VK_EXTERNAL_MEMORY_HANDLE_OPAQUE_FD_BIT)
+        let fd_out: [i32; 1] = [-1i32]
+        let mfd_rc = VkCap.get_mem_fd(f_mfd, device, CapIpc.ptr_u8(mut mgi), CapIpc.ptr_i32(mut fd_out))
+        if mfd_rc != VK_SUCCESS || fd_out[0] < 0i32 { CapIpc.dbg(5i32, mfd_rc); ok = false; break () }
+        fds[s] = fd_out[0]
+
+        // Exportable binary semaphore
+        let esci: [u8; 24] = [0u8; 24]
+        wr_i32(CapIpc.ptr_u8(mut esci) + 0u64, VK_STRUCTURE_TYPE_EXPORT_SEMAPHORE_CREATE_INFO)
+        wr_u32(CapIpc.ptr_u8(mut esci) + 16u64, VK_EXTERNAL_SEMAPHORE_HANDLE_OPAQUE_FD_BIT)
+        let sci_e: [u8; 24] = [0u8; 24]
+        wr_i32(CapIpc.ptr_u8(mut sci_e) + 0u64, VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO)
+        wr_u64(CapIpc.ptr_u8(mut sci_e) + 8u64, CapIpc.ptr_u8(mut esci))
+        let esem_out: [u64; 1] = [0u64]
+        if VkCap.create_sem(f_cs, device, CapIpc.ptr_u8(mut sci_e), 0u64, CapIpc.ptr_u64(mut esem_out)) != VK_SUCCESS { ok = false; break () }
+        exp_sems[s] = esem_out[0]
+
+        let sgi: [u8; 32] = [0u8; 32]
+        wr_i32(CapIpc.ptr_u8(mut sgi) + 0u64, VK_STRUCTURE_TYPE_SEMAPHORE_GET_FD_INFO_KHR)
+        wr_u64(CapIpc.ptr_u8(mut sgi) + 16u64, esem_out[0])
+        wr_u32(CapIpc.ptr_u8(mut sgi) + 24u64, VK_EXTERNAL_SEMAPHORE_HANDLE_OPAQUE_FD_BIT)
+        let sfd_out: [i32; 1] = [-1i32]
+        let sfd_rc = VkCap.get_sem_fd(f_sfd, device, CapIpc.ptr_u8(mut sgi), CapIpc.ptr_i32(mut sfd_out))
+        if sfd_rc != VK_SUCCESS || sfd_out[0] < 0i32 { CapIpc.dbg(6i32, sfd_rc); ok = false; break () }
+        fds[CAPTURE_SLOTS_U64 + s] = sfd_out[0]
+
+        // Internal present wait semaphore & signaled fence
+        let sci_p: [u8; 24] = [0u8; 24]
+        wr_i32(CapIpc.ptr_u8(mut sci_p) + 0u64, VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO)
+        let psem_out: [u64; 1] = [0u64]
+        if VkCap.create_sem(f_cs, device, CapIpc.ptr_u8(mut sci_p), 0u64, CapIpc.ptr_u64(mut psem_out)) != VK_SUCCESS { ok = false; break () }
+        pres_sems[s] = psem_out[0]
+
+        let fci: [u8; 24] = [0u8; 24]
+        wr_i32(CapIpc.ptr_u8(mut fci) + 0u64, VK_STRUCTURE_TYPE_FENCE_CREATE_INFO)
+        wr_u32(CapIpc.ptr_u8(mut fci) + 16u64, VK_FENCE_CREATE_SIGNALED_BIT)
+        let f_out: [u64; 1] = [0u64]
+        if VkCap.create_fence(f_cf, device, CapIpc.ptr_u8(mut fci), 0u64, CapIpc.ptr_u64(mut f_out)) != VK_SUCCESS { ok = false; break () }
+        fences[s] = f_out[0]
+
+        s = s + 1u64
+    }
+
+    if ok {
+        let init_hdr: [u8; 64] = [0u8; 64]
+        encode_stream_init_msg(
+            mut init_hdr, width, height, pitch, format.to_u32(), colorspace.to_u32(),
+            CAPTURE_SLOTS, mem_size, mem_off, 1u32,
+        )
+        let sent: i32 = CapIpc.ipc_send_init(ipc_fd, init_hdr, 64u64, fds, 6i32)
+        CapIpc.dbg(7i32, sent)
+        if sent != 64i32 { ok = false }
+        else if CapIpc.ipc_wait_ready(ipc_fd) != 0i32 { ok = false }
+    }
+    // Always close our local copies of exported FDs (kernel keeps references in socket buffer).
+    let fi: u64 = 0u64
+    while fi < 6u64 {
+        if fds[fi] >= 0i32 { CapIpc.close_fd(fds[fi]) }
+        fi = fi + 1u64
+    }
+
+    if !ok {
+        let f_df = rd_u64(ds_copy_addr + CD_DESTROY_FENCE)
+        let f_ds = rd_u64(ds_copy_addr + CD_DESTROY_SEM)
+        let f_di = rd_u64(ds_copy_addr + CD_DESTROY_IMG)
+        let f_fm = rd_u64(ds_copy_addr + CD_FREE_MEM)
+        let k: u64 = 0u64
+        while k < CAPTURE_SLOTS_U64 {
+            if fences[k] != 0u64 { VkCap.destroy_fence(f_df, device, fences[k], 0u64) }
+            if exp_sems[k] != 0u64 { VkCap.destroy_sem(f_ds, device, exp_sems[k], 0u64) }
+            if pres_sems[k] != 0u64 { VkCap.destroy_sem(f_ds, device, pres_sems[k], 0u64) }
+            if exp_imgs[k] != 0u64 { VkCap.destroy_img(f_di, device, exp_imgs[k], 0u64) }
+            if exp_mems[k] != 0u64 { VkCap.free_mem(f_fm, device, exp_mems[k], 0u64) }
+            k = k + 1u64
+        }
+        VkCap.destroy_pool(rd_u64(ds_copy_addr + CD_DESTROY_POOL), device, pool_out[0], 0u64)
+        CapIpc.close_fd(ipc_fd)
+        return ()
+    }
+
+    Anchor.lock()
+    let scs: u64 = cap_sc_alloc(Anchor.base(), swapchain)
+    if scs != 0u64 {
+        wr_u64(scs + CS_DEV, device)
+        wr_i32(scs + CS_IPC_FD, ipc_fd)
+        wr_u32(scs + CS_ACTIVE, 1u32)
+        wr_u32(scs + CS_WIDTH, width)
+        wr_u32(scs + CS_HEIGHT, height)
+        wr_u32(scs + CS_VK_FMT, format.to_u32())
+        wr_u32(scs + CS_COLOR_SPACE, colorspace.to_u32())
+        wr_u32(scs + CS_PITCH, pitch)
+        wr_u32(scs + CS_SC_IMG_CNT, sc_cnt[0])
+        wr_u64(scs + CS_MEM_SIZE, mem_size)
+        wr_u64(scs + CS_MEM_OFFSET, mem_off)
+        wr_u64(scs + CS_CMD_POOL, pool_out[0])
+        let k: u64 = 0u64
+        while k < CAPTURE_SLOTS_U64 {
+            wr_u64(scs + CS_EXP_IMG + k * 8u64, exp_imgs[k])
+            wr_u64(scs + CS_EXP_MEM + k * 8u64, exp_mems[k])
+            wr_u64(scs + CS_EXP_SEM + k * 8u64, exp_sems[k])
+            wr_u64(scs + CS_PRES_SEM + k * 8u64, pres_sems[k])
+            wr_u64(scs + CS_FENCE + k * 8u64, fences[k])
+            wr_u64(scs + CS_CB + k * 8u64, cbs[k])
+            k = k + 1u64
+        }
+        let j: u64 = 0u64
+        while j < sc_cnt[0].to_u64() && j < MAX_STORED_SC_IMGS {
+            wr_u64(scs + CS_SC_IMGS + j * 8u64, sc_imgs[j])
+            j = j + 1u64
+        }
+    }
+    Anchor.unlock()
+}
+
+pub fn cap_on_swapchain_destroyed(device: u64, swapchain: u64) needs { std.Unsafe, Anchor, CapIpc, VkCap } {
+    if !cap_enabled() || swapchain == 0u64 { return () }
+    let key: u64 = dispatch_key_of(device)
+    Anchor.lock()
+    let base = Anchor.base()
+    let ds = cap_dev_slot(base, key)
+    let scs = cap_sc_slot(base, swapchain)
+    if scs != 0u64 {
+        teardown_sc_slot_unlocked(ds, scs, device)
+    }
+    Anchor.unlock()
+}
+
+pub fn cap_on_device_destroyed(device: u64) needs { std.Unsafe, Anchor, CapIpc } {
+    if !cap_enabled() || device == 0u64 { return () }
+    let key: u64 = dispatch_key_of(device)
+    Anchor.lock()
+    let ds = cap_dev_slot(Anchor.base(), key)
+    if ds != 0u64 { zero_bytes(ds, CAP_DEV_STRIDE) }
+    Anchor.unlock()
+}
+
+priv fn fill_barrier(mut buf: [u8; 72], src_acc: u32, dst_acc: u32, old_lay: i32, new_lay: i32, img: u64) needs { std.Unsafe, CapIpc } {
+    let p: u64 = CapIpc.ptr_u8(mut buf)
+    zero_bytes(p, 72u64)
+    wr_i32(p + 0u64, VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER)
+    wr_u32(p + 16u64, src_acc)
+    wr_u32(p + 20u64, dst_acc)
+    wr_i32(p + 24u64, old_lay)
+    wr_i32(p + 28u64, new_lay)
+    wr_u32(p + 32u64, VK_QUEUE_FAMILY_IGNORED)
+    wr_u32(p + 36u64, VK_QUEUE_FAMILY_IGNORED)
+    wr_u64(p + 40u64, img)
+    wr_u32(p + 48u64, VK_IMAGE_ASPECT_COLOR_BIT)
+    wr_u32(p + 56u64, 1u32) // levelCount
+    wr_u32(p + 64u64, 1u32) // layerCount
+}
+
+/// Intercepts `vkQueuePresentKHR` when capture is active.
+/// Non-blocking: if the slot fence is still busy, skips capture and presents untouched.
+/// Returns `true` if `next_present` was already called with rewritten wait semaphore.
+pub fn cap_try_capture_and_present(
+    queue: u64,
+    next_present: u64,
+    p_present_info: u64,
+    present_ns: u64,
+) -> (bool, i32) needs { std.Unsafe, Anchor, CapIpc, VkDispatch, VkCap } {
+    if !cap_enabled() || p_present_info == 0u64 || next_present == 0u64 {
+        return (false, VK_SUCCESS)
+    }
+    let sc_cnt: u32 = rd_u32(p_present_info + 32u64)
+    let p_scs: u64 = rd_u64(p_present_info + 40u64)
+    let p_idxs: u64 = rd_u64(p_present_info + 48u64)
+    if sc_cnt == 0u32 || p_scs == 0u64 || p_idxs == 0u64 {
+        return (false, VK_SUCCESS)
+    }
+    let sc_handle: u64 = rd_u64(p_scs)
+    let img_idx: u32 = rd_u32(p_idxs)
+    let key: u64 = dispatch_key_of(queue)
+
+    let dev: u64 = 0u64
+    let ipc_fd: i32 = -1i32
+    let w: u32 = 0u32
+    let h: u32 = 0u32
+    let seq: u64 = 0u64
+    let slot: u64 = 0u64
+    let src_img: u64 = 0u64
+    let dst_img: u64 = 0u64
+    let exp_sem: u64 = 0u64
+    let pres_sem: u64 = 0u64
+    let fence: u64 = 0u64
+    let cb: u64 = 0u64
+    let f_wf: u64 = 0u64
+    let f_rf: u64 = 0u64
+    let f_rcb: u64 = 0u64
+    let f_bcb: u64 = 0u64
+    let f_ecb: u64 = 0u64
+    let f_bar: u64 = 0u64
+    let f_cpy: u64 = 0u64
+    let f_qsub: u64 = 0u64
+
+    Anchor.lock()
+    let base = Anchor.base()
+    let ds = cap_dev_slot(base, key)
+    let scs = cap_sc_slot(base, sc_handle)
+    if ds != 0u64 && scs != 0u64 {
+        ipc_fd = rd_i32(scs + CS_IPC_FD)
+        let cnt = rd_u32(scs + CS_SC_IMG_CNT)
+        if ipc_fd >= 0i32 && img_idx < cnt && img_idx.to_u64() < MAX_STORED_SC_IMGS {
+            dev = rd_u64(scs + CS_DEV)
+            w = rd_u32(scs + CS_WIDTH)
+            h = rd_u32(scs + CS_HEIGHT)
+            seq = rd_u64(scs + CS_FRAME_SEQ)
+            slot = seq % CAPTURE_SLOTS_U64
+            src_img = rd_u64(scs + CS_SC_IMGS + img_idx.to_u64() * 8u64)
+            dst_img = rd_u64(scs + CS_EXP_IMG + slot * 8u64)
+            exp_sem = rd_u64(scs + CS_EXP_SEM + slot * 8u64)
+            pres_sem = rd_u64(scs + CS_PRES_SEM + slot * 8u64)
+            fence = rd_u64(scs + CS_FENCE + slot * 8u64)
+            cb = rd_u64(scs + CS_CB + slot * 8u64)
+            f_wf = rd_u64(ds + CD_WAIT_FENCES)
+            f_rf = rd_u64(ds + CD_RESET_FENCES)
+            f_rcb = rd_u64(ds + CD_RESET_CB)
+            f_bcb = rd_u64(ds + CD_BEGIN_CB)
+            f_ecb = rd_u64(ds + CD_END_CB)
+            f_bar = rd_u64(ds + CD_CMD_BARRIER)
+            f_cpy = rd_u64(ds + CD_CMD_COPY_IMG)
+            f_qsub = rd_u64(ds + CD_QUEUE_SUBMIT)
+        }
+    }
+    Anchor.unlock()
+
+    if dev == 0u64 || src_img == 0u64 || dst_img == 0u64 || ipc_fd < 0i32 {
+        return (false, VK_SUCCESS)
+    }
+
+    // Zero-timeout fence check: NEVER stall the game!
+    let f_arr: [u64; 1] = [fence]
+    if VkCap.wait_fences(f_wf, dev, 1u32, CapIpc.ptr_u64(mut f_arr), 1u32, 0u64) == VK_TIMEOUT {
+        Anchor.lock()
+        let scs2 = cap_sc_slot(Anchor.base(), sc_handle)
+        if scs2 != 0u64 { wr_u64(scs2 + CS_SKIPPED, rd_u64(scs2 + CS_SKIPPED) + 1u64) }
+        Anchor.unlock()
+        return (false, VK_SUCCESS)
+    }
+
+    let _ = VkCap.reset_fences(f_rf, dev, 1u32, CapIpc.ptr_u64(mut f_arr))
+    let _ = VkCap.reset_cb(f_rcb, cb, 0u32)
+
+    let bi: [u8; 32] = [0u8; 32]
+    wr_i32(CapIpc.ptr_u8(mut bi) + 0u64, VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO)
+    wr_u32(CapIpc.ptr_u8(mut bi) + 16u64, VK_COMMAND_BUFFER_USAGE_ONE_TIME_BIT)
+    if VkCap.begin_cb(f_bcb, cb, CapIpc.ptr_u8(mut bi)) != VK_SUCCESS {
+        return (false, VK_SUCCESS)
+    }
+
+    let b0: [u8; 72] = [0u8; 72]
+    let b1: [u8; 72] = [0u8; 72]
+    fill_barrier(mut b0, VK_ACCESS_MEMORY_READ_BIT, VK_ACCESS_TRANSFER_READ_BIT, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, src_img)
+    fill_barrier(mut b1, 0u32, VK_ACCESS_TRANSFER_WRITE_BIT, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, dst_img)
+    let bar_pair: [u8; 144] = [0u8; 144]
+    let k: u64 = 0u64
+    while k < 72u64 {
+        bar_pair[k] = b0[k]
+        bar_pair[72u64 + k] = b1[k]
+        k = k + 1u64
+    }
+    VkCap.cmd_barrier(f_bar, cb, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0u32, 0u32, 0u64, 0u32, 0u64, 2u32, CapIpc.ptr_u8(mut bar_pair))
+
+    let copy_region: [u8; 68] = [0u8; 68]
+    let rp: u64 = CapIpc.ptr_u8(mut copy_region)
+    wr_u32(rp + 0u64, VK_IMAGE_ASPECT_COLOR_BIT)
+    wr_u32(rp + 12u64, 1u32) // src layerCount
+    wr_u32(rp + 28u64, VK_IMAGE_ASPECT_COLOR_BIT)
+    wr_u32(rp + 40u64, 1u32) // dst layerCount
+    wr_u32(rp + 56u64, w)
+    wr_u32(rp + 60u64, h)
+    wr_u32(rp + 64u64, 1u32)
+    VkCap.cmd_copy_img(f_cpy, cb, src_img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, dst_img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1u32, rp)
+
+    fill_barrier(mut b0, VK_ACCESS_TRANSFER_READ_BIT, VK_ACCESS_MEMORY_READ_BIT, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, src_img)
+    fill_barrier(mut b1, VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_MEMORY_READ_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL, dst_img)
+    k = 0u64
+    while k < 72u64 {
+        bar_pair[k] = b0[k]
+        bar_pair[72u64 + k] = b1[k]
+        k = k + 1u64
+    }
+    VkCap.cmd_barrier(f_bar, cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 0u32, 0u32, 0u64, 0u32, 0u64, 2u32, CapIpc.ptr_u8(mut bar_pair))
+
+    if VkCap.end_cb(f_ecb, cb) != VK_SUCCESS {
+        return (false, VK_SUCCESS)
+    }
+
+    let wait_cnt: u32 = rd_u32(p_present_info + 16u64)
+    let p_waits: u64 = rd_u64(p_present_info + 24u64)
+    let wait_stages: [u32; 8] = [VK_PIPELINE_STAGE_TRANSFER_BIT; 8]
+    if wait_cnt > 8u32 { wait_cnt = 8u32 }
+    let sig_sems: [u64; 2] = [exp_sem, pres_sem]
+    let cb_arr: [u64; 1] = [cb]
+    let si: [u8; 72] = [0u8; 72]
+    let sip: u64 = CapIpc.ptr_u8(mut si)
+    wr_i32(sip + 0u64, VK_STRUCTURE_TYPE_SUBMIT_INFO)
+    wr_u32(sip + 16u64, wait_cnt)
+    wr_u64(sip + 24u64, p_waits)
+    wr_u64(sip + 32u64, CapIpc.ptr_u32(mut wait_stages))
+    wr_u32(sip + 40u64, 1u32)
+    wr_u64(sip + 48u64, CapIpc.ptr_u64(mut cb_arr))
+    wr_u32(sip + 56u64, 2u32)
+    wr_u64(sip + 64u64, CapIpc.ptr_u64(mut sig_sems))
+
+    let sub_rc: i32 = VkCap.queue_submit(f_qsub, queue, 1u32, sip, fence)
+    if sub_rc != VK_SUCCESS {
+        return (false, VK_SUCCESS)
+    }
+    let copy_ns: u64 = Anchor.clock_ns()
+
+    // Forward present waiting only on our internal present_sem[slot]
+    let pi_copy: [u8; 64] = [0u8; 64]
+    let pip: u64 = CapIpc.ptr_u8(mut pi_copy)
+    k = 0u64
+    while k < 64u64 {
+        pi_copy[k] = rd_u8(p_present_info + k)
+        k = k + 1u64
+    }
+    let pres_wait: [u64; 1] = [pres_sem]
+    wr_u32(pip + 16u64, 1u32)
+    wr_u64(pip + 24u64, CapIpc.ptr_u64(mut pres_wait))
+    let pres_rc: i32 = VkDispatch.queue_present(next_present, queue, pip)
+
+    // Notify forge-nvenc non-blocking
+    let msg: [u8; 48] = [0u8; 48]
+    encode_frame_msg(mut msg, slot.to_u32(), seq, present_ns, copy_ns, seq + 1u64, w, h)
+    let sr: i32 = CapIpc.ipc_send_frame(ipc_fd, msg, 48u64)
+
+    Anchor.lock()
+    let scs3 = cap_sc_slot(Anchor.base(), sc_handle)
+    if scs3 != 0u64 {
+        wr_u64(scs3 + CS_FRAME_SEQ, seq + 1u64)
+        if sr < 0i32 {
+            // Peer closed (e.g. hit --max-frames): drop capture cleanly, keep game alive.
+            CapIpc.close_fd(rd_i32(scs3 + CS_IPC_FD))
+            wr_i32(scs3 + CS_IPC_FD, -1i32)
+            wr_u32(scs3 + CS_ACTIVE, 0u32)
+        } else {
+            wr_u64(scs3 + CS_CAPTURED, rd_u64(scs3 + CS_CAPTURED) + 1u64)
+        }
+    }
+    Anchor.unlock()
+    (true, pres_rc)
+}

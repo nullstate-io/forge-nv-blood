@@ -1,0 +1,15 @@
+{
+  "frames": 7850,
+  "duration_s": 49.759,
+  "avg_fps": 157.76,
+  "low_1pct_fps": 104.87,
+  "low_01pct_fps": 72.8,
+  "frametime_ms": {
+    "min": 0.628,
+    "median": 6.389,
+    "mean": 6.339,
+    "p99": 8.745,
+    "p999": 10.163,
+    "max": 23.535
+  }
+}
