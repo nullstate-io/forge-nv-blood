@@ -1,0 +1,54 @@
+{
+  "label": "final-gamescope-drm-sdr",
+  "backend": "gamescope 3.16.23.6 drm-direct 3840x2160@240Hz VRR immediate-flips SDR",
+  "profiles": {
+    "cp2077_ian": {
+      "n_measured": 3,
+      "avg_fps": {
+        "min": 172.35,
+        "median": 175.92,
+        "max": 177.63
+      },
+      "low_1pct_fps": {
+        "min": 112.18,
+        "median": 113.39,
+        "max": 113.88
+      },
+      "low_01pct_fps": {
+        "min": 82.34,
+        "median": 83.31,
+        "max": 89.29
+      },
+      "frametime_median_ms": {
+        "min": 5.716,
+        "median": 5.77,
+        "max": 5.864
+      },
+      "frametime_p99_ms": {
+        "min": 7.94,
+        "median": 8.127,
+        "max": 8.321
+      },
+      "frametime_p999_ms": {
+        "min": 9.59,
+        "median": 9.688,
+        "max": 9.909
+      },
+      "util_gpu": {
+        "min": 93.0,
+        "median": 95.5,
+        "max": 96.0
+      },
+      "power_w": {
+        "min": 493.02,
+        "median": 500.11,
+        "max": 507.315
+      },
+      "clock_gr_mhz": {
+        "min": 3180.0,
+        "median": 3180.0,
+        "max": 3180.0
+      }
+    }
+  }
+}

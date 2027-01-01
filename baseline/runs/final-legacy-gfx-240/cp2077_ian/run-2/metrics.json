@@ -1,0 +1,16 @@
+{
+  "source": "baseline/runs/final-legacy-gfx-240/cp2077_ian/run-2/Cyberpunk2077_2027-01-01_07-35-23.csv",
+  "frames": 8915,
+  "duration_s": 49.775,
+  "avg_fps": 179.1,
+  "low_1pct_fps": 111.65,
+  "low_01pct_fps": 65.65,
+  "frametime_ms": {
+    "min": 0.584,
+    "median": 5.625,
+    "mean": 5.583,
+    "p99": 7.538,
+    "p999": 12.403,
+    "max": 21.84
+  }
+}

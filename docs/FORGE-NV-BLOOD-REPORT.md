@@ -27,7 +27,7 @@ Stock Ubuntu `nvidia-dkms-open` (`Dual MIT/GPL`) already ships NVIDIA's open RM,
 - **System-wide `kmalloc` grew `+3.634 MiB/h` during the 2-hour soak:** Active `kmalloc` rose from `208.6 MiB` to `231.8 MiB` (`kmalloc_slope_mib_hr: 3.634`, system-wide, not attributed to a specific subsystem). Static `/proc/modules` size (`0 B` delta) does not measure runtime kernel leaks.
 - **`"Flip event timeout on head 0"` resolved after removing the candidate gates (0 occurrences across 2 clean reloads and a CP2077 gameplay smoke):** Appeared in `dmesg` after 3 of 3 loads of the forge-built modules and 0 of 3 stock loads (`nvidia-drm-modeset.c:846`), plus one unattributed Xid 109 (`CTX SWITCH TIMEOUT`) and `"Idling display engine timed out"`. Bisection between pruned NVKMS, the modeset shim, and `nvidia.ko` is pending.
 - **4K240 AV1 and 4K120 HEVC Moonlight probes did not use the Blood capture path:** Sunshine's journal shows `Screencasting with NvFBC` (no `zero-copy bypass ACTIVE`) because the `500x500` `vkcube` producer did not match the 4K stream. Those runs reflect patched Sunshine's NvFBC + CUDA P010 conversion path only.
-- **No native 10-bit HDR capture:** All live `nvenc*.json` records show `input_fmt: ARGB` (8-bit SDR from Xorg, `ms_hdr_enabled=0`). `zerocopy.blood` forces `is_hdr` whenever `out_bd >= 10`, producing an 8-bit SDR picture with BT.2020/PQ (HDR10) tags inside a 10-bit bitstream. Raw decode luma (`p99=170`, `max=222`) confirms SDR values; behavior on an HDR panel has not been tested.
+- **HDR10 capture requires opt-in Gamescope DRM-direct (historical Stage 3/4 Xorg `:0` runs were 8-bit SDR):** All earlier Stage 3/4 live `nvenc*.json` records on Xorg `:0` showed `input_fmt: ARGB` (8-bit SDR, `ms_hdr_enabled=0`), and pre-fix `zerocopy.blood` forced `is_hdr` whenever `out_bd >= 10` (raw decode luma `p99=170`, `max=222` confirmed SDR values inside BT.2020/PQ tags). Opt #3 subsequently fixed SDR 10-bit signaling (`bt709`, `hdr_active: false`, verified by `ffprobe`), and Opt #4 added opt-in Valve `gamescope 3.16.23.6` DRM-direct (`tune/forge-run-gamescope-drm.sh`), proving true 10-bit HDR10 PQ capture (`ABGR10`, `bt2020nc` / `smpte2084` / `bt2020`, `hdr_active: true`) at the cost of `-11.2 FPS` (`-6.0%`) in SDR vs Xorg `:0` (see dedicated Opt #3 and Opt #4 sections below).
 - **Stage 2A `+12.0%` (`171.54 FPS`) streaming figure retracted:** The three Stage 2A stream folders mixed 18:19 MangoHud CSVs (`metrics.json`) with 20:07 rerun metadata and Moonlight logs. The rerun's own MangoHud median is **`159.80 FPS [143.98 to 160.05]`** (`+4.4%` vs Stock `153.13`), in-game `157.88 [143.79 to 157.94]`, and Stage 2A Sunshine ran with `CAP_SYS_NICE` while Stock and Tuned Stock both failed `setpriority`.
 - **Inactive host AI services:** During `/tmp/stage4-runtime-smoke.json` (not committed), `llama-server` (`llama.cpp`), `ComfyUI`, `kino-upscaler`, and `media-api` were inactive (`verify_forge`: `47 PASS, 5 WARN, 13 FAIL`), so co-resident AI services were not exercised on the Final driver.
 - **Siege gate `security_git_history` (`FAIL`):** `baseline/runs/stage4-siege-final.json` reports `overall: FAIL` (`9 PASS, 1 FAIL, 3 INFO`) due to 2 pre-sanitization commits containing a non-secret macOS home-directory path.
@@ -107,4 +107,55 @@ Following Audit 1 (code & safety) and Audit 2 (claims), the following fixes ship
 - **Host kernel debug config:** Ubuntu `7.0.0-44-generic` runs with `CONFIG_KASAN=n`, no `CONFIG_LOCKDEP` (`PROVE_LOCKING=n`), and `CONFIG_DEBUG_ATOMIC_SLEEP=n`.
 - **Suspend untested:** `sleep.target=masked` on Forge; S3/s2idle suspend/resume was not tested.
 - **Raw artifacts:** Summaries (`aggregate.json`, `FINAL-BENCH-TABLE.md`, `summary.json`, `stage4-siege-final.json`) are committed; full raw MangoHud CSVs (`359` on Forge vs `6` tracked), DOOM raw JSONs, and Moonlight logs are not all tracked in git.
-- **Userspace open items from Audit 1:** Known items tracked for follow-up include binary-semaphore reuse on overwritten mailbox slots and fixed 8-slot instance/device tables in `vk-forge-present`, producer-side `SO_PEERCRED` check on `/tmp/forge-present.sock`, and `CAP_SYS_NICE` / `secure_getenv` hardening in `userspace/sunshine-patch/forge-blood-hdr10.patch`.
+- **Userspace open items from Audit 1:** Binary-semaphore reuse on overwritten mailbox slots (M-8) is now resolved by Opt #3's Option B strict 1:1 signaling (`0` overwrites). Remaining open items tracked for follow-up are fixed 8-slot instance/device tables (M-9) and producer-side `SO_PEERCRED` verification on `/tmp/forge-present.sock` (M-10) in `vk-forge-present`, plus `CAP_SYS_NICE` / `secure_getenv` hardening in `userspace/sunshine-patch/forge-blood-hdr10.patch`.
+
+## Optimization #3: Capture Deadlock/Tagging Fixes and Async Copy Engine A/B (Layer A+B)
+
+This section is **strictly separate** from the stock-clock driver comparison tables above. All Opt #3 userspace updates compile and pass on Blood `0.0.28` with `libc.so.6` only (`vk-forge-present`: `19/19` unit tests pass, `test_v2_mailbox_stress.py` PASS; `forge-nvenc`: `13/13` unit tests pass).
+
+### Userspace Fixes Shipped
+- **Inert-by-default Steam/Proton layer discovery:** Installed `~/.local/share/vulkan/implicit_layer.d/VkLayer_forge_present.json` (`enable_environment: FORGE_PRESENT_CAPTURE=1`, `PRESSURE_VESSEL_FILESYSTEMS_RO`) so Steam/Proton games inside `srt-bwrap` discover `VK_LAYER_FORGE_present` cleanly without enabling capture by default.
+- **Option B strict 1:1 semaphore deadlock fix (`userspace/vk-forge-present/export_bridge.blood`):** Live `/proc/<nvp>/fd/5` mailbox dump plus `perf` proved that overwriting an unconsumed `OPAQUE_FD` binary semaphore (`ovr: 1`) deadlocked `cuStreamSynchronize` inside `libcuda.so` (even after testing a separate zero-CB drain submit, which timed out with `rc=124`). Treating an unconsumed `pending_slot` as busy (`frames_skipped_busy`) enforces a strict 1:1 Vulkan-signal to CUDA-wait invariant with max depth `<= 1` and `0` overwrites. Verified with `vkcube --width 1280 --height 720 --c 600` at `FORGE_PRESENT_MAX_FPS=0` (`rc=0`, `200` frames, `0` overwrites, `102` busy skips, `0.525 ms` avg encode) and `SIGKILL` reconnect (`c1: 279`, `c2: 132`, `0` overwrites).
+- **10-bit HDR10 vs 10-bit SDR tagging fix (`userspace/forge-nvenc/config.blood`, `zerocopy.blood`, `main.blood`):** Replaced `is_hdr = out_bd >= 10u32 || hdr_from_init` with `resolve_stream_hdr_mode` (`is_hdr = hdr_from_init && out_bd >= 10u32`) and `validate_zc_profile`, added `FMT_ARGB10` to `validate_hdr_profile`, and added `in_bd`, `out_bd`, `hdr_active`, `color_primaries`, `transfer`, and `matrix_coeffs` to `ZcResult` and `zc_json`. Verified live with `ffprobe`: SDR `--out-bd 10` now outputs `yuv420p10le`, `color_space=bt709`, `color_transfer=bt709`, `color_primaries=bt709`, `hdr_active: false` (never fake PQ/BT.2020).
+- **`POLLHUP` reconnect fix (`userspace/forge-nvenc/zerocopy.blood`):** Added `ipc_poll_fd(cfd, 0)` in the idle wait loop so `forge-nvenc --reconnect` detects killed clients (`SIGTERM`/`SIGKILL`) immediately instead of blocking on `evfd` forever.
+- **Dedicated Copy Engine (`queueFamily 1`) offload (`FORGE_PRESENT_ASYNC_TRANSFER`):** Implemented exclusive non-graphics queue injection (`queueFamily 1` dedicated CE, family `2` async compute fallback), `CONCURRENT` swapchain sharing with automatic `EXCLUSIVE` retry fallback, and transfer-safe zero-access barriers (`stage=12 rc=1`, `stage=13 rc=1` verified live on RTX 5090). **Defaults to `0`** (`=1` opt-in).
+
+### Live CP2077 Capture A/B (`cp2077_ian`, Layer A+B Active)
+
+`3840x2160`, Layer A+B active (CCD0 game, CCD1 capture, NVML OC `+325`/`+2500`), live AV1 `P1`, `aq=off`, `out_bd=10` SDR BT.709, `hdr_active=false`, `0` Xids, `0` ring drops, `0` overwrites:
+
+| Configuration | `n` | MangoHud Median `[min to max]` | 1% / 0.1% Low | p99 ms | GPU / NVENC / Power | Encode & Pipeline Telemetry |
+| --- | ---: | ---: | ---: | ---: | --- | --- |
+| Reference: `final-ccd0-rebar-oc` (no capture) | `3` | `187.12` `[174.88 to 188.19]` | `117.16` / `78.49` | `7.563` | `97%` / `0%` / `488 W`, `3180 MHz` | Non-capturing Layer A+B reference |
+| `final-legacy-gfx-240` (`async_tx=0`, `MAX_FPS=240`) | `3` | `176.99` `[175.99 to 179.10]` | `112.83` / `69.90` | `7.671` | `97%` / `15%` / `482.2 W` | `12,363` encoded, `encode_avg 2.774 ms`, `p2b_p50 10.202 ms`, `e2e_p50 10.440 ms`, `46,232` drained (`0` dropped, `0` overwrites) |
+| `final-async-ce-240` (`async_tx=1`, `MAX_FPS=240`) | `1` | `174.02` (warmup `156.83`; `run-1`/`run-2` stalled at `1%` GPU) | `112.97` / `78.50` | `7.778` | `0` Xids | `12,334` encoded, `encode_avg 2.795 ms`, `p2b_p50 9.947 ms` (`-0.255 ms`), `e2e_p50 10.167 ms` (`-0.273 ms`), `22,252` drained (`0` dropped, `0` overwrites) |
+| `final-async-ce-120` (`async_tx=1`, `MAX_FPS=120`) | `2` | `173.00` `[171.45 to 174.54]` (warmup `162.73`; `run-1` stalled) | `114.16` / `78.86` | `7.816` | `90%` / `10%` / `447.2 W` | `9,187` encoded, `encode_avg 2.803 ms`, `p2b_p50 10.012 ms`, `e2e_p50 10.052 ms`, `26,590` drained (`0` dropped, `0` overwrites) |
+
+**Engineering takeaway:** Option B + `POLLHUP` + Layer A+B cut most of the old `118.6 FPS` penalty down to `-10.1 FPS` (`176.99` vs `187.12`). Dedicated CE offload trimmed `p2b_p50` by `0.25 ms` but was `3.0 FPS` slower and had `3/8` non-launch flakes, so `FORGE_PRESENT_ASYNC_TRANSFER` defaults to `0` (`=1` opt-in).
+
+## Optimization #4: Valve `gamescope 3.16.23.6` DRM-Direct HDR10 Proof and SDR Benchmark
+
+This section is **strictly separate** from the stock-clock driver comparison tables above.
+
+### Installation & Opt-In Wrapper (`tune/forge-run-gamescope-drm.sh`)
+- Installed `/usr/local/bin/gamescope` (`3.16.23.6`, no `cap_sys_nice`, static `wayland-server 1.23.1`, 1-line `wlr_shm.c` clamp to `wl_shm_interface.version` to match Ubuntu 24.04 system `libwayland-client 1.22.0`), `/usr/local/lib/x86_64-linux-gnu/libVkLayer_FROG_gamescope_wsi_x86_64.so`, and `/usr/local/share/vulkan/implicit_layer.d/VkLayer_FROG_gamescope_wsi.x86_64.json`.
+- Default `greetd` Xorg `:0` desktop is untouched. Opt-in `tune/forge-run-gamescope-drm.sh` stops `greetd`, acquires `/dev/dri/card0` (`HDMI-A-1`, `AUS PA32UCDM`) at `3840x2160@240Hz` (`4.17 ms` refresh) with `--hdr-enabled --adaptive-sync --immediate-flips`, scopes `--capture` env vars to the nested child (`-- env ...`), and auto-restores `greetd` on exit (`0` Xids, `0` flip timeouts; note harmless gamescope `3.16.23.6` exit SEGV after primary child shuts down).
+
+### True 10-Bit HDR10 End-to-End Capture Proof (`baseline/runs/final-gamescope-hdr10/nvenc.json`)
+Cyberpunk 2077 (`HDRModes: "HDR10_PQ"`, `ENABLE_HDR_WSI=1 DXVK_HDR=1`; `UserSettings.json` backed up and restored byte-exact afterward) inside Gamescope DRM-direct:
+- **Gamescope WSI:** `format: VK_FORMAT_A2B10G10R10_UNORM_PACK32`, `colorspace: VK_COLOR_SPACE_HDR10_ST2084_EXT`, `flip: true`.
+- **`forge-nvenc`:** `input_fmt: "ABGR10"`, `in_bd: 10`, `out_bd: 10`, `hdr_active: true`, `color_primaries: 9`, `transfer: 16`, `matrix_coeffs: 9`, `480` frames, `0` overwrites, `0` busy skips, `encode_avg_ms: 1.861`, `encode_p50_ms: 1.850`, `encode_p99_ms: 2.347`, `p2b_avg_ms: 2.509`, `p2b_p50_ms: 2.418`, `gpu_copy_enc_avg_ms: 0.000`.
+- **`ffprobe`:** `av1`, `Main`, `3840x2160`, `yuv420p10le`, `color_space=bt2020nc`, `color_transfer=smpte2084`, `color_primaries=bt2020`.
+- **Visual verification:** Decoded frame was the dark CD PROJEKT RED PQ fade-in logo (visually verified, no banding or channel swap).
+
+### Gamescope DRM-Direct vs Xorg `:0` SDR Benchmark (`baseline/runs/final-gamescope-drm-sdr/`)
+`cp2077_ian`, Layer A+B active, Ian's original SDR settings, `n=3`, `0` Xids, `0` flip timeouts:
+
+| Display Path (`n=3`, Layer A+B, SDR) | MangoHud Median `[min to max]` | 1% Low | 0.1% Low | p99 ms | GPU / Power / Clock | Delta vs Xorg `:0` |
+| --- | ---: | ---: | ---: | ---: | --- | --- |
+| Xorg `:0` (default) | `187.12` `[174.88 to 188.19]` | `117.16` | `78.49` | `7.563` | `97%` / `488 W` / `3180 MHz` | baseline |
+| Gamescope DRM-direct (`3840x2160@240Hz`, VRR + immediate flips) | `175.92` `[172.35 to 177.63]` | `113.39` | `83.31` | `8.127` | `96%` / `500.1 W` / `3180 MHz` | `-11.2 FPS` (`-6.0%`), 0.1% `+4.82 FPS`, `+12 W` |
+
+`warmup-0` hit `205.94` avg / `16.03` 1% due to shader warmup/menu transition and is excluded from the `n=3` median.
+
+**Engineering takeaway:** Keep Xorg `:0` as default for maximum raw SDR FPS, and use opt-in `tune/forge-run-gamescope-drm.sh` whenever true 10-bit HDR10, VRR, or tighter 0.1% lows are desired.

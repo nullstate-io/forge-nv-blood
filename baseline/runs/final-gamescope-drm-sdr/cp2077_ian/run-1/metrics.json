@@ -1,0 +1,16 @@
+{
+  "source": "baseline/runs/final-gamescope-drm-sdr/cp2077_ian/run-1/Cyberpunk2077_2027-01-01_08-04-54.csv",
+  "frames": 8875,
+  "duration_s": 49.964,
+  "avg_fps": 177.63,
+  "low_1pct_fps": 113.88,
+  "low_01pct_fps": 89.29,
+  "frametime_ms": {
+    "min": 0.738,
+    "median": 5.716,
+    "mean": 5.63,
+    "p99": 8.127,
+    "p999": 9.909,
+    "max": 13.677
+  }
+}

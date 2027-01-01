@@ -26,6 +26,8 @@ static _Alignas(16) uint8_t g_forge_present_state[FORGE_PRESENT_STATE_BYTES];
 static uint32_t g_capture_enabled = 0u;
 static uint32_t g_min_width = 0u;
 static uint32_t g_target_fps = 0u;
+static uint32_t g_async_transfer = 1u;
+static uint32_t g_transfer_family_override = 0xFFFFFFFFu;
 static char g_sock_path[108];
 
 typedef struct {
@@ -67,6 +69,17 @@ static void forge_present_ctor(void) {
     g_min_width = (mw && mw[0] != '\0') ? (uint32_t)strtoul(mw, NULL, 10) : 0u;
     const char *mf = getenv("FORGE_PRESENT_MAX_FPS");
     g_target_fps = (mf && mf[0] != '\0') ? (uint32_t)strtoul(mf, NULL, 10) : 0u;
+    const char *at = getenv("FORGE_PRESENT_ASYNC_TRANSFER");
+    g_async_transfer = (at && at[0] == '1' && at[1] == '\0') ? 1u : 0u;
+    const char *tf = getenv("FORGE_PRESENT_TRANSFER_FAMILY");
+    if (tf && tf[0] != '\0') {
+        char *end = NULL;
+        unsigned long v = strtoul(tf, &end, 10);
+        g_transfer_family_override = (end && end != tf && *end == '\0' && v < 0xFFFFFFFFul)
+            ? (uint32_t)v : 0xFFFFFFFFu;
+    } else {
+        g_transfer_family_override = 0xFFFFFFFFu;
+    }
     const char *sp = getenv("FORGE_PRESENT_SOCK");
     const char *use = (sp && sp[0] != '\0') ? sp : FORGE_DEFAULT_SOCK;
     memset(g_sock_path, 0, sizeof(g_sock_path));
@@ -93,6 +106,18 @@ uint32_t forge_present_target_fps(void) {
 
 void forge_present_set_target_fps(uint32_t fps) {
     g_target_fps = fps;
+}
+
+uint32_t forge_present_async_transfer_enabled(void) {
+    return g_async_transfer;
+}
+
+void forge_present_set_async_transfer_enabled(uint32_t on) {
+    g_async_transfer = on ? 1u : 0u;
+}
+
+uint32_t forge_present_transfer_family_override(void) {
+    return g_transfer_family_override;
 }
 
 uint64_t forge_present_anchor_base(void) {

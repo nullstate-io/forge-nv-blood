@@ -47,10 +47,11 @@ pub fn zc_json(r: ZcResult) -> str {
     let ok = if r.ok { "true" } else { "false" }
     let saq = if r.spatial_aq { "true" } else { "false" }
     let taq = if r.temporal_aq { "true" } else { "false" }
+    let hdr = if r.hdr_active { "true" } else { "false" }
     if r.ok {
-        "{\"ok\":$ok,\"mode\":\"${r.mode}\",\"protocol_version\":${r.protocol_version},\"codec\":\"${r.codec}\",\"input_fmt\":\"${r.input_fmt}\",\"out_bit_depth\":${r.out_bit_depth},\"preset\":\"P${r.preset}\",\"multipass\":\"${r.multipass}\",\"spatial_aq\":$saq,\"temporal_aq\":$taq,\"width\":${r.width},\"height\":${r.height},\"fps\":${r.fps},\"bitrate_mbps\":${r.bitrate_mbps},\"frames\":${r.frames},\"total_bytes\":${r.total_bytes},\"frames_published\":${r.frames_published},\"frames_overwritten\":${r.frames_overwritten},\"frames_skipped_pace\":${r.frames_skipped_pace},\"frames_skipped_busy\":${r.frames_skipped_busy},\"stream_frames_written\":${r.stream_frames_written},\"stream_frames_dropped\":${r.stream_frames_dropped},\"idr_forced_count\":${r.idr_forced_count},\"encode_avg_ms\":${fmt_ms(r.enc_stats.avg_ms)},\"encode_p50_ms\":${fmt_ms(r.enc_stats.p50_ms)},\"encode_p99_ms\":${fmt_ms(r.enc_stats.p99_ms)},\"encode_max_ms\":${fmt_ms(r.enc_stats.max_ms)},\"p2b_avg_ms\":${fmt_ms(r.p2b_stats.avg_ms)},\"p2b_p50_ms\":${fmt_ms(r.p2b_stats.p50_ms)},\"p2b_p99_ms\":${fmt_ms(r.p2b_stats.p99_ms)},\"p2b_max_ms\":${fmt_ms(r.p2b_stats.max_ms)},\"gpu_copy_enc_avg_ms\":${fmt_ms(r.gpu_stats.avg_ms)},\"gpu_copy_enc_p99_ms\":${fmt_ms(r.gpu_stats.p99_ms)},\"out\":\"${json_esc(r.out_path)}\",\"stream_shm\":\"${json_esc(r.stream_shm)}\"}"
+        "{\"ok\":$ok,\"mode\":\"${r.mode}\",\"protocol_version\":${r.protocol_version},\"codec\":\"${r.codec}\",\"input_fmt\":\"${r.input_fmt}\",\"in_bd\":${r.in_bit_depth},\"out_bd\":${r.out_bit_depth},\"out_bit_depth\":${r.out_bit_depth},\"hdr_active\":$hdr,\"color_primaries\":${r.color_primaries},\"transfer\":${r.transfer_char},\"matrix_coeffs\":${r.matrix_coeffs},\"preset\":\"P${r.preset}\",\"multipass\":\"${r.multipass}\",\"spatial_aq\":$saq,\"temporal_aq\":$taq,\"width\":${r.width},\"height\":${r.height},\"fps\":${r.fps},\"bitrate_mbps\":${r.bitrate_mbps},\"frames\":${r.frames},\"total_bytes\":${r.total_bytes},\"frames_published\":${r.frames_published},\"frames_overwritten\":${r.frames_overwritten},\"frames_skipped_pace\":${r.frames_skipped_pace},\"frames_skipped_busy\":${r.frames_skipped_busy},\"stream_frames_written\":${r.stream_frames_written},\"stream_frames_dropped\":${r.stream_frames_dropped},\"idr_forced_count\":${r.idr_forced_count},\"encode_avg_ms\":${fmt_ms(r.enc_stats.avg_ms)},\"encode_p50_ms\":${fmt_ms(r.enc_stats.p50_ms)},\"encode_p99_ms\":${fmt_ms(r.enc_stats.p99_ms)},\"encode_max_ms\":${fmt_ms(r.enc_stats.max_ms)},\"p2b_avg_ms\":${fmt_ms(r.p2b_stats.avg_ms)},\"p2b_p50_ms\":${fmt_ms(r.p2b_stats.p50_ms)},\"p2b_p99_ms\":${fmt_ms(r.p2b_stats.p99_ms)},\"p2b_max_ms\":${fmt_ms(r.p2b_stats.max_ms)},\"gpu_copy_enc_avg_ms\":${fmt_ms(r.gpu_stats.avg_ms)},\"gpu_copy_enc_p99_ms\":${fmt_ms(r.gpu_stats.p99_ms)},\"out\":\"${json_esc(r.out_path)}\",\"stream_shm\":\"${json_esc(r.stream_shm)}\"}"
     } else {
-        "{\"ok\":$ok,\"mode\":\"${r.mode}\",\"protocol_version\":${r.protocol_version},\"codec\":\"${r.codec}\",\"input_fmt\":\"${r.input_fmt}\",\"out_bit_depth\":${r.out_bit_depth},\"preset\":\"P${r.preset}\",\"err_op\":\"${json_esc(r.err_op)}\",\"err_code\":${r.err_code}}"
+        "{\"ok\":$ok,\"mode\":\"${r.mode}\",\"protocol_version\":${r.protocol_version},\"codec\":\"${r.codec}\",\"input_fmt\":\"${r.input_fmt}\",\"in_bd\":${r.in_bit_depth},\"out_bd\":${r.out_bit_depth},\"out_bit_depth\":${r.out_bit_depth},\"hdr_active\":$hdr,\"color_primaries\":${r.color_primaries},\"transfer\":${r.transfer_char},\"matrix_coeffs\":${r.matrix_coeffs},\"preset\":\"P${r.preset}\",\"err_op\":\"${json_esc(r.err_op)}\",\"err_code\":${r.err_code}}"
     }
 }
 
@@ -180,7 +181,7 @@ priv fn run_cli(args: [str]) -> u8 needs { NvEncDyn, std.sys.Stdio } {
 
     if mode == "zc-bench" {
         let eff_out_bd = if out_bd >= 8u32 { out_bd } else { 10u32 }
-        let is_hdr = eff_out_bd >= 10u32
+        let is_hdr = is_10bit_nvenc_fmt(buf_fmt) && eff_out_bd >= 10u32
         let prof = build_zc_profile(codec, preset, width, height, fps, bitrate_mbps, mp, buf_fmt, eff_out_bd, spatial_aq, temporal_aq, is_hdr)
         let r = zerocopy_bench_profile(prof, in_bd, frames, move out_path)
         let j = zc_json(r)

@@ -1,0 +1,16 @@
+{
+  "source": "baseline/runs/final-async-ce-240/cp2077_ian/warmup-0/Cyberpunk2077_2027-01-01_07-39-18.csv",
+  "frames": 7827,
+  "duration_s": 49.906,
+  "avg_fps": 156.83,
+  "low_1pct_fps": 104.82,
+  "low_01pct_fps": 62.77,
+  "frametime_ms": {
+    "min": 0.639,
+    "median": 6.339,
+    "mean": 6.376,
+    "p99": 8.403,
+    "p999": 11.569,
+    "max": 22.028
+  }
+}

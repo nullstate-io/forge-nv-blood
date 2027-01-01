@@ -46,8 +46,20 @@ pub const MAX_SC_IMAGES: u64 = 8u64
 priv const PEER_CHECK_INTERVAL: u32 = 30u32
 
 // ── Vulkan 1.3/1.4 constants for zero-copy export ───────────────────────────────
+pub const VK_QUEUE_GRAPHICS_BIT: u32 = 1u32
+pub const VK_QUEUE_COMPUTE_BIT: u32 = 2u32
+pub const VK_QUEUE_TRANSFER_BIT: u32 = 4u32
+pub const VK_QUEUE_SPARSE_BINDING_BIT: u32 = 8u32
+pub const VK_SHARING_MODE_EXCLUSIVE: i32 = 0i32
+pub const VK_SHARING_MODE_CONCURRENT: i32 = 1i32
+pub const FORGE_QFI_NONE: u32 = 0xFFFF_FFFFu32
+pub const FORGE_STATE_SLAB_BYTES: u64 = 32768u64
+
 priv const VK_TIMEOUT: i32 = 2i32
+priv const VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO: i32 = 2i32
 priv const VK_STRUCTURE_TYPE_SUBMIT_INFO: i32 = 4i32
+priv const ICD_LOADER_MAGIC: u64 = 0x0000_0000_01CD_C0DEu64
+priv const FLOAT_HALF_BITS: u32 = 0x3F00_0000u32
 priv const VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO: i32 = 5i32
 priv const VK_STRUCTURE_TYPE_FENCE_CREATE_INFO: i32 = 8i32
 priv const VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO: i32 = 9i32
@@ -88,9 +100,9 @@ priv const VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL: i32 = 7i32
 priv const VK_IMAGE_LAYOUT_PRESENT_SRC_KHR: i32 = 1000001002i32
 
 // ── .bss layout inside 32 KiB state_anchor slab ─────────────────────────────────
-priv const OFF_CAP_DEV: u64 = 0x2800u64
-priv const CAP_DEV_CAP: u64 = 4u64
-priv const CAP_DEV_STRIDE: u64 = 320u64
+pub const OFF_CAP_DEV: u64 = 0x2800u64
+pub const CAP_DEV_CAP: u64 = 4u64
+pub const CAP_DEV_STRIDE: u64 = 368u64
 // offsets inside CAP_DEV slot:
 priv const CD_KEY: u64 = 0u64
 priv const CD_PHYS: u64 = 8u64
@@ -124,10 +136,14 @@ priv const CD_DESTROY_FENCE: u64 = 224u64
 priv const CD_WAIT_FENCES: u64 = 232u64
 priv const CD_RESET_FENCES: u64 = 240u64
 priv const CD_DEV_WAIT_IDLE: u64 = 248u64
+priv const CD_TX_QFI: u64 = 256u64      // u32 (FORGE_QFI_NONE if disabled/unavailable)
+priv const CD_TX_QIDX: u64 = 260u64     // u32
+priv const CD_TX_QUEUE: u64 = 264u64    // u64 (exclusive VkQueue owned only by our layer)
+priv const CD_GFX_QFI: u64 = 272u64     // u32 (app's graphics/present queue family)
 
-priv const OFF_CAP_SC: u64 = 0x3000u64
-priv const CAP_SC_CAP: u64 = 4u64
-priv const CAP_SC_STRIDE: u64 = 368u64
+pub const OFF_CAP_SC: u64 = 0x3000u64
+pub const CAP_SC_CAP: u64 = 4u64
+pub const CAP_SC_STRIDE: u64 = 384u64
 // offsets inside CAP_SC slot:
 priv const CS_HANDLE: u64 = 0u64
 priv const CS_DEV: u64 = 8u64
@@ -165,6 +181,7 @@ priv const CS_SKIPPED_BUSY: u64 = 336u64
 priv const CS_OVERWRITTEN: u64 = 344u64
 priv const CS_EXP_SEM_DIRTY_MASK: u64 = 352u64    // u32 bitmask: slot exp_sem still signaled from overwritten publish
 priv const CS_FENCE_UNSIGNALED_MASK: u64 = 356u64 // u32 bitmask: slot fence reset before a failed vkQueueSubmit
+priv const CS_USE_TX_QUEUE: u64 = 360u64          // u32: 1 if swapchain uses tx_queue with CONCURRENT, 0 if legacy graphics_queue
 priv const MAX_STORED_SC_IMGS: u64 = 6u64
 priv const MAX_PRESENT_WAITS: u32 = 32u32
 
@@ -174,6 +191,9 @@ priv extern service CapIpc {
     fn min_width() -> u32 = "forge_present_min_width"
     fn target_fps() -> u32 = "forge_present_target_fps"
     fn set_target_fps(fps: u32) = "forge_present_set_target_fps"
+    fn async_transfer_enabled() -> u32 = "forge_present_async_transfer_enabled"
+    fn set_async_transfer_enabled(on: u32) = "forge_present_set_async_transfer_enabled"
+    fn transfer_family_override() -> u32 = "forge_present_transfer_family_override"
     fn ipc_connect() -> i32 = "forge_present_ipc_connect"
     fn ipc_send_init(fd: i32, @ptr hdr: [u8], len: u64, @ptr fds: [i32], nfds: i32) -> i32 = "forge_present_ipc_send_init"
     fn ipc_wait_ready(fd: i32) -> i32 = "forge_present_ipc_wait_ready"
@@ -200,6 +220,8 @@ priv extern service CapIpc {
 
 priv extern service VkCap {
     @indirect fn enum_dev_ext(fp: u64, pd: u64, layer: u64, p_cnt: u64, p_props: u64) -> i32
+    @indirect fn get_pd_qfp(fp: u64, pd: u64, p_cnt: u64, p_props: u64)
+    @indirect fn get_dev_queue(fp: u64, dev: u64, qfi: u32, qidx: u32, p_queue: u64)
     @indirect fn get_pd_mem(fp: u64, pd: u64, p_props: u64)
     @indirect fn get_pd_scaps(fp: u64, pd: u64, surface: u64, p_caps: u64) -> i32
     @indirect fn get_sc_imgs(fp: u64, dev: u64, sc: u64, p_cnt: u64, p_imgs: u64) -> i32
@@ -389,6 +411,132 @@ pub fn mailbox_slot_fence_reusable(fence_signaled_mask: u32, unsignaled_failed_m
     ((fence_signaled_mask | unsignaled_failed_mask) & bit) != 0u32
 }
 
+/// Select an exclusive async transfer queue `(tx_qfi, tx_qidx)` without sharing a queue index
+/// with the application. Returns `(FORGE_QFI_NONE, 0u32)` when none is available.
+/// First pass: dedicated TRANSFER without GRAPHICS or COMPUTE (e.g., Blackwell Copy Engine).
+/// Second pass: TRANSFER without GRAPHICS (e.g., Async Compute fallback).
+/// Respects `family_override` when != `0xFFFFFFFFu32`. Never picks a family where `app_req >= count`.
+pub fn select_async_transfer_family(
+    qfp_flags: [u32],
+    qfp_counts: [u32],
+    app_req_counts: [u32],
+    family_override: u32,
+) -> (u32, u32) {
+    let n_flags: u64 = qfp_flags.len()
+    let n_cnts: u64 = qfp_counts.len()
+    let n: u64 = if n_flags < n_cnts { n_flags } else { n_cnts }
+    let n_req: u64 = app_req_counts.len()
+    if n == 0u64 {
+        return (FORGE_QFI_NONE, 0u32)
+    }
+    if family_override != FORGE_QFI_NONE {
+        let f: u64 = family_override.to_u64()
+        if f < n {
+            let cnt: u32 = qfp_counts[f]
+            let req: u32 = if f < n_req { app_req_counts[f] } else { 0u32 }
+            let fl: u32 = qfp_flags[f]
+            let has_tx: bool = (fl & (VK_QUEUE_TRANSFER_BIT | VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT)) != 0u32
+            if has_tx && cnt > 0u32 && req < cnt {
+                return (family_override, req)
+            }
+        }
+        return (FORGE_QFI_NONE, 0u32)
+    }
+    // First pass: dedicated TRANSFER-only (no GRAPHICS, no COMPUTE)
+    let f: u64 = 0u64
+    while f < n {
+        let fl: u32 = qfp_flags[f]
+        let cnt: u32 = qfp_counts[f]
+        let req: u32 = if f < n_req { app_req_counts[f] } else { 0u32 }
+        let is_dedicated_tx: bool = (fl & VK_QUEUE_TRANSFER_BIT) != 0u32
+            && (fl & (VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT)) == 0u32
+        if is_dedicated_tx && cnt > 0u32 && req < cnt {
+            return (f.to_u32(), req)
+        }
+        f = f + 1u64
+    }
+    // Second pass: non-GRAPHICS TRANSFER (e.g., Async Compute family)
+    f = 0u64
+    while f < n {
+        let fl: u32 = qfp_flags[f]
+        let cnt: u32 = qfp_counts[f]
+        let req: u32 = if f < n_req { app_req_counts[f] } else { 0u32 }
+        let is_async_tx: bool = (fl & VK_QUEUE_TRANSFER_BIT) != 0u32
+            && (fl & VK_QUEUE_GRAPHICS_BIT) == 0u32
+        if is_async_tx && cnt > 0u32 && req < cnt {
+            return (f.to_u32(), req)
+        }
+        f = f + 1u64
+    }
+    (FORGE_QFI_NONE, 0u32)
+}
+
+priv fn qfi_list_append_unique(mut out_qfis: [u32; 8], count: u32, qfi: u32) -> (u32, bool) {
+    if qfi == FORGE_QFI_NONE {
+        return (count, true)
+    }
+    let i: u32 = 0u32
+    while i < count {
+        if out_qfis[i.to_u64()] == qfi {
+            return (count, true)
+        }
+        i = i + 1u32
+    }
+    if count >= 8u32 {
+        return (count, false)
+    }
+    out_qfis[count.to_u64()] = qfi
+    (count + 1u32, true)
+}
+
+/// Build deduplicated queue family index list for `VK_SHARING_MODE_CONCURRENT`.
+/// Returns count (>= 2) on success, or `0u32` if invalid / same family / overflow (> 8).
+pub fn build_concurrent_qfis(
+    orig_mode: i32,
+    orig_qfis: [u32],
+    gfx_qfi: u32,
+    tx_qfi: u32,
+    mut out_qfis: [u32; 8],
+) -> u32 {
+    if gfx_qfi == FORGE_QFI_NONE || tx_qfi == FORGE_QFI_NONE {
+        return 0u32
+    }
+    if orig_mode == VK_SHARING_MODE_EXCLUSIVE {
+        if gfx_qfi == tx_qfi {
+            return 0u32
+        }
+        out_qfis[0u64] = gfx_qfi
+        out_qfis[1u64] = tx_qfi
+        return 2u32
+    }
+    if orig_mode != VK_SHARING_MODE_CONCURRENT {
+        return 0u32
+    }
+    let cnt: u32 = 0u32
+    let n: u64 = orig_qfis.len()
+    let i: u64 = 0u64
+    while i < n {
+        let q: u32 = orig_qfis[i]
+        if q != FORGE_QFI_NONE {
+            let (next_cnt, ok) = qfi_list_append_unique(mut out_qfis, cnt, q)
+            if !ok {
+                return 0u32
+            }
+            cnt = next_cnt
+        }
+        i = i + 1u64
+    }
+    let (cnt2, ok2) = qfi_list_append_unique(mut out_qfis, cnt, gfx_qfi)
+    if !ok2 {
+        return 0u32
+    }
+    let (cnt3, ok3) = qfi_list_append_unique(mut out_qfis, cnt2, tx_qfi)
+    if !ok3 || cnt3 < 2u32 {
+        return 0u32
+    }
+    cnt3
+}
+
 
 
 priv fn zero_bytes(addr: u64, n: u64) needs { std.Unsafe } {
@@ -530,23 +678,197 @@ pub fn cap_augment_device_exts(
     dci_ptr
 }
 
+/// Augment `VkDeviceCreateInfo.pQueueCreateInfos` with one exclusive async transfer queue.
+/// Composes cleanly after `cap_augment_device_exts` on the same caller-owned `dci_copy`.
+/// Stack buffers `dci_copy`, `qci_copy`, and `prio_copy` must outlive `vkCreateDevice`.
+/// Returns `(fwd_ci, gfx_qfi, tx_qfi, tx_qidx)`. Falls back cleanly with `tx_qfi == FORGE_QFI_NONE`.
+pub fn cap_augment_device_queues(
+    next_gipa: u64,
+    physical_device: u64,
+    src_ci: u64,
+    mut dci_copy: [u8; 72],
+    mut qci_copy: [u8; 640],
+    mut prio_copy: [u32; 64],
+) -> (u64, u32, u32, u32) needs { std.Unsafe, Anchor, VkDispatch, VkCap, CapIpc } {
+    if !cap_enabled() || src_ci == 0u64 {
+        return (src_ci, 0u32, FORGE_QFI_NONE, 0u32)
+    }
+    let orig_qci_cnt: u32 = rd_u32(src_ci + 20u64)
+    let orig_pqci: u64 = rd_u64(src_ci + 24u64)
+    let gfx_qfi: u32 = if orig_qci_cnt > 0u32 && orig_pqci != 0u64 {
+        rd_u32(orig_pqci + 20u64)
+    } else {
+        0u32
+    }
+    Anchor.lock()
+    let inst_h: u64 = rd_u64(Anchor.base() + OFF_CAP_INST)
+    Anchor.unlock()
+    let fn_qfp: u64 = VkDispatch.get_proc_addr(next_gipa, inst_h, c"vkGetPhysicalDeviceQueueFamilyProperties".as_ptr())
+    if fn_qfp == 0u64 || physical_device == 0u64 {
+        return (src_ci, gfx_qfi, FORGE_QFI_NONE, 0u32)
+    }
+    let raw_cnt: [u32; 1] = [0u32]
+    VkCap.get_pd_qfp(fn_qfp, physical_device, CapIpc.ptr_u32(mut raw_cnt), 0u64)
+    if raw_cnt[0] == 0u32 {
+        return (src_ci, gfx_qfi, FORGE_QFI_NONE, 0u32)
+    }
+    let qfp_cnt: [u32; 1] = [if raw_cnt[0] > 16u32 { 16u32 } else { raw_cnt[0] }]
+    let qfp_buf: [u8; 384] = [0u8; 384]
+    VkCap.get_pd_qfp(fn_qfp, physical_device, CapIpc.ptr_u32(mut qfp_cnt), CapIpc.ptr_u8(mut qfp_buf))
+    let qfp_ptr: u64 = CapIpc.ptr_u8(mut qfp_buf)
+    let qfp_flags: [u32; 16] = [0u32; 16]
+    let qfp_counts: [u32; 16] = [0u32; 16]
+    let fi: u32 = 0u32
+    while fi < qfp_cnt[0] && fi < 16u32 {
+        let base_off: u64 = fi.to_u64() * 24u64
+        qfp_flags[fi.to_u64()] = rd_u32(qfp_ptr + base_off + 0u64)
+        qfp_counts[fi.to_u64()] = rd_u32(qfp_ptr + base_off + 4u64)
+        fi = fi + 1u32
+    }
+
+    // Identify app's primary graphics queue family from requested queueCreateInfos.
+    if orig_qci_cnt > 0u32 && orig_pqci != 0u64 {
+        let j: u32 = 0u32
+        while j < orig_qci_cnt {
+            let qf: u32 = rd_u32(orig_pqci + j.to_u64() * 40u64 + 20u64)
+            if qf < qfp_cnt[0] && qf < 16u32 && (qfp_flags[qf.to_u64()] & VK_QUEUE_GRAPHICS_BIT) != 0u32 {
+                gfx_qfi = qf
+                break ()
+            }
+            j = j + 1u32
+        }
+    }
+
+    if CapIpc.async_transfer_enabled() == 0u32 || orig_qci_cnt == 0u32 || orig_pqci == 0u64 || orig_qci_cnt > 15u32 {
+        return (src_ci, gfx_qfi, FORGE_QFI_NONE, 0u32)
+    }
+
+    let app_req_counts: [u32; 16] = [0u32; 16]
+    let has_flagged: [bool; 16] = [false; 16]
+    let dup_entry: [bool; 16] = [false; 16]
+    let found_entry: [u32; 16] = [FORGE_QFI_NONE; 16]
+    let j: u32 = 0u32
+    while j < orig_qci_cnt {
+        let qci_a: u64 = orig_pqci + j.to_u64() * 40u64
+        let q_flags: u32 = rd_u32(qci_a + 16u64)
+        let qf: u32 = rd_u32(qci_a + 20u64)
+        let q_cnt: u32 = rd_u32(qci_a + 24u64)
+        if qf < 16u32 {
+            let qf_u: u64 = qf.to_u64()
+            if found_entry[qf_u] != FORGE_QFI_NONE {
+                dup_entry[qf_u] = true
+            }
+            found_entry[qf_u] = j
+            app_req_counts[qf_u] = app_req_counts[qf_u] + q_cnt
+            if q_flags != 0u32 {
+                has_flagged[qf_u] = true
+            }
+        }
+        j = j + 1u32
+    }
+    // Skip any family whose existing VkDeviceQueueCreateInfo has non-zero flags (e.g., protected)
+    // or duplicate entries so vkGetDeviceQueue(dev, tx_qfi, tx_qidx) stays unambiguous.
+    fi = 0u32
+    while fi < qfp_cnt[0] && fi < 16u32 {
+        let fu: u64 = fi.to_u64()
+        if has_flagged[fu] || dup_entry[fu] {
+            app_req_counts[fu] = qfp_counts[fu]
+        }
+        fi = fi + 1u32
+    }
+
+    let (cand_qfi, cand_qidx) = select_async_transfer_family(
+        qfp_flags,
+        qfp_counts,
+        app_req_counts,
+        CapIpc.transfer_family_override(),
+    )
+    if cand_qfi == FORGE_QFI_NONE || cand_qfi >= 16u32 || cand_qfi == gfx_qfi {
+        return (src_ci, gfx_qfi, FORGE_QFI_NONE, 0u32)
+    }
+
+    let existing_j: u32 = found_entry[cand_qfi.to_u64()]
+    let qci_ptr: u64 = CapIpc.ptr_u8(mut qci_copy)
+    let prio_ptr: u64 = CapIpc.ptr_u32(mut prio_copy)
+    let copy_bytes: u64 = orig_qci_cnt.to_u64() * 40u64
+    let new_qci_cnt: u32 = orig_qci_cnt
+
+    if existing_j == FORGE_QFI_NONE {
+        // App did not request cand_qfi: copy existing entries and append 1 new queue entry.
+        let bi: u64 = 0u64
+        while bi < copy_bytes {
+            qci_copy[bi] = rd_u8(orig_pqci + bi)
+            bi = bi + 1u64
+        }
+        prio_copy[0u64] = FLOAT_HALF_BITS
+        let new_off: u64 = copy_bytes
+        zero_bytes(qci_ptr + new_off, 40u64)
+        wr_i32(qci_ptr + new_off + 0u64, VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO)
+        wr_u64(qci_ptr + new_off + 8u64, 0u64)
+        wr_u32(qci_ptr + new_off + 16u64, 0u32)
+        wr_u32(qci_ptr + new_off + 20u64, cand_qfi)
+        wr_u32(qci_ptr + new_off + 24u64, 1u32)
+        wr_u64(qci_ptr + new_off + 32u64, prio_ptr)
+        new_qci_cnt = orig_qci_cnt + 1u32
+    } else {
+        // App already requested cand_qfi with app_cnt < family.queueCount: extend its priority array.
+        let orig_entry_a: u64 = orig_pqci + existing_j.to_u64() * 40u64
+        let app_cnt: u32 = rd_u32(orig_entry_a + 24u64)
+        let orig_prio_p: u64 = rd_u64(orig_entry_a + 32u64)
+        if app_cnt != cand_qidx || app_cnt.to_u64() + 1u64 > 64u64 || (app_cnt > 0u32 && orig_prio_p == 0u64) {
+            return (src_ci, gfx_qfi, FORGE_QFI_NONE, 0u32)
+        }
+        let bi: u64 = 0u64
+        while bi < copy_bytes {
+            qci_copy[bi] = rd_u8(orig_pqci + bi)
+            bi = bi + 1u64
+        }
+        let pi: u64 = 0u64
+        while pi < app_cnt.to_u64() {
+            prio_copy[pi] = rd_u32(orig_prio_p + pi * 4u64)
+            pi = pi + 1u64
+        }
+        prio_copy[app_cnt.to_u64()] = FLOAT_HALF_BITS
+        let patch_a: u64 = qci_ptr + existing_j.to_u64() * 40u64
+        wr_u32(patch_a + 24u64, app_cnt + 1u32)
+        wr_u64(patch_a + 32u64, prio_ptr)
+    }
+
+    let dci_ptr: u64 = CapIpc.ptr_u8(mut dci_copy)
+    if src_ci != dci_ptr {
+        let di: u64 = 0u64
+        while di < 72u64 {
+            dci_copy[di] = rd_u8(src_ci + di)
+            di = di + 1u64
+        }
+    }
+    wr_u32(dci_ptr + 20u64, new_qci_cnt)
+    wr_u64(dci_ptr + 24u64, qci_ptr)
+    (dci_ptr, gfx_qfi, cand_qfi, cand_qidx)
+}
+
 pub fn cap_record_device(
     next_gipa: u64,
     next_gdpa: u64,
     physical_device: u64,
     device: u64,
     p_create_info: u64,
-) needs { std.Unsafe, Anchor, VkDispatch, CapIpc } {
+    gfx_qfi: u32,
+    tx_qfi: u32,
+    tx_qidx: u32,
+) needs { std.Unsafe, Anchor, VkDispatch, VkCap, CapIpc } {
     if !cap_enabled() || device == 0u64 {
         return ()
     }
     let key: u64 = dispatch_key_of(device)
-    let qfi: u32 = 0u32
-    if p_create_info != 0u64 {
+    let resolved_gfx_qfi: u32 = gfx_qfi
+    if resolved_gfx_qfi == FORGE_QFI_NONE && p_create_info != 0u64 {
         let qcc: u32 = rd_u32(p_create_info + 20u64)
         let pqci: u64 = rd_u64(p_create_info + 24u64)
         if qcc > 0u32 && pqci != 0u64 {
-            qfi = rd_u32(pqci + 16u64)
+            resolved_gfx_qfi = rd_u32(pqci + 20u64)
+        } else {
+            resolved_gfx_qfi = 0u32
         }
     }
     Anchor.lock()
@@ -554,6 +876,7 @@ pub fn cap_record_device(
     Anchor.unlock()
     let f_pd_mem = VkDispatch.get_proc_addr(next_gipa, inst_h, c"vkGetPhysicalDeviceMemoryProperties".as_ptr())
     let f_pd_sc = VkDispatch.get_proc_addr(next_gipa, inst_h, c"vkGetPhysicalDeviceSurfaceCapabilitiesKHR".as_ptr())
+    let f_get_q = VkDispatch.get_proc_addr(next_gdpa, device, c"vkGetDeviceQueue".as_ptr())
     let f_sc_imgs = VkDispatch.get_proc_addr(next_gdpa, device, c"vkGetSwapchainImagesKHR".as_ptr())
     let f_c_img = VkDispatch.get_proc_addr(next_gdpa, device, c"vkCreateImage".as_ptr())
     let f_d_img = VkDispatch.get_proc_addr(next_gdpa, device, c"vkDestroyImage".as_ptr())
@@ -581,12 +904,30 @@ pub fn cap_record_device(
     let f_rf = VkDispatch.get_proc_addr(next_gdpa, device, c"vkResetFences".as_ptr())
     let f_dwi = VkDispatch.get_proc_addr(next_gdpa, device, c"vkDeviceWaitIdle".as_ptr())
 
+    let tx_queue: u64 = 0u64
+    let stored_tx_qfi: u32 = FORGE_QFI_NONE
+    let stored_tx_qidx: u32 = 0u32
+    if tx_qfi != FORGE_QFI_NONE && f_get_q != 0u64 {
+        let q_out: [u64; 1] = [0u64]
+        VkCap.get_dev_queue(f_get_q, device, tx_qfi, tx_qidx, CapIpc.ptr_u64(mut q_out))
+        tx_queue = q_out[0]
+        if tx_queue != 0u64 {
+            let dev_disp: u64 = rd_u64(device)
+            if rd_u64(tx_queue) == ICD_LOADER_MAGIC && dev_disp != ICD_LOADER_MAGIC {
+                wr_u64(tx_queue, dev_disp)
+            }
+            stored_tx_qfi = tx_qfi
+            stored_tx_qidx = tx_qidx
+            CapIpc.dbg(12i32, tx_qfi.to_i32())
+        }
+    }
+
     Anchor.lock()
     let s: u64 = cap_dev_alloc(Anchor.base(), key)
     if s != 0u64 {
         wr_u64(s + CD_PHYS, physical_device)
         wr_u64(s + CD_GIPA, next_gipa)
-        wr_u32(s + CD_QFI, qfi)
+        wr_u32(s + CD_QFI, resolved_gfx_qfi)
         wr_u64(s + CD_GET_PD_MEM, f_pd_mem)
         wr_u64(s + CD_GET_PD_SCAPS, f_pd_sc)
         wr_u64(s + CD_GET_SC_IMGS, f_sc_imgs)
@@ -615,26 +956,45 @@ pub fn cap_record_device(
         wr_u64(s + CD_WAIT_FENCES, f_wf)
         wr_u64(s + CD_RESET_FENCES, f_rf)
         wr_u64(s + CD_DEV_WAIT_IDLE, f_dwi)
+        wr_u32(s + CD_TX_QFI, stored_tx_qfi)
+        wr_u32(s + CD_TX_QIDX, stored_tx_qidx)
+        wr_u64(s + CD_TX_QUEUE, tx_queue)
+        wr_u32(s + CD_GFX_QFI, resolved_gfx_qfi)
     }
     Anchor.unlock()
 }
 
-pub fn cap_prepare_swapchain_ci(device: u64, p_ci: u64, mut ci_copy: [u8; 104]) -> u64 needs { std.Unsafe, Anchor, VkCap, CapIpc } {
+/// Prepare `VkSwapchainCreateInfoKHR` for capture: adds `TRANSFER_SRC_BIT` when supported,
+/// and switches sharing mode to `VK_SHARING_MODE_CONCURRENT` across `{gfx_qfi, tx_qfi}` when
+/// an exclusive async transfer queue is active on a different queue family.
+/// Returns `(fwd_ci_ptr, used_concurrent)`. Caller's `ci_copy` and `qfi_copy` must outlive `vkCreateSwapchainKHR`.
+pub fn cap_prepare_swapchain_ci(
+    device: u64,
+    p_ci: u64,
+    mut ci_copy: [u8; 104],
+    mut qfi_copy: [u32; 8],
+) -> (u64, bool) needs { std.Unsafe, Anchor, VkCap, CapIpc } {
     if !cap_enabled() || p_ci == 0u64 {
-        return p_ci
+        return (p_ci, false)
     }
     let key: u64 = dispatch_key_of(device)
     let phys: u64 = 0u64
     let f_scaps: u64 = 0u64
+    let gfx_qfi: u32 = 0u32
+    let tx_qfi: u32 = FORGE_QFI_NONE
+    let tx_queue: u64 = 0u64
     Anchor.lock()
     let ds: u64 = cap_dev_slot(Anchor.base(), key)
     if ds != 0u64 {
         phys = rd_u64(ds + CD_PHYS)
         f_scaps = rd_u64(ds + CD_GET_PD_SCAPS)
+        gfx_qfi = rd_u32(ds + CD_GFX_QFI)
+        tx_qfi = rd_u32(ds + CD_TX_QFI)
+        tx_queue = rd_u64(ds + CD_TX_QUEUE)
     }
     Anchor.unlock()
     if phys == 0u64 {
-        return p_ci
+        return (p_ci, false)
     }
     let i: u64 = 0u64
     while i < 104u64 {
@@ -650,12 +1010,39 @@ pub fn cap_prepare_swapchain_ci(device: u64, p_ci: u64, mut ci_copy: [u8; 104]) 
             ok_src = (supp & VK_IMAGE_USAGE_TRANSFER_SRC_BIT) != 0u32
         }
     }
-    if ok_src {
-        let dst_p: u64 = CapIpc.ptr_u8(mut ci_copy)
-        wr_u32(dst_p + 56u64, rd_u32(dst_p + 56u64) | VK_IMAGE_USAGE_TRANSFER_SRC_BIT)
-        return dst_p
+    if !ok_src {
+        return (p_ci, false)
     }
-    p_ci
+    let dst_p: u64 = CapIpc.ptr_u8(mut ci_copy)
+    wr_u32(dst_p + 56u64, rd_u32(dst_p + 56u64) | VK_IMAGE_USAGE_TRANSFER_SRC_BIT)
+    if tx_queue != 0u64 && tx_qfi != FORGE_QFI_NONE && tx_qfi != gfx_qfi {
+        let orig_mode: i32 = rd_i32(p_ci + 60u64)
+        let orig_cnt: u32 = rd_u32(p_ci + 64u64)
+        let orig_ptr: u64 = rd_u64(p_ci + 72u64)
+        let can_build = true
+        let orig_qfis: [u32; 8] = [FORGE_QFI_NONE; 8]
+        if orig_mode == VK_SHARING_MODE_CONCURRENT {
+            if orig_cnt > 8u32 || (orig_cnt > 0u32 && orig_ptr == 0u64) {
+                can_build = false
+            } else {
+                let qi: u32 = 0u32
+                while qi < orig_cnt {
+                    orig_qfis[qi.to_u64()] = rd_u32(orig_ptr + qi.to_u64() * 4u64)
+                    qi = qi + 1u32
+                }
+            }
+        }
+        if can_build {
+            let n_qfis: u32 = build_concurrent_qfis(orig_mode, orig_qfis, gfx_qfi, tx_qfi, mut qfi_copy)
+            if n_qfis >= 2u32 {
+                wr_i32(dst_p + 60u64, VK_SHARING_MODE_CONCURRENT)
+                wr_u32(dst_p + 64u64, n_qfis)
+                wr_u64(dst_p + 72u64, CapIpc.ptr_u32(mut qfi_copy))
+                return (dst_p, true)
+            }
+        }
+    }
+    (dst_p, false)
 }
 
 /// Snapshot and release capture swapchain resources safely (audit M-8):
@@ -785,7 +1172,7 @@ priv fn teardown_sc_slot(device: u64, sc_handle: u64) needs { std.Unsafe, Anchor
     }
 }
 
-pub fn cap_on_swapchain_created(device: u64, swapchain: u64, width: u32, height: u32, format: i32, colorspace: i32) needs { std.Unsafe, Anchor, CapIpc, VkCap } {
+pub fn cap_on_swapchain_created(device: u64, swapchain: u64, width: u32, height: u32, format: i32, colorspace: i32, use_tx: bool) needs { std.Unsafe, Anchor, CapIpc, VkCap } {
     if !cap_enabled() || device == 0u64 || swapchain == 0u64 {
         return ()
     }
@@ -804,7 +1191,12 @@ pub fn cap_on_swapchain_created(device: u64, swapchain: u64, width: u32, height:
     if ipc_fd < 0i32 { CapIpc.dbg(0i32, ipc_fd); return () }
 
     let phys = rd_u64(ds_copy_addr + CD_PHYS)
-    let qfi = rd_u32(ds_copy_addr + CD_QFI)
+    let gfx_qfi = rd_u32(ds_copy_addr + CD_GFX_QFI)
+    let tx_qfi = rd_u32(ds_copy_addr + CD_TX_QFI)
+    let tx_queue = rd_u64(ds_copy_addr + CD_TX_QUEUE)
+    let eff_use_tx: bool = use_tx && tx_queue != 0u64 && tx_qfi != FORGE_QFI_NONE
+    let pool_qfi: u32 = if eff_use_tx { tx_qfi } else { gfx_qfi }
+    CapIpc.dbg(13i32, if eff_use_tx { 1i32 } else { 0i32 })
     let f_pd_mem = rd_u64(ds_copy_addr + CD_GET_PD_MEM)
     let f_sc_imgs = rd_u64(ds_copy_addr + CD_GET_SC_IMGS)
     let f_c_img = rd_u64(ds_copy_addr + CD_CREATE_IMG)
@@ -845,7 +1237,7 @@ pub fn cap_on_swapchain_created(device: u64, swapchain: u64, width: u32, height:
     let pcp: u64 = CapIpc.ptr_u8(mut pool_ci)
     wr_i32(pcp + 0u64, VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO)
     wr_u32(pcp + 16u64, VK_COMMAND_POOL_CREATE_RESET_CB_BIT)
-    wr_u32(pcp + 20u64, qfi)
+    wr_u32(pcp + 20u64, pool_qfi)
     let pool_out: [u64; 1] = [0u64]
     if VkCap.create_pool(f_cp, device, pcp, 0u64, CapIpc.ptr_u64(mut pool_out)) != VK_SUCCESS {
         CapIpc.close_fd(ipc_fd)
@@ -1089,6 +1481,7 @@ pub fn cap_on_swapchain_created(device: u64, swapchain: u64, width: u32, height:
         wr_u32(scs + CS_PEER_CHECK_CNT, 0u32)
         wr_u32(scs + CS_EXP_SEM_DIRTY_MASK, 0u32)
         wr_u32(scs + CS_FENCE_UNSIGNALED_MASK, 0u32)
+        wr_u32(scs + CS_USE_TX_QUEUE, if eff_use_tx { 1u32 } else { 0u32 })
     }
     Anchor.unlock()
 }
@@ -1159,6 +1552,8 @@ pub fn cap_try_capture_and_present(
     let peer_cnt: u32 = 0u32
     let dirty_mask: u32 = 0u32
     let unsignaled_mask: u32 = 0u32
+    let use_tx: u32 = 0u32
+    let tx_queue: u64 = 0u64
     let src_img: u64 = 0u64
     let dst_imgs: [u64; 3] = [0u64; 3]
     let exp_sems: [u64; 3] = [0u64; 3]
@@ -1194,6 +1589,8 @@ pub fn cap_try_capture_and_present(
             peer_cnt = rd_u32(scs + CS_PEER_CHECK_CNT)
             dirty_mask = rd_u32(scs + CS_EXP_SEM_DIRTY_MASK)
             unsignaled_mask = rd_u32(scs + CS_FENCE_UNSIGNALED_MASK)
+            use_tx = rd_u32(scs + CS_USE_TX_QUEUE)
+            tx_queue = rd_u64(ds + CD_TX_QUEUE)
             src_img = rd_u64(scs + CS_SC_IMGS + img_idx.to_u64() * 8u64)
             let s: u64 = 0u64
             while s < CAPTURE_SLOTS_U64 {
@@ -1249,8 +1646,23 @@ pub fn cap_try_capture_and_present(
         return (false, VK_SUCCESS)
     }
 
-    // Busy-guard triple-slot selection (strict read order: pending_slot BEFORE encoding_slot).
+    // Strict 1:1 Vulkan-signal -> CUDA-wait invariant (Option B):
+    // NVIDIA OPAQUE_FD binary semaphores deadlock cuStreamSynchronize if
+    // overwritten before CUDA consumes the prior signal, so treat an
+    // unconsumed pending_slot as busy (max queue depth <= 1, zero backlog).
     let prev_pending: u32 = CapIpc.atomic_load_u32_acq(mb_ptr + MB_OFF_PENDING_SLOT)
+    if prev_pending != FORGE_MAILBOX_SLOT_INVALID {
+        let _ = CapIpc.atomic_fetch_add_u64_rel(mb_ptr + MB_OFF_FRAMES_SKIPPED_BUSY, 1u64)
+        Anchor.lock()
+        let scs_b = cap_sc_slot(Anchor.base(), sc_handle)
+        if scs_b != 0u64 {
+            wr_u64(scs_b + CS_SKIPPED, rd_u64(scs_b + CS_SKIPPED) + 1u64)
+            wr_u64(scs_b + CS_SKIPPED_BUSY, rd_u64(scs_b + CS_SKIPPED_BUSY) + 1u64)
+            wr_u32(scs_b + CS_PEER_CHECK_CNT, peer_cnt + 1u32)
+        }
+        Anchor.unlock()
+        return (false, VK_SUCCESS)
+    }
     let enc_slot: u32 = CapIpc.atomic_load_u32_acq(mb_ptr + MB_OFF_ENCODING_SLOT)
     let start_slot: u32 = (last_slot + 1u32) % CAPTURE_SLOTS
     let chosen: u32 = FORGE_MAILBOX_SLOT_INVALID
@@ -1308,7 +1720,7 @@ pub fn cap_try_capture_and_present(
 
     let b0: [u8; 72] = [0u8; 72]
     let b1: [u8; 72] = [0u8; 72]
-    fill_barrier(mut b0, VK_ACCESS_MEMORY_READ_BIT, VK_ACCESS_TRANSFER_READ_BIT, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, src_img)
+    fill_barrier(mut b0, 0u32, VK_ACCESS_TRANSFER_READ_BIT, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, src_img)
     fill_barrier(mut b1, 0u32, VK_ACCESS_TRANSFER_WRITE_BIT, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, dst_img)
     let bar_pair: [u8; 144] = [0u8; 144]
     let k: u64 = 0u64
@@ -1330,8 +1742,8 @@ pub fn cap_try_capture_and_present(
     wr_u32(rp + 64u64, 1u32)
     VkCap.cmd_copy_img(f_cpy, cb, src_img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, dst_img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1u32, rp)
 
-    fill_barrier(mut b0, VK_ACCESS_TRANSFER_READ_BIT, VK_ACCESS_MEMORY_READ_BIT, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, src_img)
-    fill_barrier(mut b1, VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_MEMORY_READ_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL, dst_img)
+    fill_barrier(mut b0, VK_ACCESS_TRANSFER_READ_BIT, 0u32, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, src_img)
+    fill_barrier(mut b1, VK_ACCESS_TRANSFER_WRITE_BIT, 0u32, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL, dst_img)
     k = 0u64
     while k < 72u64 {
         bar_pair[k] = b0[k]
@@ -1344,21 +1756,16 @@ pub fn cap_try_capture_and_present(
         return (false, VK_SUCCESS)
     }
 
-    // Copy caller wait semaphores without clamping; if this slot's exp_sem was left
-    // signaled by a prior overwritten mailbox frame, wait on it in the same submit
-    // to unsignal it before re-signaling (audit M-8 binary-semaphore rule).
-    let wait_sems: [u64; 33] = [0u64; 33]
-    let wait_stages: [u32; 33] = [VK_PIPELINE_STAGE_TRANSFER_BIT; 33]
+    // Copy caller wait semaphores without clamping. Because Option B never overwrites
+    // an unconsumed pending_slot, exp_sem is always cleanly unsignaled by CUDA.
+    let wait_sems: [u64; 32] = [0u64; 32]
+    let wait_stages: [u32; 32] = [VK_PIPELINE_STAGE_TRANSFER_BIT; 32]
     let wi: u64 = 0u64
     while wi < orig_wait_cnt.to_u64() {
         wait_sems[wi] = rd_u64(p_waits + wi * 8u64)
         wi = wi + 1u64
     }
     let total_wait_cnt: u32 = orig_wait_cnt
-    if (dirty_mask & chosen_bit) != 0u32 {
-        wait_sems[total_wait_cnt.to_u64()] = exp_sem
-        total_wait_cnt = total_wait_cnt + 1u32
-    }
 
     let sig_sems: [u64; 2] = [exp_sem, pres_sem]
     let cb_arr: [u64; 1] = [cb]
@@ -1379,7 +1786,8 @@ pub fn cap_try_capture_and_present(
         }
     }
 
-    let sub_rc: i32 = VkCap.queue_submit(f_qsub, queue, 1u32, sip, fence)
+    let submit_queue: u64 = if use_tx != 0u32 && tx_queue != 0u64 { tx_queue } else { queue }
+    let sub_rc: i32 = VkCap.queue_submit(f_qsub, submit_queue, 1u32, sip, fence)
     if sub_rc != VK_SUCCESS {
         // Fence was reset with no GPU submission; mark unsignaled so slot is reused next frame (audit M-9).
         Anchor.lock()

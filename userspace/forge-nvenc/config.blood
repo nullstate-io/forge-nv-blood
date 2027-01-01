@@ -148,7 +148,7 @@ pub fn preset_4k240_hdr(codec: NvEncCodec) -> HdrEncodeProfile {
 pub fn validate_hdr_profile(p: HdrEncodeProfile) -> bool {
     p.bit_depth == 10u32
         && p.frame_interval_p == 1i32
-        && (p.buffer_format == FMT_YUV420_10BIT || p.buffer_format == FMT_ARGB || p.buffer_format == FMT_ABGR10)
+        && (p.buffer_format == FMT_YUV420_10BIT || p.buffer_format == FMT_ARGB || p.buffer_format == FMT_ABGR10 || p.buffer_format == FMT_ARGB10)
         && p.tuning_info == TUNING_ULTRA_LOW_LATENCY
         && p.color_primaries == COLOR_PRIMARIES_BT2020
         && p.transfer_char == TRANSFER_SMPTE2084_PQ
@@ -159,6 +159,49 @@ pub fn validate_hdr_profile(p: HdrEncodeProfile) -> bool {
         && p.bitrate_bps > 0u32
         && p.vbv_buffer_bits == (p.bitrate_bps / p.fps)
         && p.aq_strength >= 1u32 && p.aq_strength <= 15u32
+}
+
+pub fn validate_zc_profile(p: HdrEncodeProfile, is_hdr: bool) -> bool {
+    let fmt_ok = p.buffer_format == FMT_YUV420_10BIT
+        || p.buffer_format == FMT_NV12
+        || p.buffer_format == FMT_ARGB
+        || p.buffer_format == FMT_ABGR
+        || p.buffer_format == FMT_ABGR10
+        || p.buffer_format == FMT_ARGB10
+    let common_ok = (p.bit_depth == 8u32 || p.bit_depth == 10u32)
+        && p.frame_interval_p == 1i32
+        && fmt_ok
+        && p.tuning_info == TUNING_ULTRA_LOW_LATENCY
+        && p.width >= 256u32
+        && p.height >= 144u32
+        && p.fps >= 1u32
+        && p.bitrate_bps > 0u32
+        && p.vbv_buffer_bits == (p.bitrate_bps / p.fps)
+        && p.aq_strength >= 1u32 && p.aq_strength <= 15u32
+    if !common_ok {
+        return false
+    }
+    if is_hdr {
+        p.bit_depth == 10u32
+            && p.color_primaries == COLOR_PRIMARIES_BT2020
+            && p.transfer_char == TRANSFER_SMPTE2084_PQ
+            && p.matrix_coeffs == MATRIX_BT2020_NCL
+    } else {
+        p.color_primaries == COLOR_PRIMARIES_BT709
+            && p.transfer_char == TRANSFER_BT709
+            && p.matrix_coeffs == MATRIX_BT709
+    }
+}
+
+/// Resolve (in_bit_depth, out_bit_depth, is_hdr) from NVENC input format, init hdr_flags, and optional --out-bd override.
+/// Never tags SDR as HDR10 PQ even when out_bd == 10, and never emits PQ tags if force_out_bd == 8.
+pub fn resolve_stream_hdr_mode(nvenc_fmt: u32, hdr_flags: u32, force_out_bd: u32) -> (u32, u32, bool) {
+    let is_10bit = is_10bit_nvenc_fmt(nvenc_fmt)
+    let hdr_from_init = (hdr_flags & FORGE_HDR_ACTIVE) != 0u32
+    let in_bd = if is_10bit { 10u32 } else { 8u32 }
+    let out_bd = if force_out_bd >= 8u32 { force_out_bd } else if is_10bit || hdr_from_init { 10u32 } else { 8u32 }
+    let is_hdr = hdr_from_init && out_bd >= 10u32
+    (in_bd, out_bd, is_hdr)
 }
 
 /// Apply `HdrEncodeProfile` into a raw `NV_ENC_CONFIG` buffer (already populated by preset config).
@@ -188,7 +231,7 @@ pub fn apply_to_nvenc_config(mut cfg: [u8], p: HdrEncodeProfile) {
     patch_bits(mut cfg, rc + OFF_RC_FLAGS, rc_clear, rc_set)
 
     let cc = OFF_CFG_CODEC_CONFIG
-    let bitdepth_m8 = p.bit_depth - 8u32
+    let bitdepth_m8 = if p.bit_depth >= 8u32 { p.bit_depth - 8u32 } else { 0u32 }
     match p.codec {
         .Hevc => {
             put_u32(mut cfg, cc + OFF_HEVC_LEVEL, LEVEL_AUTOSELECT)

@@ -377,7 +377,12 @@ pub struct ZcResult {
     pub protocol_version: u32,
     pub codec: str,
     pub input_fmt: str,
+    pub in_bit_depth: u32,
     pub out_bit_depth: u32,
+    pub hdr_active: bool,
+    pub color_primaries: u32,
+    pub transfer_char: u32,
+    pub matrix_coeffs: u32,
     pub preset: u32,
     pub multipass: str,
     pub spatial_aq: bool,
@@ -408,9 +413,13 @@ priv fn fail_zc(
     move mode: str, p: HdrEncodeProfile, move out_path: str, move op: str, code: i32
 ) -> ZcResult {
     let zero = LatencyStats { count: 0, avg_ms: 0.0, p50_ms: 0.0, p99_ms: 0.0, min_ms: 0.0, max_ms: 0.0 }
+    let in_bd = if is_10bit_nvenc_fmt(p.buffer_format) { 10u32 } else { 8u32 }
+    let hdr_active = p.transfer_char == TRANSFER_SMPTE2084_PQ
     ZcResult {
         ok: false, mode, protocol_version: 0u32, codec: p.codec.name(), input_fmt: nvenc_fmt_name(p.buffer_format),
-        out_bit_depth: p.bit_depth, preset: p.preset, multipass: p.multipass.name(),
+        in_bit_depth: in_bd, out_bit_depth: p.bit_depth, hdr_active,
+        color_primaries: p.color_primaries, transfer_char: p.transfer_char, matrix_coeffs: p.matrix_coeffs,
+        preset: p.preset, multipass: p.multipass.name(),
         spatial_aq: p.enable_spatial_aq, temporal_aq: p.enable_temporal_aq,
         width: p.width, height: p.height, fps: p.fps, bitrate_mbps: p.bitrate_bps / 1_000_000u32,
         frames: 0, total_bytes: 0,
@@ -422,8 +431,9 @@ priv fn fail_zc(
 }
 
 pub fn zerocopy_bench_profile(p: HdrEncodeProfile, in_bd: u32, frames: u32, move out_path: str) -> ZcResult needs { NvEncDyn } {
-    if !validate_hdr_profile(p) {
-        return fail_zc("zerocopy-bench", p, out_path, "validate_hdr_profile", -1i32)
+    let is_hdr = p.transfer_char == TRANSFER_SMPTE2084_PQ
+    if !validate_zc_profile(p, is_hdr) {
+        return fail_zc("zerocopy-bench", p, out_path, "validate_zc_profile", -1i32)
     }
     let ctx = try { open_live_ctx()? } catch {
         NvEncError { code, op } => { return fail_zc("zerocopy-bench", p, out_path, op, code) }
@@ -606,7 +616,9 @@ pub fn zerocopy_bench_profile(p: HdrEncodeProfile, in_bd: u32, frames: u32, move
     let zero = LatencyStats { count: 0, avg_ms: 0.0, p50_ms: 0.0, p99_ms: 0.0, min_ms: 0.0, max_ms: 0.0 }
     ZcResult {
         ok: true, mode: "zerocopy-bench", protocol_version: 0u32, codec: p.codec.name(), input_fmt: nvenc_fmt_name(p.buffer_format),
-        out_bit_depth: p.bit_depth, preset: p.preset, multipass: p.multipass.name(),
+        in_bit_depth: in_bd, out_bit_depth: p.bit_depth, hdr_active: is_hdr,
+        color_primaries: p.color_primaries, transfer_char: p.transfer_char, matrix_coeffs: p.matrix_coeffs,
+        preset: p.preset, multipass: p.multipass.name(),
         spatial_aq: p.enable_spatial_aq, temporal_aq: p.enable_temporal_aq,
         width: p.width, height: p.height, fps: p.fps, bitrate_mbps: p.bitrate_bps / 1_000_000u32,
         frames, total_bytes,
@@ -736,22 +748,18 @@ pub fn listen_and_encode(
                 return fail_zc("listen", dummy_p, out_path.clone(), "unsupported_vk_format", vk_format.to_i32())
             }
         }
-        let is_10bit = is_10bit_nvenc_fmt(nvenc_fmt)
-        let hdr_from_init = (hdr_flags & FORGE_HDR_ACTIVE) != 0u32
-        let in_bd = if is_10bit { 10u32 } else { 8u32 }
-        let out_bd = if force_out_bd >= 8u32 { force_out_bd } else if is_10bit || hdr_from_init { 10u32 } else { 8u32 }
-        let is_hdr = out_bd >= 10u32 || hdr_from_init
+        let (in_bd, out_bd, is_hdr) = resolve_stream_hdr_mode(nvenc_fmt, hdr_flags, force_out_bd)
         let prof = build_zc_profile(
             codec, preset, width, height, fps, bitrate_mbps,
             .Disabled, nvenc_fmt, out_bd, spatial_aq, temporal_aq, is_hdr
         )
-        if !validate_hdr_profile(prof) {
+        if !validate_zc_profile(prof, is_hdr) {
             for k in 0..nfds_out[0] { NvEncDyn.ipc_close(fds[k.to_u64()]) }
             NvEncDyn.ipc_close(cfd)
             if reconnect { continue }
             NvEncDyn.ipc_close(lfd)
             let _ = NvEncDyn.ipc_unlink(sock_c.view_of())
-            return fail_zc("listen", prof, out_path.clone(), "validate_hdr_profile", -1i32)
+            return fail_zc("listen", prof, out_path.clone(), "validate_zc_profile", -1i32)
         }
 
         let mb_addr: u64 = 0u64
@@ -997,6 +1005,9 @@ pub fn listen_and_encode(
                         if (mb_flags & FORGE_MB_FLAG_SHUTDOWN) != 0u32 {
                             break
                         }
+                        if NvEncDyn.ipc_poll_fd(cfd, 0i32) < 0i32 {
+                            break
+                        }
                         NvEncDyn.ipc_atomic_store_u64(mb_addr + MB_OFF_CONSUMER_ALIVE_NS, now_monotonic_ns())
                         let prc = NvEncDyn.ipc_poll_fd(evfd, 250i32)
                         if prc < 0i32 {
@@ -1157,7 +1168,9 @@ pub fn listen_and_encode(
                 let snap = ZcResult {
                     ok: true, mode: "listen", protocol_version: if is_v2 { 2u32 } else { 1u32 },
                     codec: codec.name(), input_fmt: nvenc_fmt_name(nvenc_fmt),
-                    out_bit_depth: out_bd, preset, multipass: "disabled",
+                    in_bit_depth: in_bd, out_bit_depth: out_bd, hdr_active: is_hdr,
+                    color_primaries: prof.color_primaries, transfer_char: prof.transfer_char, matrix_coeffs: prof.matrix_coeffs,
+                    preset, multipass: "disabled",
                     spatial_aq, temporal_aq,
                     width, height, fps, bitrate_mbps,
                     frames: frames_done, total_bytes,
@@ -1220,7 +1233,9 @@ pub fn listen_and_encode(
         last_res = ZcResult {
             ok: frames_done > 0u32, mode: "listen", protocol_version: if is_v2 { 2u32 } else { 1u32 },
             codec: codec.name(), input_fmt: nvenc_fmt_name(nvenc_fmt),
-            out_bit_depth: out_bd, preset, multipass: "disabled",
+            in_bit_depth: in_bd, out_bit_depth: out_bd, hdr_active: is_hdr,
+            color_primaries: prof.color_primaries, transfer_char: prof.transfer_char, matrix_coeffs: prof.matrix_coeffs,
+            preset, multipass: "disabled",
             spatial_aq, temporal_aq,
             width, height, fps, bitrate_mbps,
             frames: frames_done, total_bytes,

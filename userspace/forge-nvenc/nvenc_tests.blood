@@ -195,3 +195,190 @@ test "PROTOCOL-V2 mailbox offsets match specification byte-for-byte" {
     assert forge_nvenc.MB_OFF_TARGET_FPS_DYN == 68u64
     assert forge_nvenc.MB_OFF_CONSUMER_ALIVE_NS == 72u64
 }
+
+test "resolve_stream_hdr_mode distinguishes 10-bit SDR vs real 10-bit HDR10 PQ" {
+    // 1. 8-bit FMT_ARGB (hdr_flags = 0) + force_out_bd = 10 -> (8, 10, false), BT.709 VUI
+    let (in1, out1, hdr1) = forge_nvenc.resolve_stream_hdr_mode(forge_nvenc.FMT_ARGB, 0u32, 10u32)
+    assert in1 == 8u32 && out1 == 10u32 && !hdr1
+    let p1 = forge_nvenc.build_zc_profile(.Av1, 1u32, 3840u32, 2160u32, 120u32, 80u32, .Disabled, forge_nvenc.FMT_ARGB, out1, false, false, hdr1)
+    assert p1.color_primaries == forge_nvenc.COLOR_PRIMARIES_BT709
+    assert p1.transfer_char == forge_nvenc.TRANSFER_BT709
+    assert p1.matrix_coeffs == forge_nvenc.MATRIX_BT709
+    assert forge_nvenc.validate_zc_profile(p1, false)
+    assert !forge_nvenc.validate_zc_profile(p1, true)
+    assert !forge_nvenc.validate_hdr_profile(p1)
+
+    // 2. 8-bit FMT_ARGB (hdr_flags = 0) + force_out_bd = 0 -> (8, 8, false), BT.709 VUI
+    let (in2, out2, hdr2) = forge_nvenc.resolve_stream_hdr_mode(forge_nvenc.FMT_ARGB, 0u32, 0u32)
+    assert in2 == 8u32 && out2 == 8u32 && !hdr2
+    let p2 = forge_nvenc.build_zc_profile(.Hevc, 1u32, 3840u32, 2160u32, 120u32, 80u32, .Disabled, forge_nvenc.FMT_ARGB, out2, false, false, hdr2)
+    assert p2.color_primaries == forge_nvenc.COLOR_PRIMARIES_BT709
+    assert p2.transfer_char == forge_nvenc.TRANSFER_BT709
+    assert p2.matrix_coeffs == forge_nvenc.MATRIX_BT709
+    assert forge_nvenc.validate_zc_profile(p2, false)
+    assert !forge_nvenc.validate_hdr_profile(p2)
+
+    // 3. 10-bit FMT_ABGR10 (VK_FORMAT_A2B10G10R10_UNORM_PACK32 = 64) + HDR10 PQ -> (10, 10, true), BT.2020 + ST.2084 PQ
+    assert forge_nvenc.vk_format_to_nvenc_fmt(64u32) == .Some(forge_nvenc.FMT_ABGR10)
+    let hdr_pq_flags = forge_nvenc.FORGE_HDR_ACTIVE | forge_nvenc.FORGE_HDR_PQ
+    let (in3, out3, hdr3) = forge_nvenc.resolve_stream_hdr_mode(forge_nvenc.FMT_ABGR10, hdr_pq_flags, 0u32)
+    assert in3 == 10u32 && out3 == 10u32 && hdr3
+    let p3 = forge_nvenc.build_zc_profile(.Av1, 1u32, 3840u32, 2160u32, 120u32, 80u32, .Disabled, forge_nvenc.FMT_ABGR10, out3, false, false, hdr3)
+    assert p3.color_primaries == forge_nvenc.COLOR_PRIMARIES_BT2020
+    assert p3.transfer_char == forge_nvenc.TRANSFER_SMPTE2084_PQ
+    assert p3.matrix_coeffs == forge_nvenc.MATRIX_BT2020_NCL
+    assert forge_nvenc.validate_zc_profile(p3, true)
+    assert !forge_nvenc.validate_zc_profile(p3, false)
+    assert forge_nvenc.validate_hdr_profile(p3)
+
+    // 4. 10-bit FMT_ABGR10 + hdr_flags = 0 (non-HDR 10-bit) -> (10, 10, false), BT.709 VUI
+    let (in4, out4, hdr4) = forge_nvenc.resolve_stream_hdr_mode(forge_nvenc.FMT_ABGR10, 0u32, 0u32)
+    assert in4 == 10u32 && out4 == 10u32 && !hdr4
+    let p4 = forge_nvenc.build_zc_profile(.Av1, 1u32, 3840u32, 2160u32, 120u32, 80u32, .Disabled, forge_nvenc.FMT_ABGR10, out4, false, false, hdr4)
+    assert p4.color_primaries == forge_nvenc.COLOR_PRIMARIES_BT709
+    assert p4.transfer_char == forge_nvenc.TRANSFER_BT709
+    assert p4.matrix_coeffs == forge_nvenc.MATRIX_BT709
+    assert forge_nvenc.validate_zc_profile(p4, false)
+    assert !forge_nvenc.validate_hdr_profile(p4)
+
+    // 5. 10-bit FMT_ABGR10 + hdr_flags = HDR10 PQ + force_out_bd = 8 -> (10, 8, false), BT.709 VUI
+    let (in5, out5, hdr5) = forge_nvenc.resolve_stream_hdr_mode(forge_nvenc.FMT_ABGR10, hdr_pq_flags, 8u32)
+    assert in5 == 10u32 && out5 == 8u32 && !hdr5
+    let p5 = forge_nvenc.build_zc_profile(.Hevc, 1u32, 3840u32, 2160u32, 120u32, 80u32, .Disabled, forge_nvenc.FMT_ABGR10, out5, false, false, hdr5)
+    assert p5.color_primaries == forge_nvenc.COLOR_PRIMARIES_BT709
+    assert p5.transfer_char == forge_nvenc.TRANSFER_BT709
+    assert p5.matrix_coeffs == forge_nvenc.MATRIX_BT709
+    assert forge_nvenc.validate_zc_profile(p5, false)
+    assert !forge_nvenc.validate_hdr_profile(p5)
+
+    // 6. FMT_ARGB10 (vk_format = 58) maps cleanly and passes validate_hdr_profile when HDR10
+    assert forge_nvenc.vk_format_to_nvenc_fmt(58u32) == .Some(forge_nvenc.FMT_ARGB10)
+    assert forge_nvenc.is_10bit_nvenc_fmt(forge_nvenc.FMT_ARGB10)
+    let (in6, out6, hdr6) = forge_nvenc.resolve_stream_hdr_mode(forge_nvenc.FMT_ARGB10, hdr_pq_flags, 0u32)
+    assert in6 == 10u32 && out6 == 10u32 && hdr6
+    let p6 = forge_nvenc.build_zc_profile(.Hevc, 1u32, 3840u32, 2160u32, 120u32, 80u32, .Disabled, forge_nvenc.FMT_ARGB10, out6, false, false, hdr6)
+    assert forge_nvenc.validate_zc_profile(p6, true)
+    assert forge_nvenc.validate_hdr_profile(p6)
+}
+
+test "apply_to_nvenc_config_ex encodes 8->10 SDR BT.709 and 10->10 HDR10 PQ cleanly" {
+    // 8-bit ARGB -> 10-bit SDR AV1 (in_bd=8, out_bd=10, BT.709 VUI)
+    let p_sdr10_av1 = forge_nvenc.build_zc_profile(.Av1, 1u32, 3840u32, 2160u32, 120u32, 80u32, .Disabled, forge_nvenc.FMT_ARGB, 10u32, false, false, false)
+    let av1_sdr: Vec<u8> = Vec.filled(forge_nvenc.SZ_CONFIG, 0u8)
+    let av1_sdr_s = av1_sdr.slice_mut(0, forge_nvenc.SZ_CONFIG)
+    forge_nvenc.apply_to_nvenc_config_ex(mut av1_sdr_s, p_sdr10_av1, 8u32)
+    assert forge_nvenc.NvEncGuid.read_from(av1_sdr.view_of(), forge_nvenc.OFF_CFG_PROFILE_GUID).eq(forge_nvenc.PROFILE_AV1_MAIN)
+    let a_sdr_flags = forge_nvenc.get_u32(av1_sdr.view_of(), forge_nvenc.OFF_CFG_CODEC_CONFIG + forge_nvenc.OFF_AV1_FLAGS)
+    assert ((a_sdr_flags & forge_nvenc.AV1_FLAG_IN_BITDEPTH_MASK) >> forge_nvenc.AV1_FLAG_IN_BITDEPTH_SHIFT) == 0u32
+    assert ((a_sdr_flags & forge_nvenc.AV1_FLAG_OUT_BITDEPTH_MASK) >> forge_nvenc.AV1_FLAG_OUT_BITDEPTH_SHIFT) == 2u32
+    assert forge_nvenc.get_u32(av1_sdr.view_of(), forge_nvenc.OFF_CFG_CODEC_CONFIG + forge_nvenc.OFF_AV1_PRIMARIES) == forge_nvenc.COLOR_PRIMARIES_BT709
+    assert forge_nvenc.get_u32(av1_sdr.view_of(), forge_nvenc.OFF_CFG_CODEC_CONFIG + forge_nvenc.OFF_AV1_TRANSFER) == forge_nvenc.TRANSFER_BT709
+    assert forge_nvenc.get_u32(av1_sdr.view_of(), forge_nvenc.OFF_CFG_CODEC_CONFIG + forge_nvenc.OFF_AV1_MATRIX) == forge_nvenc.MATRIX_BT709
+
+    // 10-bit ABGR10 -> 10-bit HDR10 AV1 (in_bd=10, out_bd=10, BT.2020 + ST.2084 PQ)
+    let p_hdr10_av1 = forge_nvenc.build_zc_profile(.Av1, 1u32, 3840u32, 2160u32, 120u32, 80u32, .Disabled, forge_nvenc.FMT_ABGR10, 10u32, false, false, true)
+    let av1_hdr: Vec<u8> = Vec.filled(forge_nvenc.SZ_CONFIG, 0u8)
+    let av1_hdr_s = av1_hdr.slice_mut(0, forge_nvenc.SZ_CONFIG)
+    forge_nvenc.apply_to_nvenc_config_ex(mut av1_hdr_s, p_hdr10_av1, 10u32)
+    assert forge_nvenc.NvEncGuid.read_from(av1_hdr.view_of(), forge_nvenc.OFF_CFG_PROFILE_GUID).eq(forge_nvenc.PROFILE_AV1_MAIN)
+    let a_hdr_flags = forge_nvenc.get_u32(av1_hdr.view_of(), forge_nvenc.OFF_CFG_CODEC_CONFIG + forge_nvenc.OFF_AV1_FLAGS)
+    assert ((a_hdr_flags & forge_nvenc.AV1_FLAG_IN_BITDEPTH_MASK) >> forge_nvenc.AV1_FLAG_IN_BITDEPTH_SHIFT) == 2u32
+    assert ((a_hdr_flags & forge_nvenc.AV1_FLAG_OUT_BITDEPTH_MASK) >> forge_nvenc.AV1_FLAG_OUT_BITDEPTH_SHIFT) == 2u32
+    assert forge_nvenc.get_u32(av1_hdr.view_of(), forge_nvenc.OFF_CFG_CODEC_CONFIG + forge_nvenc.OFF_AV1_PRIMARIES) == forge_nvenc.COLOR_PRIMARIES_BT2020
+    assert forge_nvenc.get_u32(av1_hdr.view_of(), forge_nvenc.OFF_CFG_CODEC_CONFIG + forge_nvenc.OFF_AV1_TRANSFER) == forge_nvenc.TRANSFER_SMPTE2084_PQ
+    assert forge_nvenc.get_u32(av1_hdr.view_of(), forge_nvenc.OFF_CFG_CODEC_CONFIG + forge_nvenc.OFF_AV1_MATRIX) == forge_nvenc.MATRIX_BT2020_NCL
+
+    // 10-bit ABGR10 -> 10-bit HDR10 HEVC (HEVC_MAIN10, BT.2020 + ST.2084 PQ)
+    let p_hdr10_hevc = forge_nvenc.build_zc_profile(.Hevc, 1u32, 3840u32, 2160u32, 120u32, 80u32, .Disabled, forge_nvenc.FMT_ABGR10, 10u32, false, false, true)
+    let hevc_hdr: Vec<u8> = Vec.filled(forge_nvenc.SZ_CONFIG, 0u8)
+    let hevc_hdr_s = hevc_hdr.slice_mut(0, forge_nvenc.SZ_CONFIG)
+    forge_nvenc.apply_to_nvenc_config_ex(mut hevc_hdr_s, p_hdr10_hevc, 10u32)
+    assert forge_nvenc.NvEncGuid.read_from(hevc_hdr.view_of(), forge_nvenc.OFF_CFG_PROFILE_GUID).eq(forge_nvenc.PROFILE_HEVC_MAIN10)
+    let h_hdr_flags = forge_nvenc.get_u32(hevc_hdr.view_of(), forge_nvenc.OFF_CFG_CODEC_CONFIG + forge_nvenc.OFF_HEVC_FLAGS)
+    assert ((h_hdr_flags & forge_nvenc.HEVC_FLAG_BITDEPTH_MASK) >> forge_nvenc.HEVC_FLAG_BITDEPTH_SHIFT) == 2u32
+    let hvui = forge_nvenc.OFF_CFG_CODEC_CONFIG + forge_nvenc.OFF_HEVC_VUI
+    assert forge_nvenc.get_u32(hevc_hdr.view_of(), hvui + forge_nvenc.OFF_HEVC_VUI_PRIMARIES) == forge_nvenc.COLOR_PRIMARIES_BT2020
+    assert forge_nvenc.get_u32(hevc_hdr.view_of(), hvui + forge_nvenc.OFF_HEVC_VUI_TRANSFER) == forge_nvenc.TRANSFER_SMPTE2084_PQ
+    assert forge_nvenc.get_u32(hevc_hdr.view_of(), hvui + forge_nvenc.OFF_HEVC_VUI_MATRIX) == forge_nvenc.MATRIX_BT2020_NCL
+
+    // 10-bit ABGR10 -> 8-bit SDR HEVC (HEVC_MAIN, BT.709 VUI)
+    let p_sdr8_hevc = forge_nvenc.build_zc_profile(.Hevc, 1u32, 3840u32, 2160u32, 120u32, 80u32, .Disabled, forge_nvenc.FMT_ABGR10, 8u32, false, false, false)
+    let hevc_sdr8: Vec<u8> = Vec.filled(forge_nvenc.SZ_CONFIG, 0u8)
+    let hevc_sdr8_s = hevc_sdr8.slice_mut(0, forge_nvenc.SZ_CONFIG)
+    forge_nvenc.apply_to_nvenc_config_ex(mut hevc_sdr8_s, p_sdr8_hevc, 10u32)
+    assert forge_nvenc.NvEncGuid.read_from(hevc_sdr8.view_of(), forge_nvenc.OFF_CFG_PROFILE_GUID).eq(forge_nvenc.PROFILE_HEVC_MAIN)
+    let h_sdr8_flags = forge_nvenc.get_u32(hevc_sdr8.view_of(), forge_nvenc.OFF_CFG_CODEC_CONFIG + forge_nvenc.OFF_HEVC_FLAGS)
+    assert ((h_sdr8_flags & forge_nvenc.HEVC_FLAG_BITDEPTH_MASK) >> forge_nvenc.HEVC_FLAG_BITDEPTH_SHIFT) == 0u32
+    assert forge_nvenc.get_u32(hevc_sdr8.view_of(), hvui + forge_nvenc.OFF_HEVC_VUI_PRIMARIES) == forge_nvenc.COLOR_PRIMARIES_BT709
+    assert forge_nvenc.get_u32(hevc_sdr8.view_of(), hvui + forge_nvenc.OFF_HEVC_VUI_TRANSFER) == forge_nvenc.TRANSFER_BT709
+    assert forge_nvenc.get_u32(hevc_sdr8.view_of(), hvui + forge_nvenc.OFF_HEVC_VUI_MATRIX) == forge_nvenc.MATRIX_BT709
+}
+
+priv fn str_contains(hay: str, needle: str) -> bool {
+    let hb = std.bytes.of_str(hay)
+    let nb = std.bytes.of_str(needle)
+    if nb.len() == 0 { return true }
+    if nb.len() > hb.len() { return false }
+    let limit = hb.len() - nb.len() + 1
+    for i in 0..limit {
+        let ok = true
+        for j in 0..nb.len() {
+            if hb[i + j] != nb[j] {
+                ok = false
+                break
+            }
+        }
+        if ok { return true }
+    }
+    false
+}
+
+test "zc_json emits accurate SDR BT.709 vs HDR10 PQ colorimetry and bit-depth fields" {
+    let zero = forge_nvenc.LatencyStats { count: 0, avg_ms: 0.0, p50_ms: 0.0, p99_ms: 0.0, min_ms: 0.0, max_ms: 0.0 }
+    let sdr_res = forge_nvenc.ZcResult {
+        ok: true, mode: "listen", protocol_version: 2u32, codec: "av1", input_fmt: "ARGB",
+        in_bit_depth: 8u32, out_bit_depth: 10u32, hdr_active: false,
+        color_primaries: forge_nvenc.COLOR_PRIMARIES_BT709,
+        transfer_char: forge_nvenc.TRANSFER_BT709,
+        matrix_coeffs: forge_nvenc.MATRIX_BT709,
+        preset: 1u32, multipass: "disabled", spatial_aq: false, temporal_aq: false,
+        width: 3840u32, height: 2160u32, fps: 120u32, bitrate_mbps: 80u32,
+        frames: 60u32, total_bytes: 1000u64,
+        frames_published: 60u64, frames_overwritten: 0u64, frames_skipped_pace: 0u64, frames_skipped_busy: 0u64,
+        stream_frames_written: 60u64, stream_frames_dropped: 0u64, idr_forced_count: 0u64,
+        enc_stats: zero, p2b_stats: zero, gpu_stats: zero,
+        out_path: "", stream_shm: "/forge-stream-ring", err_op: "", err_code: 0i32,
+    }
+    let j_sdr = forge_nvenc.zc_json(sdr_res)
+    assert str_contains(j_sdr, "\"input_fmt\":\"ARGB\"")
+    assert str_contains(j_sdr, "\"in_bd\":8")
+    assert str_contains(j_sdr, "\"out_bd\":10")
+    assert str_contains(j_sdr, "\"out_bit_depth\":10")
+    assert str_contains(j_sdr, "\"hdr_active\":false")
+    assert str_contains(j_sdr, "\"color_primaries\":1")
+    assert str_contains(j_sdr, "\"transfer\":1")
+    assert str_contains(j_sdr, "\"matrix_coeffs\":1")
+
+    let hdr_res = forge_nvenc.ZcResult {
+        ok: true, mode: "listen", protocol_version: 2u32, codec: "av1", input_fmt: "ABGR10",
+        in_bit_depth: 10u32, out_bit_depth: 10u32, hdr_active: true,
+        color_primaries: forge_nvenc.COLOR_PRIMARIES_BT2020,
+        transfer_char: forge_nvenc.TRANSFER_SMPTE2084_PQ,
+        matrix_coeffs: forge_nvenc.MATRIX_BT2020_NCL,
+        preset: 1u32, multipass: "disabled", spatial_aq: false, temporal_aq: false,
+        width: 3840u32, height: 2160u32, fps: 120u32, bitrate_mbps: 80u32,
+        frames: 60u32, total_bytes: 1000u64,
+        frames_published: 60u64, frames_overwritten: 0u64, frames_skipped_pace: 0u64, frames_skipped_busy: 0u64,
+        stream_frames_written: 60u64, stream_frames_dropped: 0u64, idr_forced_count: 0u64,
+        enc_stats: zero, p2b_stats: zero, gpu_stats: zero,
+        out_path: "", stream_shm: "/forge-stream-ring", err_op: "", err_code: 0i32,
+    }
+    let j_hdr = forge_nvenc.zc_json(hdr_res)
+    assert str_contains(j_hdr, "\"input_fmt\":\"ABGR10\"")
+    assert str_contains(j_hdr, "\"in_bd\":10")
+    assert str_contains(j_hdr, "\"out_bd\":10")
+    assert str_contains(j_hdr, "\"hdr_active\":true")
+    assert str_contains(j_hdr, "\"color_primaries\":9")
+    assert str_contains(j_hdr, "\"transfer\":16")
+    assert str_contains(j_hdr, "\"matrix_coeffs\":9")
+}
