@@ -1,0 +1,16 @@
+{
+  "source": "baseline/runs/final-ccd0-rebar-oc/cp2077_ian/run-3/Cyberpunk2077_2027-01-01_04-25-50.csv",
+  "frames": 9351,
+  "duration_s": 49.69,
+  "avg_fps": 188.19,
+  "low_1pct_fps": 120.13,
+  "low_01pct_fps": 86.88,
+  "frametime_ms": {
+    "min": 2.013,
+    "median": 5.351,
+    "mean": 5.314,
+    "p99": 7.299,
+    "p999": 9.635,
+    "max": 18.318
+  }
+}

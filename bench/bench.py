@@ -679,7 +679,10 @@ def execute_suite(args: argparse.Namespace) -> int:
                         ready = BENCH_DIR / ".ready"
                         ready.unlink(missing_ok=True)
                         active_appid = appid
-                        subprocess.Popen(["steam", "-applaunch", str(appid), *prof_spec.get("launch_args", [])], env=env)
+                        acmd = ["steam", "-applaunch", str(appid), *prof_spec.get("launch_args", [])]
+                        if getattr(args, "cpu_pin", ""):
+                            acmd = ["taskset", "-c", args.cpu_pin, *acmd]
+                        subprocess.Popen(acmd, env=env)
                         print(f"[{pid}/{tag}] Waiting for {ready} ...", flush=True)
                         while not ready.exists():
                             time.sleep(0.5)
@@ -709,11 +712,15 @@ def execute_suite(args: argparse.Namespace) -> int:
                     elif prof_spec["kind"] == "vulkan_synthetic":
                         gpu_proc = start_gpu_logger(gpu_csv, sample_ms=sample_ms)
                         cmd = list(prof_spec["command"])
+                        if getattr(args, "cpu_pin", ""):
+                            cmd = ["taskset", "-c", args.cpu_pin, *cmd]
                         subprocess.run(cmd, env=env, timeout=dur + int(defaults.get("exit_grace_s", 30)), check=False)
                     else:
                         active_appid = appid
                         gpu_proc = start_gpu_logger(gpu_csv, sample_ms=sample_ms)
                         cmd = ["steam", "-applaunch", str(appid), *prof_spec.get("launch_args", [])]
+                        if getattr(args, "cpu_pin", ""):
+                            cmd = ["taskset", "-c", args.cpu_pin, *cmd]
                         subprocess.Popen(cmd, env=env)
                         total_wait = delay_s + dur + int(prof_spec.get("exit_grace_s", defaults.get("exit_grace_s", 30)))
                         t_start = time.monotonic()
@@ -722,6 +729,9 @@ def execute_suite(args: argparse.Namespace) -> int:
                         for _ in range(120):
                             exe_pid = find_exe_pid(appid, prof_spec.get("exe_match"))
                             if exe_pid is not None:
+                                if getattr(args, "cpu_pin", ""):
+                                    subprocess.run(["taskset", "-apc", args.cpu_pin, str(exe_pid)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+                                    # Re-check threads briefly after engine startup
                                 break
                             time.sleep(0.5)
                         if args.kernel_profile and is_measured and idx == warmup and exe_pid is not None:
@@ -735,6 +745,8 @@ def execute_suite(args: argparse.Namespace) -> int:
                             if alive:
                                 seen_game = True
                                 miss = 0
+                                if getattr(args, "cpu_pin", "") and exe_pid is not None:
+                                    subprocess.run(["taskset", "-apc", args.cpu_pin, str(exe_pid)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
                             elif seen_game:
                                 miss += 1
                                 if miss >= 4:
@@ -854,6 +866,7 @@ def main(argv: list[str] | None = None) -> int:
     p_rn.add_argument("--only", default="")
     p_rn.add_argument("--kernel-profile", action="store_true")
     p_rn.add_argument("--nsys", action="store_true")
+    p_rn.add_argument("--cpu-pin", default="", help="Optional cpulist (e.g. 0-7,16-23) to pin game launch and all game threads")
 
     p_ct = sub.add_parser("capture-template")
     p_ct.add_argument("--suite", default=str(DEFAULT_SUITE))

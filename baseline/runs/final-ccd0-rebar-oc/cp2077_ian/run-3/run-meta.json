@@ -1,0 +1,12 @@
+{
+  "label": "final-ccd0-rebar-oc",
+  "profile": "cp2077_ian",
+  "tag": "run-3",
+  "display": {
+    "refresh_rate_raw": "240.004 Hz",
+    "refresh_rate_hz": 240.004,
+    "color_space": "1",
+    "color_range": "1"
+  },
+  "timestamp": "2027-01-01T00:25:18.730684+00:00"
+}

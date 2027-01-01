@@ -115,3 +115,19 @@ A code and claims audit (2027-01-01) identified security, portability, and telem
 Created by **Ian Miles** and **Antigravity**.
 
 Original Forge Blood code, shims, tools, benchmarks, and documentation are licensed under the **MIT License** (see [`LICENSE`](LICENSE)). Third-party kernel interface files (`kernel/nv/` and `kernel/drm/` derived from NVIDIA `open-gpu-kernel-modules` `620.70.10`), GPL-2.0 Linux bridges (`forge_gsp_rpc_bridge.c`, `forge_vram_fifo_bridge.c`), and the GPL-3.0 Sunshine patch are governed by their respective licenses as listed in [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).
+
+## Optional Hardware & Topology Tuning (Forge RTX 5090 + 9950X3D)
+
+These results are **strictly separate** from the stock-clock driver comparisons above. Everything here is opt-in (`tune/forge-gpu-oc.py`, `tune/forge-run-ccd0.sh`, `tune/pin-host-ccd1.sh`, `tune/forge-tuned.modprobe.conf.example`, and `bench/bench.py --cpu-pin`) and never modifies `/etc/modprobe.d` or overrides default safe driver settings. GPU clock offsets are ephemeral and reset on reboot or `sudo python3 tune/forge-gpu-oc.py --reset`.
+
+Strict `n=3` `cp2077_ian` ablation on Forge (`3840x2160`, `DLSS Q0`, `FG=False`, `vsync=False`, `600 W` cap, fixed Blood `0.0.28` driver, `0` flip timeouts, `0` Xids):
+
+| Configuration (`n=3`) | MangoHud Median `[min to max]` | 1% Low | 0.1% Low | p99 ms | In-Game Median | Clocks / Power / Util |
+| --- | ---: | ---: | ---: | ---: | ---: | --- |
+| Stock (`500 W`, reference) | `166.17` `[165.26 to 179.68]` | `112.31` | `83.01` | `8.258` | `164.40` | stock / `434 W` |
+| Tuned Stock (`600 W`, reference) | `180.95` `[162.30 to 181.13]` | `111.83` | `83.64` | `8.179` | `175.17` | stock / `471 W` |
+| Quiet Final (`0.0.28`, `600 W`, no pinning/ReBAR) | `174.59` `[157.15 to 176.57]` | `115.39` | `79.74` | `7.732` | `166.86` | `2,872` / `14,001` MHz, `445 W`, `93%` |
+| Layer A: CCD0 (`0-7,16-23`) + ReBAR + CCD1 isolation (`0/0` OC) | `182.07` `[166.60 to 183.30]` | `112.96` | `75.47` | `7.636` | `179.83` | `2,872` / `14,001` MHz, `478 W`, `97%` |
+| Layer A+B: CCD0 + ReBAR + NVML OC (`+325` core / `+2500` mem) | `187.12` `[174.88 to 188.19]` | `117.16` | `78.49` | `7.563` | `183.16` | `3,180` / `15,251` MHz, `488 W`, `63.4 C`, `97%` |
+
+Single-run OC probes before the `n=3` run (in-game `summary.json`): `+250` core / `+2000` mem hit `189.77 FPS` (`3,112 MHz`, `65.8 C`, `0` Xids); `+325` core / `+2500` mem hit `192.15 FPS` (`3,180 MHz`, `66.1 C`, `0` Xids).
